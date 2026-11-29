@@ -1,10 +1,10 @@
 """
 ╔════════════════════════════════════════════════════════════════════════════════════╗
-║  🔍 WEB SEARCH PROVIDER v2.0 — Mistral Agent (primary) + Brave fallback          ║
+║  🔍 WEB SEARCH PROVIDER v2.1 — Brave first + Perplexity / Mistral Agent fallback  ║
 ╠════════════════════════════════════════════════════════════════════════════════════╣
 ║  RÔLE:                                                                             ║
-║  • PRIMARY: Mistral Agent avec web_search natif (1 appel API)                     ║
-║  • FALLBACK: Brave Search API + Mistral synthesis (pipeline v1.0)                 ║
+║  • FIRST (WEB_SEARCH_BRAVE_FIRST): Brave Search API + synthèse Mistral            ║
+║  • FALLBACK: Perplexity puis Mistral Agent web_search (ordre MISTRAL_AGENT_PRIMARY)║
 ║  • Interface WebSearchResult inchangée — aucun impact sur les appelants           ║
 ║  • Formats supportés: enrichment, fact_check, chat, debate, deep_research         ║
 ║  • Gestion d'erreurs robuste avec fallback automatique                            ║
@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 import logging
 
 from core.config import get_mistral_key, get_brave_key, is_mistral_agent_available
-from core.config import MISTRAL_AGENT_PRIMARY
+from core.config import MISTRAL_AGENT_PRIMARY, WEB_SEARCH_BRAVE_FIRST
 from core.llm_provider import llm_complete
 from videos.brave_search import _call_brave_api
 from videos.perplexity_provider import perplexity_search, is_perplexity_provider_available
@@ -69,6 +69,20 @@ def is_web_search_available() -> bool:
 
 
 ENRICHMENT_AVAILABLE = is_web_search_available()
+
+
+def _brave_pipeline_available() -> bool:
+    """Brave + synthèse Mistral : les deux clés sont nécessaires."""
+    return bool(get_brave_key()) and bool(get_mistral_key())
+
+
+def _brave_goes_first() -> bool:
+    """Brave passe en tête quand WEB_SEARCH_BRAVE_FIRST est actif et Brave configuré.
+
+    Brave + synthèse Mistral coûte 5 $ / 1000 recherches, contre 30 $ / 1000
+    pour l'agent web Mistral. Sans clé Brave, l'ordre historique s'applique.
+    """
+    return bool(WEB_SEARCH_BRAVE_FIRST) and _brave_pipeline_available()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -446,25 +460,55 @@ async def web_search_and_synthesize(
     """
     Exécute une recherche web + synthèse IA.
 
-    Pipeline (chaîne de fallback) — l'ordre des deux premiers providers est
-    contrôlé par le flag `MISTRAL_AGENT_PRIMARY` (Phase 5 Mistral-First) :
+    Pipeline (chaîne de fallback) :
 
-      flag=False (défaut) → [perplexity, mistral_agent, brave]
-      flag=True           → [mistral_agent, perplexity, brave]
+      Brave en tête (WEB_SEARCH_BRAVE_FIRST=True et clé Brave présente) :
+        [brave, perplexity, mistral_agent]   (MISTRAL_AGENT_PRIMARY=False)
+        [brave, mistral_agent, perplexity]   (MISTRAL_AGENT_PRIMARY=True)
 
-    Brave Search reste TOUJOURS en last-resort. L'interface est inchangée —
-    les appelants n'ont pas à modifier leur code. Le champ `provider` indique
-    quel pipeline a servi le résultat ("agent", "perplexity" ou "brave").
+      Sinon, ordre historique (Phase 5 Mistral-First), Brave en last-resort :
+        [perplexity, mistral_agent, brave]   (MISTRAL_AGENT_PRIMARY=False)
+        [mistral_agent, perplexity, brave]   (MISTRAL_AGENT_PRIMARY=True)
+
+    Brave n'est jamais appelé deux fois pour une même requête. L'interface est
+    inchangée — les appelants n'ont pas à modifier leur code. Le champ
+    `provider` indique quel pipeline a servi le résultat ("agent",
+    "perplexity" ou "brave").
 
     Args:
         plan: Optionnel. Plan utilisateur (free/pro/expert) pour la métrique
             PostHog `web_search_provider_used`. Non bloquant.
     """
 
+    brave_first = _brave_goes_first()
     logger.info(
         f"[WEB_SEARCH] Starting: query='{query[:80]}', purpose={purpose}, lang={lang}, "
-        f"flag(MISTRAL_AGENT_PRIMARY)={MISTRAL_AGENT_PRIMARY}"
+        f"brave_first={brave_first}, flag(MISTRAL_AGENT_PRIMARY)={MISTRAL_AGENT_PRIMARY}"
     )
+
+    async def _brave_call() -> WebSearchResult:
+        return await _brave_fallback_search(
+            query=query,
+            context=context,
+            purpose=purpose,
+            lang=lang,
+            max_sources=max_sources,
+            max_tokens=max_tokens,
+            mistral_model=mistral_model,
+            timeout=timeout,
+        )
+
+    # ─── Brave first (5 $ / 1000 vs 30 $ / 1000 pour l'agent Mistral) ───────
+    brave_result: WebSearchResult | None = None
+    if brave_first:
+        brave_result = await _brave_call()
+        if brave_result and brave_result.success:
+            _emit_provider_metric(brave_result.provider or "brave", plan, purpose)
+            return brave_result
+        logger.info(
+            f"[WEB_SEARCH] Brave (first) failed: {brave_result.error if brave_result else 'None'} "
+            "— trying fallback providers"
+        )
 
     # ─── Build provider chain based on the feature flag ─────────────────────
     # Each entry is (label, callable returning Optional[WebSearchResult]).
@@ -494,19 +538,14 @@ async def web_search_and_synthesize(
             return result
         logger.info(f"[WEB_SEARCH] Provider '{label}' unavailable/failed, trying next")
 
+    if brave_result is not None:
+        # Brave a déjà été tenté en tête : on ne le relance pas.
+        return brave_result
+
     # ─── Last resort: Brave + Mistral ───────────────────────────────────────
     logger.info("[WEB_SEARCH] Falling back to Brave + Mistral pipeline")
 
-    brave_result = await _brave_fallback_search(
-        query=query,
-        context=context,
-        purpose=purpose,
-        lang=lang,
-        max_sources=max_sources,
-        max_tokens=max_tokens,
-        mistral_model=mistral_model,
-        timeout=timeout,
-    )
+    brave_result = await _brave_call()
     if brave_result and brave_result.success:
         _emit_provider_metric(brave_result.provider or "brave", plan, purpose)
     return brave_result
@@ -522,6 +561,7 @@ def _emit_provider_metric(provider: str, plan: Optional[str], purpose: str) -> N
                 "plan": plan or "unknown",
                 "purpose": purpose,
                 "flag_mistral_agent_primary": bool(MISTRAL_AGENT_PRIMARY),
+                "flag_brave_first": bool(WEB_SEARCH_BRAVE_FIRST),
             },
         )
     except Exception as e:  # pragma: no cover — metric must never block
@@ -529,95 +569,88 @@ def _emit_provider_metric(provider: str, plan: Optional[str], purpose: str) -> N
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# 🔄 RECHERCHES MULTIPLES (BATCH) — Agent pour chaque query, Brave fallback
+# 🔄 RECHERCHES MULTIPLES (BATCH) — Brave en tête si configuré, agent Mistral en secours
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-async def web_search_batch(
-    queries: List[str],
+async def _agent_batch_search(
+    queries: list[str],
     context: str,
     purpose: Literal["enrichment", "fact_check", "chat", "debate", "deep_research"],
-    lang: str = "fr",
-    max_sources_per_query: int = 3,
-    mistral_model: Optional[str] = None,
-) -> WebSearchResult:
+    lang: str,
+    min_success_ratio: float,
+) -> WebSearchResult | None:
+    """Lance l'agent Mistral sur chaque requête en parallèle.
+
+    Retourne None si l'agent est indisponible ou si la part de requêtes
+    réussies est inférieure à `min_success_ratio` (l'appelant passe alors au
+    fournisseur suivant). Avec `min_success_ratio=0`, une seule réussite suffit.
     """
-    Exécute N requêtes en parallèle, puis consolide en un seul résultat.
-    Utilisé pour la recherche approfondie (deep_research).
+    if not is_mistral_agent_available() or not queries:
+        return None
 
-    Essaie d'abord l'Agent Mistral pour chaque query individuellement.
-    En cas d'échec, tombe sur le pipeline Brave batch.
-    """
+    try:
+        from core.mistral_agent import agent_web_search
 
-    logger.info(f"[WEB_SEARCH_BATCH] Starting: {len(queries)} queries, purpose={purpose}")
+        agent_tasks = [
+            agent_web_search(query=q, context=context, purpose=purpose, lang=lang, timeout=30.0) for q in queries
+        ]
+        agent_results = await asyncio.gather(*agent_tasks, return_exceptions=True)
 
-    if not ENRICHMENT_AVAILABLE:
-        return WebSearchResult(
-            success=False,
-            content="",
-            sources=[],
-            error="Web search not configured",
-        )
+        all_content = []
+        all_sources = []
+        total_tokens = 0
+        seen_urls = set()
+        agent_successes = 0
 
-    # --- Try Agent for each query in parallel ---
-    if is_mistral_agent_available():
-        try:
-            from core.mistral_agent import agent_web_search
+        for i, (q, result) in enumerate(zip(queries, agent_results)):
+            if isinstance(result, Exception):
+                logger.warning(f"[WEB_SEARCH_BATCH] Agent query {i + 1} exception: {result}")
+                continue
+            if not result or not result.success:
+                continue
 
-            agent_tasks = [
-                agent_web_search(query=q, context=context, purpose=purpose, lang=lang, timeout=30.0) for q in queries
-            ]
-            agent_results = await asyncio.gather(*agent_tasks, return_exceptions=True)
+            agent_successes += 1
+            all_content.append(f"### {q}\n{result.content}")
+            total_tokens += result.tokens_used
 
-            all_content = []
-            all_sources = []
-            total_tokens = 0
-            seen_urls = set()
-            agent_successes = 0
+            for src in result.sources:
+                url = src.get("url", "")
+                if url and url not in seen_urls:
+                    seen_urls.add(url)
+                    all_sources.append(src)
 
-            for i, (q, result) in enumerate(zip(queries, agent_results)):
-                if isinstance(result, Exception):
-                    logger.warning(f"[WEB_SEARCH_BATCH] Agent query {i + 1} exception: {result}")
-                    continue
-                if not result or not result.success:
-                    continue
-
-                agent_successes += 1
-                all_content.append(f"### {q}\n{result.content}")
-                total_tokens += result.tokens_used
-
-                for src in result.sources:
-                    url = src.get("url", "")
-                    if url and url not in seen_urls:
-                        seen_urls.add(url)
-                        all_sources.append(src)
-
-            # If we got at least half the queries, return Agent results
-            if agent_successes >= len(queries) / 2:
-                combined = "\n\n".join(all_content)
-                logger.info(
-                    f"[WEB_SEARCH_BATCH] Agent batch OK: {agent_successes}/{len(queries)} queries, "
-                    f"{len(all_sources)} sources"
-                )
-                return WebSearchResult(
-                    success=True,
-                    content=combined,
-                    sources=all_sources,
-                    tokens_used=total_tokens,
-                    provider="agent",
-                )
-
-            logger.warning(
-                f"[WEB_SEARCH_BATCH] Agent only got {agent_successes}/{len(queries)}, falling back to Brave batch"
+        if agent_successes > 0 and agent_successes >= len(queries) * min_success_ratio:
+            logger.info(
+                f"[WEB_SEARCH_BATCH] Agent batch OK: {agent_successes}/{len(queries)} queries, "
+                f"{len(all_sources)} sources"
+            )
+            return WebSearchResult(
+                success=True,
+                content="\n\n".join(all_content),
+                sources=all_sources,
+                tokens_used=total_tokens,
+                provider="agent",
             )
 
-        except Exception as e:
-            logger.warning(f"[WEB_SEARCH_BATCH] Agent batch failed: {e}")
+        logger.warning(f"[WEB_SEARCH_BATCH] Agent only got {agent_successes}/{len(queries)} queries")
+        return None
 
-    # --- Fallback: Brave batch pipeline (original v1.0) ---
-    logger.info("[WEB_SEARCH_BATCH] Using Brave batch fallback")
+    except Exception as e:
+        logger.warning(f"[WEB_SEARCH_BATCH] Agent batch failed: {e}")
+        return None
 
-    if not (get_brave_key() and get_mistral_key()):
+
+async def _brave_batch_search(
+    queries: list[str],
+    context: str,
+    purpose: Literal["enrichment", "fact_check", "chat", "debate", "deep_research"],
+    lang: str,
+    max_sources_per_query: int,
+    mistral_model: str | None,
+) -> WebSearchResult:
+    """Pipeline Brave batch (v1.0) : N recherches Brave puis une synthèse Mistral."""
+    if not _brave_pipeline_available():
         return WebSearchResult(
             success=False,
             content="",
@@ -697,6 +730,51 @@ async def web_search_batch(
             error=str(e),
             provider="brave",
         )
+
+
+async def web_search_batch(
+    queries: List[str],
+    context: str,
+    purpose: Literal["enrichment", "fact_check", "chat", "debate", "deep_research"],
+    lang: str = "fr",
+    max_sources_per_query: int = 3,
+    mistral_model: Optional[str] = None,
+) -> WebSearchResult:
+    """
+    Exécute N requêtes en parallèle, puis consolide en un seul résultat.
+    Utilisé pour la recherche approfondie (deep_research).
+
+    Brave en tête (WEB_SEARCH_BRAVE_FIRST + clé Brave) : pipeline Brave batch,
+    puis agent Mistral requête par requête si Brave échoue.
+    Sinon (ordre historique) : agent Mistral d'abord, Brave batch en secours.
+    """
+
+    logger.info(f"[WEB_SEARCH_BATCH] Starting: {len(queries)} queries, purpose={purpose}")
+
+    if not ENRICHMENT_AVAILABLE:
+        return WebSearchResult(
+            success=False,
+            content="",
+            sources=[],
+            error="Web search not configured",
+        )
+
+    if _brave_goes_first():
+        brave_batch = await _brave_batch_search(queries, context, purpose, lang, max_sources_per_query, mistral_model)
+        if brave_batch.success:
+            return brave_batch
+
+        logger.warning(f"[WEB_SEARCH_BATCH] Brave batch failed ({brave_batch.error}), trying the Mistral agent")
+        agent_batch = await _agent_batch_search(queries, context, purpose, lang, min_success_ratio=0.0)
+        return agent_batch or brave_batch
+
+    # --- Ordre historique : agent Mistral d'abord, Brave batch en secours ---
+    agent_batch = await _agent_batch_search(queries, context, purpose, lang, min_success_ratio=0.5)
+    if agent_batch:
+        return agent_batch
+
+    logger.info("[WEB_SEARCH_BATCH] Using Brave batch fallback")
+    return await _brave_batch_search(queries, context, purpose, lang, max_sources_per_query, mistral_model)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
