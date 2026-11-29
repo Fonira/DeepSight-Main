@@ -241,3 +241,28 @@ async def test_smart_request_does_not_fall_back_to_proxy(monkeypatch, public_dat
     response = await http_client.smart_request("GET", "https://www.youtube.com/oembed", provider="youtube_oembed")
 
     assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_video_info_skips_invidious(monkeypatch, public_data_only):
+    """Sans métadonnées Supadata, get_video_info ne doit pas interroger Invidious."""
+    from transcripts import youtube
+
+    requested = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(404)
+
+    @asynccontextmanager
+    async def recording_client(**kwargs):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            yield client
+
+    monkeypatch.setattr(youtube, "get_supadata_key", lambda: "")
+    monkeypatch.setattr(youtube, "shared_http_client", recording_client)
+    monkeypatch.setattr(youtube, "smart_request", AsyncMock(return_value=httpx.Response(404)))
+
+    await youtube.get_video_info("dQw4w9WgXcQ")
+
+    assert not any("/api/v1/videos/" in url for url in requested), requested

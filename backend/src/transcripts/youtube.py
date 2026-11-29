@@ -558,7 +558,9 @@ async def get_video_info(video_id: str) -> Optional[Dict[str, Any]]:
 
     # ─── Invidious (fallback) ─────────────────────────────────────────────
     # Essayer plusieurs instances Invidious
-    for instance in INVIDIOUS_INSTANCES[:5]:  # Essayer 5 instances
+    # 🔒 PUBLIC_DATA_ONLY : Invidious relaie YouTube sans API officielle = scraping.
+    invidious_instances = [] if is_public_data_only() else INVIDIOUS_INSTANCES[:5]
+    for instance in invidious_instances:  # Essayer 5 instances
         try:
             # 🔄 Revert post-PR #472 — Invidious instances ont leur propre infra
             # YouTube ; le proxy Decodo n'aide pas et ajoute latence + coût.
