@@ -2176,6 +2176,23 @@ export interface VoiceCatalog {
   models: VoiceModel[];
 }
 
+// L'API crée l'agent ElevenLabs, puis demande l'URL signée et le jeton
+// LiveKit : plusieurs appels ElevenLabs avant de répondre.
+const VOICE_SESSION_TIMEOUT_MS = 45000;
+
+export interface VoiceSessionResponse {
+  session_id: string;
+  signed_url: string;
+  agent_id: string;
+  /** JWT LiveKit pour @elevenlabs/react-native (WebRTC). Null si ElevenLabs n'a pas pu le générer : l'appel mobile ne peut alors pas démarrer. */
+  conversation_token: string | null;
+  expires_at: string;
+  quota_remaining_minutes: number;
+  max_session_minutes: number;
+  /** ID du Summary placeholder créé quand `video_url` était fourni (mode explorer_streaming, mobile V3). Null sinon. */
+  summary_id?: number | null;
+}
+
 export const voiceApi = {
   async getQuota(): Promise<{
     plan: string;
@@ -2216,18 +2233,17 @@ export const voiceApi = {
           video_url?: string;
         },
     legacyLanguage?: string,
-  ): Promise<{
-    session_id: string;
-    signed_url: string;
-    agent_id: string;
-    /** LiveKit JWT pour @elevenlabs/react-native (WebRTC). Peut être null si ElevenLabs n'a pas pu le générer — fallback sur agent_id côté client. */
-    conversation_token: string | null;
-    expires_at: string;
-    quota_remaining_minutes: number;
-    max_session_minutes: number;
-    /** ID du Summary placeholder créé quand `video_url` était fourni (mode explorer_streaming, mobile V3). Null sinon. */
-    summary_id?: number | null;
-  }> {
+  ): Promise<VoiceSessionResponse> {
+    // Une seule tentative : chaque POST crée un agent ElevenLabs côté API.
+    // Le RetryService rejouait la requête 3 fois sur 408/429/5xx, soit
+    // jusqu'à 4 agents et ~10 s d'attente avant d'afficher le refus.
+    const postSession = (body: Record<string, unknown>) =>
+      _requestRaw<VoiceSessionResponse>("/api/voice/session", {
+        method: "POST",
+        body,
+        timeout: VOICE_SESSION_TIMEOUT_MS,
+      });
+
     // Rétro-compat : appel positionnel `createSession(42, "fr")`.
     if (typeof arg1 === "number") {
       const body: Record<string, unknown> = {
@@ -2235,7 +2251,7 @@ export const voiceApi = {
         agent_type: "explorer",
         language: legacyLanguage ?? "fr",
       };
-      return request("/api/voice/session", { method: "POST", body });
+      return postSession(body);
     }
 
     // Nouveau format objet.
@@ -2258,7 +2274,7 @@ export const voiceApi = {
     if (arg1.video_url !== undefined && arg1.video_url !== null) {
       body.video_url = arg1.video_url;
     }
-    return request("/api/voice/session", { method: "POST", body });
+    return postSession(body);
   },
 
   /**

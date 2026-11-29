@@ -42,12 +42,15 @@ jest.mock("@react-native-community/netinfo", () => ({
   default: { fetch: jest.fn().mockResolvedValue({ isConnected: true }) },
 }));
 
+const mockWithRetryPreset = jest.fn(
+  (fn: () => Promise<unknown>, _preset: string, _endpoint: string) => fn(),
+);
 jest.mock("../RetryService", () => ({
   withRetryPreset: (
     fn: () => Promise<unknown>,
-    _preset: string,
-    _endpoint: string,
-  ) => fn(),
+    preset: string,
+    endpoint: string,
+  ) => mockWithRetryPreset(fn, preset, endpoint),
 }));
 
 jest.mock("../TokenManager", () => ({
@@ -202,6 +205,26 @@ describe("voiceApi.createSession — Spec #3", () => {
     await voiceApi.createSession(99);
 
     expect(getRequestBody().language).toBe("fr");
+  });
+
+  it("n'envoie qu'une requête, sans RetryService, même sur 503", async () => {
+    const detail = {
+      code: "voice_service_error",
+      message: "Voice service is temporarily unavailable.",
+    };
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      json: async () => ({ detail }),
+      headers: { get: () => "application/json" },
+    } as any);
+
+    await expect(voiceApi.createSession({ summary_id: 1 })).rejects.toMatchObject(
+      { status: 503, detail },
+    );
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockWithRetryPreset).not.toHaveBeenCalled();
   });
 });
 
