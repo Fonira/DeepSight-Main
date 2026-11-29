@@ -214,7 +214,7 @@ describe("useVoiceChat", () => {
     expect(mockStartSession).not.toHaveBeenCalled();
     expect(result.current.status).toBe("error");
     expect(result.current.error).toBe(
-      "Impossible de démarrer la session vocale. Réessayez.",
+      "Impossible de démarrer la session vocale. Réessayez. (jeton LiveKit absent)",
     );
   });
 
@@ -410,6 +410,10 @@ describe("useVoiceChat", () => {
 
   it("ajoute un message quand le SDK émet onMessage", async () => {
     const { result } = renderHook(() => useVoiceChat({ summaryId: "42" }));
+
+    await act(async () => {
+      await result.current.start();
+    });
 
     // Simulate SDK message callback
     act(() => {
@@ -629,7 +633,7 @@ describe("useVoiceChat", () => {
     it("n'envoie pas appendTranscript si pas de session_id (avant start)", async () => {
       const { result } = renderHook(() => useVoiceChat({ summaryId: "42" }));
 
-      // Pas de start → pas de session
+      // Pas de start → pas d'appel : l'événement n'appartient à aucun écran
       await act(async () => {
         capturedCallbacks.onMessage?.({
           message: "Test",
@@ -639,7 +643,179 @@ describe("useVoiceChat", () => {
       });
 
       expect(mockAppendTranscript).not.toHaveBeenCalled();
-      expect(result.current.messages).toHaveLength(1); // mais le message local est bien stocké
+      expect(result.current.messages).toHaveLength(0);
+    });
+  });
+
+  describe("événements du SDK partagé et fin d'appel", () => {
+    it("sert l'écran qui a lancé l'appel, même si un autre a été rendu après", async () => {
+      const caller = renderHook(() => useVoiceChat({ summaryId: "42" }));
+      const other = renderHook(() => useVoiceChat({ summaryId: "7" }));
+
+      await act(async () => {
+        await caller.result.current.start();
+      });
+      // L'autre écran (onglet Hub monté) se re-rend après le lancement.
+      other.rerender({});
+
+      act(() => {
+        capturedCallbacks.onConnect?.();
+      });
+
+      expect(caller.result.current.status).toBe("listening");
+      expect(other.result.current.status).toBe("idle");
+    });
+
+    it("un nouvel appel remet au repos l'écran de l'appel précédent", async () => {
+      const first = renderHook(() => useVoiceChat({ summaryId: "42" }));
+      const second = renderHook(() => useVoiceChat({ summaryId: "7" }));
+
+      await act(async () => {
+        await first.result.current.start();
+      });
+      act(() => {
+        capturedCallbacks.onConnect?.();
+      });
+      await act(async () => {
+        await second.result.current.start();
+      });
+
+      expect(first.result.current.status).toBe("idle");
+      expect(second.result.current.status).toBe("connecting");
+    });
+
+    it("raccroche quand l'écran de l'appel est fermé", async () => {
+      const { result, unmount } = renderHook(() =>
+        useVoiceChat({ summaryId: "42" }),
+      );
+
+      await act(async () => {
+        await result.current.start();
+      });
+      mockEndSession.mockClear();
+
+      await act(async () => {
+        unmount();
+        await Promise.resolve();
+      });
+
+      expect(mockEndSession).toHaveBeenCalledTimes(1);
+    });
+
+    it("ne raccroche rien au démontage sans appel en cours", async () => {
+      const { unmount } = renderHook(() => useVoiceChat({ summaryId: "42" }));
+
+      await act(async () => {
+        unmount();
+        await Promise.resolve();
+      });
+
+      expect(mockEndSession).not.toHaveBeenCalled();
+    });
+
+    it("garde l'erreur affichée quand LiveKit coupe après un échec de connexion", async () => {
+      const { result } = renderHook(() => useVoiceChat({ summaryId: "42" }));
+
+      await act(async () => {
+        await result.current.start();
+      });
+      act(() => {
+        capturedCallbacks.onError?.("could not establish signal connection");
+        capturedCallbacks.onDisconnect?.({ reason: "user" });
+      });
+
+      expect(result.current.status).toBe("error");
+      expect(result.current.error).toBe(
+        "Connexion à l'appel impossible. (could not establish signal connection)",
+      );
+    });
+
+    it("clearError efface l'erreur et remet l'appel au repos", async () => {
+      mockRequestPermissions.mockResolvedValue({ granted: false });
+      const { result } = renderHook(() => useVoiceChat({ summaryId: "42" }));
+
+      await act(async () => {
+        await result.current.start();
+      });
+      act(() => {
+        result.current.clearError();
+      });
+
+      expect(result.current.error).toBeNull();
+      expect(result.current.status).toBe("idle");
+    });
+
+    it("ne coupe pas l'appel quand iOS passe l'app en inactive", async () => {
+      const { result } = renderHook(() => useVoiceChat({ summaryId: "42" }));
+
+      await act(async () => {
+        await result.current.start();
+      });
+      mockEndSession.mockClear();
+
+      act(() => {
+        appStateCallback?.("inactive");
+      });
+
+      expect(mockEndSession).not.toHaveBeenCalled();
+      expect(result.current.error).toBeNull();
+    });
+  });
+
+  describe("refus de POST /api/voice/session", () => {
+    const refuse = async (error: unknown) => {
+      mockCreateSession.mockRejectedValue(error);
+      const { result } = renderHook(() => useVoiceChat({ summaryId: "42" }));
+      await act(async () => {
+        await result.current.start();
+      });
+      return result;
+    };
+
+    it("plan sans appels vocaux (403 voice_not_available)", async () => {
+      const result = await refuse({
+        status: 403,
+        detail: { code: "voice_not_available", message: "not available" },
+      });
+      expect(result.current.status).toBe("quota_exceeded");
+      expect(result.current.error).toBe(
+        "Les appels vocaux ne sont pas inclus dans votre plan.",
+      );
+    });
+
+    it("essai déjà utilisé (402 voice_quota_blocked)", async () => {
+      const result = await refuse({
+        status: 402,
+        detail: { code: "voice_quota_blocked", reason: "trial_used" },
+      });
+      expect(result.current.status).toBe("quota_exceeded");
+      expect(result.current.error).toContain("essai");
+    });
+
+    it("service ElevenLabs indisponible sans détail (503)", async () => {
+      const result = await refuse({
+        status: 503,
+        detail: { code: "voice_service_error", message: "unavailable" },
+      });
+      expect(result.current.status).toBe("error");
+      expect(result.current.error).toBe(
+        "Le service vocal est indisponible pour le moment. Réessayez dans quelques minutes.",
+      );
+    });
+
+    it("délai dépassé (408 TIMEOUT de l'ApiError)", async () => {
+      const result = await refuse({ status: 408, code: "TIMEOUT" });
+      expect(result.current.error).toContain("trop de temps");
+    });
+
+    it("hors ligne (ApiError OFFLINE)", async () => {
+      const result = await refuse({ status: 0, code: "OFFLINE" });
+      expect(result.current.error).toContain("connexion internet");
+    });
+
+    it("session expirée (401)", async () => {
+      const result = await refuse({ status: 401, code: "SESSION_EXPIRED" });
+      expect(result.current.error).toContain("Reconnectez-vous");
     });
   });
 

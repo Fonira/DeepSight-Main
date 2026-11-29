@@ -92,6 +92,8 @@ interface UseVoiceChatReturn {
    * L'agent répond à l'oral. No-op si pas de session active.
    */
   sendUserMessage: (text: string) => void;
+  /** Efface l'erreur affichée (l'appel reste dans son état). */
+  clearError: () => void;
   /** Status de la connexion */
   status: VoiceChatStatus;
   /** L'IA est en train de parler */
@@ -126,9 +128,21 @@ const ERROR_MESSAGES = {
   NETWORK: "Vérifiez votre connexion internet et réessayez.",
   QUOTA_EXCEEDED:
     "Quota vocal épuisé. Passez à un plan supérieur pour continuer.",
+  PLAN_REQUIRED: "Les appels vocaux ne sont pas inclus dans votre plan.",
+  TRIAL_USED:
+    "Votre appel d'essai est déjà utilisé. Passez à un plan supérieur pour continuer.",
   SESSION_FAILED: "Impossible de démarrer la session vocale. Réessayez.",
+  SESSION_EXPIRED: "Votre session a expiré. Reconnectez-vous puis réessayez.",
+  SUMMARY_NOT_FOUND: "Analyse introuvable pour cet appel.",
+  SERVER_TIMEOUT: "Le serveur vocal met trop de temps à répondre. Réessayez.",
+  SERVICE_UNAVAILABLE:
+    "Le service vocal est indisponible pour le moment. Réessayez dans quelques minutes.",
   VOICE_DISABLED: "Les appels vocaux sont coupés pour le moment.",
+  TOKEN_MISSING:
+    "Impossible de démarrer la session vocale. Réessayez. (jeton LiveKit absent)",
   SDK_INIT_FAILED: "Impossible d'initialiser le module vocal.",
+  CONNECTION_FAILED: "Connexion à l'appel impossible.",
+  CALL_INTERRUPTED: "L'appel a été interrompu.",
   SESSION_TIMEOUT: "Session terminée : durée maximale atteinte.",
   APP_BACKGROUNDED:
     "Session arrêtée car l'application est passée en arrière-plan.",
@@ -141,24 +155,158 @@ interface ProviderError {
   message?: string;
 }
 
+interface SessionRefusal {
+  status: "error" | "quota_exceeded";
+  message: string;
+}
+
 /**
- * Refus de POST /api/voice/session que l'on sait expliquer : appels coupés
- * côté serveur, ou raison ElevenLabs (`provider_error`, que l'API n'envoie
- * qu'à un admin). ApiError garde le `detail` de l'API tel quel. `null` pour
- * le message générique.
+ * Traduit un refus de POST /api/voice/session. ApiError garde le `detail`
+ * de l'API tel quel ({ code, message, provider_error? }) ; `provider_error`
+ * (raison ElevenLabs) n'est envoyé qu'à un admin.
  */
-function describeSessionRefusal(err: unknown): string | null {
-  const detail = (err as { detail?: unknown } | null)?.detail;
-  if (!detail || typeof detail !== "object") return null;
-  const { code, provider_error: provider } = detail as {
+function describeSessionError(err: unknown): SessionRefusal {
+  const apiError = (err ?? {}) as {
+    status?: number;
     code?: unknown;
-    provider_error?: ProviderError;
+    message?: unknown;
+    detail?: unknown;
   };
-  if (code === "voice_call_disabled") return ERROR_MESSAGES.VOICE_DISABLED;
-  if (!provider?.message) return null;
-  const label = [provider.status, provider.code].filter(Boolean).join(" ");
-  const reason = label ? `${label} - ${provider.message}` : provider.message;
-  return `${ERROR_MESSAGES.SESSION_FAILED} (ElevenLabs : ${reason})`;
+  const detail =
+    apiError.detail && typeof apiError.detail === "object"
+      ? (apiError.detail as {
+          code?: unknown;
+          reason?: unknown;
+          provider_error?: ProviderError;
+        })
+      : null;
+  const code =
+    typeof detail?.code === "string"
+      ? detail.code
+      : typeof apiError.code === "string"
+        ? apiError.code
+        : undefined;
+  const httpStatus = apiError.status;
+  const refuse = (message: string): SessionRefusal => ({
+    status: "error",
+    message,
+  });
+  const block = (message: string): SessionRefusal => ({
+    status: "quota_exceeded",
+    message,
+  });
+
+  if (code === "voice_call_disabled") {
+    return refuse(ERROR_MESSAGES.VOICE_DISABLED);
+  }
+
+  const provider = detail?.provider_error;
+  if (provider?.message) {
+    const label = [provider.status, provider.code].filter(Boolean).join(" ");
+    const reason = label ? `${label} - ${provider.message}` : provider.message;
+    return refuse(`${ERROR_MESSAGES.SESSION_FAILED} (ElevenLabs : ${reason})`);
+  }
+
+  if (code === "voice_not_available" || code === "agent_plan_required") {
+    return block(ERROR_MESSAGES.PLAN_REQUIRED);
+  }
+  if (code === "voice_quota_blocked") {
+    if (detail?.reason === "trial_used") {
+      return block(ERROR_MESSAGES.TRIAL_USED);
+    }
+    if (detail?.reason === "pro_no_voice") {
+      return block(ERROR_MESSAGES.PLAN_REQUIRED);
+    }
+    return block(ERROR_MESSAGES.QUOTA_EXCEEDED);
+  }
+  if (
+    code === "voice_quota_exceeded" ||
+    httpStatus === 402 ||
+    httpStatus === 403 ||
+    httpStatus === 429
+  ) {
+    return block(ERROR_MESSAGES.QUOTA_EXCEEDED);
+  }
+
+  if (httpStatus === 401) return refuse(ERROR_MESSAGES.SESSION_EXPIRED);
+  if (code === "summary_not_found" || code === "debate_not_found") {
+    return refuse(ERROR_MESSAGES.SUMMARY_NOT_FOUND);
+  }
+  if (httpStatus === 408 || code === "TIMEOUT") {
+    return refuse(ERROR_MESSAGES.SERVER_TIMEOUT);
+  }
+  if (
+    httpStatus === 503 ||
+    code === "voice_service_unavailable" ||
+    code === "voice_service_error"
+  ) {
+    return refuse(ERROR_MESSAGES.SERVICE_UNAVAILABLE);
+  }
+
+  const message = typeof apiError.message === "string" ? apiError.message : "";
+  if (
+    err instanceof TypeError ||
+    httpStatus === 0 ||
+    code === "OFFLINE" ||
+    code === "NETWORK_ERROR" ||
+    message.toLowerCase().includes("network")
+  ) {
+    return refuse(ERROR_MESSAGES.NETWORK);
+  }
+  return refuse(ERROR_MESSAGES.SESSION_FAILED);
+}
+
+/** Texte d'une erreur du SDK, qui passe une string, une Error ou autre. */
+function sdkErrorText(err: unknown): string {
+  if (typeof err === "string") return err;
+  if (err instanceof Error) return err.message;
+  const message = (err as { message?: unknown } | null)?.message;
+  return typeof message === "string" ? message : "";
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Relais des événements du SDK
+// ═══════════════════════════════════════════════════════════════════════════════
+
+interface SdkHandlers {
+  onConnect: () => void;
+  onDisconnect: () => void;
+  onMessage: (message: { message: string; source: "user" | "ai" }) => void;
+  onError: (err: unknown) => void;
+  onStatusChange: (statusInfo: { status: string }) => void;
+}
+
+/**
+ * L'app n'a qu'un ElevenLabsProvider (app/_layout.tsx) et son useConversation
+ * ne garde que les callbacks du dernier composant rendu. Avec l'onglet Hub
+ * monté et la modale d'une analyse ouverte, l'un recevait les événements de
+ * l'appel de l'autre : l'écran de l'appel restait sur « connexion ». Toutes les
+ * instances passent donc ces mêmes relais, qui ne servent que l'instance qui a
+ * lancé l'appel.
+ */
+let activeCall: { current: SdkHandlers } | null = null;
+
+const SDK_RELAYS = {
+  onConnect: () => activeCall?.current.onConnect(),
+  onDisconnect: () => activeCall?.current.onDisconnect(),
+  onMessage: (message: { message: string; source: "user" | "ai" }) =>
+    activeCall?.current.onMessage(message),
+  onError: (err: unknown) => activeCall?.current.onError(err),
+  onStatusChange: (statusInfo: { status: string }) =>
+    activeCall?.current.onStatusChange(statusInfo),
+};
+
+/** Prend l'appel ; l'instance qui l'avait le perd (son écran passe au repos). */
+function claimCall(handlers: { current: SdkHandlers }): void {
+  const previous = activeCall;
+  activeCall = handlers;
+  if (previous && previous !== handlers) previous.current.onDisconnect();
+}
+
+function releaseCall(handlers: { current: SdkHandlers }): boolean {
+  if (activeCall !== handlers) return false;
+  activeCall = null;
+  return true;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -183,6 +331,7 @@ export function useVoiceChat(
   const maxSecondsRef = useRef<number>(0);
   const isMountedRef = useRef(true);
   const isActiveRef = useRef(false);
+  const isConnectedRef = useRef(false);
 
   // Spec #3 — refs pour la persistence des transcripts
   const sessionIdRef = useRef<string | null>(null);
@@ -213,20 +362,27 @@ export function useVoiceChat(
   // ElevenLabs React Native SDK — useConversation
   // ─────────────────────────────────────────────────────────────────────────
 
-  const conversation = useConversation({
+  const handlersRef = useRef<SdkHandlers>(null as unknown as SdkHandlers);
+  handlersRef.current = {
     onConnect: () => {
+      isConnectedRef.current = true;
       if (isMountedRef.current) {
         setStatus("listening");
       }
     },
     onDisconnect: () => {
+      stopTimer();
+      isActiveRef.current = false;
+      isConnectedRef.current = false;
+      releaseCall(handlersRef);
       if (isMountedRef.current) {
-        stopTimer();
-        isActiveRef.current = false;
-        setStatus("idle");
+        // Une coupure qui suit une erreur garde l'erreur à l'écran.
+        setStatus((prev) =>
+          prev === "error" || prev === "quota_exceeded" ? prev : "idle",
+        );
       }
     },
-    onMessage: (message: { message: string; source: "user" | "ai" }) => {
+    onMessage: (message) => {
       if (isMountedRef.current) {
         setMessages((prev) => [
           ...prev,
@@ -237,13 +393,13 @@ export function useVoiceChat(
       // Spec #3 — persiste le transcript pour la timeline unifiée chat ↔ voix.
       // Best-effort : fire-and-forget, on ne bloque pas la conversation si
       // l'API hoquette. Ne s'exécute que si une session est active.
-      const sessionId = sessionIdRef.current;
+      const currentSessionId = sessionIdRef.current;
       const startedAt = sessionStartedAtRef.current;
-      if (sessionId && startedAt) {
+      if (currentSessionId && startedAt) {
         const timeInCallSecs = (Date.now() - startedAt) / 1000;
         voiceApi
           .appendTranscript({
-            voice_session_id: sessionId,
+            voice_session_id: currentSessionId,
             speaker: message.source === "user" ? "user" : "agent",
             content: message.message,
             time_in_call_secs: timeInCallSecs,
@@ -254,14 +410,15 @@ export function useVoiceChat(
           });
       }
     },
-    onError: (err: Error | string) => {
-      if (isMountedRef.current) {
-        const msg =
-          typeof err === "string" ? err : err.message || ERROR_MESSAGES.UNKNOWN;
-        reportError(msg);
-      }
+    onError: (err) => {
+      if (!isMountedRef.current) return;
+      const reason = sdkErrorText(err);
+      const base = isConnectedRef.current
+        ? ERROR_MESSAGES.CALL_INTERRUPTED
+        : ERROR_MESSAGES.CONNECTION_FAILED;
+      reportError(reason ? `${base} (${reason})` : base);
     },
-    onStatusChange: (statusInfo: { status: string }) => {
+    onStatusChange: (statusInfo) => {
       if (!isMountedRef.current) return;
       switch (statusInfo.status) {
         case "speaking":
@@ -276,7 +433,9 @@ export function useVoiceChat(
           break;
       }
     },
-  });
+  };
+
+  const conversation = useConversation(SDK_RELAYS);
 
   // ─────────────────────────────────────────────────────────────────────────
   // stop()
@@ -292,6 +451,8 @@ export function useVoiceChat(
     } catch {
       // Ignorer les erreurs de fin de session
     }
+    isConnectedRef.current = false;
+    releaseCall(handlersRef);
 
     // Haptic feedback au stop
     try {
@@ -326,6 +487,7 @@ export function useVoiceChat(
       if (
         status === "connecting" ||
         status === "listening" ||
+        status === "thinking" ||
         status === "speaking"
       ) {
         return;
@@ -402,30 +564,15 @@ export function useVoiceChat(
           setVoiceSummaryId(sessionData.summary_id ?? null);
         }
       } catch (err: unknown) {
-        // Vérifier si c'est une erreur de quota (403/429)
-        const apiError = err as { status?: number; message?: string };
-        if (apiError.status === 403 || apiError.status === 429) {
+        const refusal = describeSessionError(err);
+        if (refusal.status === "quota_exceeded") {
+          if (!isMountedRef.current) return;
           setStatus("quota_exceeded");
-          setError(ERROR_MESSAGES.QUOTA_EXCEEDED);
-          onError?.(ERROR_MESSAGES.QUOTA_EXCEEDED);
+          setError(refusal.message);
+          onError?.(refusal.message);
           return;
         }
-
-        const refusal = describeSessionRefusal(err);
-        if (refusal) {
-          reportError(refusal);
-          return;
-        }
-
-        // Erreur réseau vs autre
-        if (
-          err instanceof TypeError ||
-          (apiError.message && apiError.message.includes("network"))
-        ) {
-          reportError(ERROR_MESSAGES.NETWORK);
-        } else {
-          reportError(ERROR_MESSAGES.SESSION_FAILED);
-        }
+        reportError(refusal.message);
         return;
       }
 
@@ -437,9 +584,15 @@ export function useVoiceChat(
       // refusé (l'agent n'autorise aucun override).
       const conversationToken = sessionData.conversation_token;
       if (!conversationToken) {
-        reportError(ERROR_MESSAGES.SESSION_FAILED);
+        reportError(ERROR_MESSAGES.TOKEN_MISSING);
         return;
       }
+      // L'écran a été fermé pendant la création de la session : pas d'appel
+      // sans interface pour le raccrocher.
+      if (!isMountedRef.current) return;
+
+      isConnectedRef.current = false;
+      claimCall(handlersRef);
       try {
         await conversation.startSession({ conversationToken });
 
@@ -468,9 +621,13 @@ export function useVoiceChat(
           });
         }, 1000);
       } catch (err: unknown) {
-        const reason =
-          err instanceof Error && err.message ? ` (${err.message})` : "";
-        reportError(`${ERROR_MESSAGES.SDK_INIT_FAILED}${reason}`);
+        releaseCall(handlersRef);
+        const reason = sdkErrorText(err);
+        reportError(
+          reason
+            ? `${ERROR_MESSAGES.SDK_INIT_FAILED} (${reason})`
+            : ERROR_MESSAGES.SDK_INIT_FAILED,
+        );
       }
     },
     [status, summaryId, agentType, onError, reportError, stop, conversation],
@@ -505,6 +662,15 @@ export function useVoiceChat(
   );
 
   // ─────────────────────────────────────────────────────────────────────────
+  // clearError()
+  // ─────────────────────────────────────────────────────────────────────────
+
+  const clearError = useCallback(() => {
+    setError(null);
+    setStatus((prev) => (prev === "error" ? "idle" : prev));
+  }, []);
+
+  // ─────────────────────────────────────────────────────────────────────────
   // toggleMute()
   // ─────────────────────────────────────────────────────────────────────────
 
@@ -534,7 +700,10 @@ export function useVoiceChat(
 
   useEffect(() => {
     const handleAppStateChange = (nextAppState: AppStateStatus) => {
-      if (nextAppState === "background" || nextAppState === "inactive") {
+      // Pas sur "inactive" : iOS y passe dès que l'utilisateur baisse le
+      // centre de notifications ou de contrôle, ou qu'une alerte système
+      // s'affiche, et l'appel était raccroché.
+      if (nextAppState === "background") {
         if (isActiveRef.current) {
           stop();
           if (isMountedRef.current) {
@@ -565,6 +734,16 @@ export function useVoiceChat(
       isActiveRef.current = false;
       stopTimer();
 
+      // Écran de l'appel fermé (modale, changement de conversation) : on
+      // raccroche, sinon l'appel continuait sans interface.
+      if (releaseCall(handlersRef)) {
+        Promise.resolve()
+          .then(() => conversation.endSession())
+          .catch(() => {
+            // Ignorer les erreurs de fin de session
+          });
+      }
+
       // Réinitialiser le mode audio + relâcher le focus exclusif →
       // Spotify/Apple Music reprend après l'appel voice.
       Audio.setAudioModeAsync({
@@ -577,13 +756,14 @@ export function useVoiceChat(
         // Ignorer les erreurs de cleanup audio
       });
     };
-  }, [stopTimer]);
+  }, [stopTimer, conversation]);
 
   return {
     start,
     stop,
     toggleMute,
     sendUserMessage,
+    clearError,
     status,
     isSpeaking: conversation.isSpeaking,
     isMuted,
