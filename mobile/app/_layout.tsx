@@ -16,6 +16,8 @@ import { LanguageProvider } from "../src/contexts/LanguageContext";
 import { ErrorProvider } from "../src/contexts/ErrorContext";
 import { OfflineProvider } from "../src/contexts/OfflineContext";
 import { BackgroundAnalysisProvider } from "../src/contexts/BackgroundAnalysisContext";
+// Avant le SDK ElevenLabs : il décode le JWT LiveKit (base64url) avec atob.
+import "../src/polyfills/atobBase64Url";
 import { ElevenLabsProvider } from "@elevenlabs/react-native";
 import { setAudioModeAsync } from "expo-audio";
 import { ShareIntentProvider } from "expo-share-intent";
