@@ -266,3 +266,43 @@ async def test_video_info_skips_invidious(monkeypatch, public_data_only):
     await youtube.get_video_info("dQw4w9WgXcQ")
 
     assert not any("/api/v1/videos/" in url for url in requested), requested
+
+
+@pytest.mark.asyncio
+async def test_playlists_stop_after_supadata(monkeypatch, public_data_only):
+    from transcripts import youtube
+
+    requested = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(404)
+
+    @asynccontextmanager
+    async def recording_client(**kwargs):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            yield client
+
+    monkeypatch.setattr(youtube, "get_playlist_videos_supadata", AsyncMock(return_value=[]))
+    monkeypatch.setattr(youtube, "get_playlist_info_supadata", AsyncMock(return_value=None))
+    monkeypatch.setattr(youtube, "shared_http_client", recording_client)
+
+    assert await youtube.get_playlist_videos("PL123") == []
+    info = await youtube.get_playlist_info("PL123")
+
+    assert info["video_count"] == 0
+    assert requested == []
+
+
+@pytest.mark.asyncio
+async def test_tiktok_metadata_falls_back_to_oembed_only(monkeypatch, public_data_only):
+    from transcripts import tiktok
+
+    oembed = {"title": "oEmbed title", "duration": 0}
+    monkeypatch.setattr(tiktok, "get_supadata_key", lambda: "")
+    monkeypatch.setattr(tiktok, "_get_info_via_oembed", AsyncMock(return_value=oembed))
+
+    info = await tiktok.get_tiktok_video_info("https://www.tiktok.com/@user/video/7300000000000000000")
+
+    assert info == oembed
+    assert await tiktok.get_tiktok_account_context("user") is None

@@ -3005,6 +3005,11 @@ async def get_playlist_videos(playlist_id: str, max_videos: int = 50) -> List[Di
     if supadata_videos:
         return supadata_videos[:max_videos]
 
+    # 🔒 PUBLIC_DATA_ONLY : Invidious et yt-dlp = scraping ; Supadata seul.
+    if is_public_data_only():
+        print(f"🔒 [PUBLIC_DATA_ONLY] Playlist {playlist_id}: no scraping fallback", flush=True)
+        return []
+
     # Repli : Invidious puis yt-dlp (bloqués depuis l'IP du serveur, utiles en local)
     for instance in INVIDIOUS_INSTANCES[:2]:
         try:
@@ -3088,6 +3093,16 @@ async def get_playlist_info(playlist_id: str) -> Optional[Dict[str, Any]]:
     supadata_info = await get_playlist_info_supadata(playlist_id)
     if supadata_info:
         return supadata_info
+
+    # 🔒 PUBLIC_DATA_ONLY : Invidious et yt-dlp = scraping ; même retour qu'un échec.
+    if is_public_data_only():
+        return {
+            "playlist_id": playlist_id,
+            "title": "Unknown Playlist",
+            "channel": "Unknown",
+            "video_count": 0,
+            "description": "",
+        }
 
     # Repli : Invidious puis yt-dlp (bloqués depuis l'IP du serveur, utiles en local)
     for instance in INVIDIOUS_INSTANCES[:2]:

@@ -308,6 +308,10 @@ async def get_tiktok_video_info(url: str) -> Optional[Dict[str, Any]]:
         except Exception as e:
             logger.warning(f"[TIKTOK] Supadata metadata exception: {e}")
 
+    # 🔒 PUBLIC_DATA_ONLY : yt-dlp = scraping ; repli sur oEmbed (endpoint public officiel).
+    if is_public_data_only():
+        return await _get_info_via_oembed(url)
+
     # ─── yt-dlp (fallback) ─────────────────────────────────────────────────
     # Circuit breaker check
     if _circuit_breaker.is_open():
@@ -1292,6 +1296,11 @@ async def get_tiktok_account_context(username: str, limit: int = 50) -> Optional
     normalized_username = _normalize_tiktok_username(username)
     if not normalized_username:
         logger.warning("[TIKTOK] get_tiktok_account_context: empty username")
+        return None
+
+    # 🔒 PUBLIC_DATA_ONLY : yt-dlp et scraping HTML du profil = scraping.
+    if is_public_data_only():
+        logger.info(f"[TIKTOK] PUBLIC_DATA_ONLY: account context disabled (@{normalized_username})")
         return None
 
     safe_limit = max(1, min(limit, 200))  # bornes raisonnables
