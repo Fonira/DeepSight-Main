@@ -56,6 +56,9 @@ def _setup_aggregator(monkeypatch, *, phase1_papers, scholar_papers):
     monkeypatch.setattr(aggregator, "_search_semantic_scholar", _empty)
     monkeypatch.setattr(aggregator, "_search_arxiv", _empty)
 
+    # Phase 4 needs a Decodo key: simulate a configured one for these tests.
+    monkeypatch.setenv("DECODO_SCRAPING_API_KEY", "test-decodo-key")
+
     # Mock the scholar module's `search_scholar` (imported inside _search_scholar).
     class FakeBatch:
         def __init__(self, papers):
@@ -148,6 +151,33 @@ async def test_phase4_kill_switch_via_env(monkeypatch):
     response = await aggregator.search(_request(deep_search=True), user_plan="expert")
 
     assert "scholar" not in response.sources_queried
+
+
+@pytest.mark.asyncio
+async def test_phase4_skipped_without_decodo_key(monkeypatch):
+    """No DECODO_SCRAPING_API_KEY → Phase 4 skipped at once, Scholar never called."""
+    aggregator = _setup_aggregator(
+        monkeypatch,
+        phase1_papers=[_paper("p1")],
+        scholar_papers=[_paper("scholar-1", source="scholar")],
+    )
+    monkeypatch.delenv("DECODO_SCRAPING_API_KEY", raising=False)
+    monkeypatch.setattr("core.config.DECODO_SCRAPING_API_KEY", "")
+
+    calls = []
+
+    async def spy_search_scholar(query, limit=20):
+        calls.append(query)
+        raise AssertionError("Scholar must not be called without a Decodo key")
+
+    import academic.scholar as scholar_mod
+
+    monkeypatch.setattr(scholar_mod, "search_scholar", spy_search_scholar)
+
+    response = await aggregator.search(_request(deep_search=True), user_plan="expert")
+
+    assert "scholar" not in response.sources_queried
+    assert calls == []
 
 
 @pytest.mark.asyncio

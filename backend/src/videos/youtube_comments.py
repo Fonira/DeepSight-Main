@@ -143,6 +143,12 @@ async def fetch_youtube_comments(
     Returns:
         Liste des commentaires bruts
     """
+    from core.config import is_public_data_only
+
+    if is_public_data_only():
+        # 🔒 PUBLIC_DATA_ONLY : extraire les commentaires avec yt-dlp = scraping.
+        return []
+
     import subprocess
     import tempfile
     import os

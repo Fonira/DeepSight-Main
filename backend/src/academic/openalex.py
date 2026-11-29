@@ -1,21 +1,33 @@
 """
 OpenAlex API Client
-https://docs.openalex.org/
+https://help.openalex.org/
 
-Free API with polite pool (faster rate limits when you provide email)
-No API key required, but email in User-Agent gives better rate limits
+Depuis le 13/02/2026, la clé API (gratuite, openalex.org/settings/api) est
+nécessaire pour un usage réel : le compte gratuit donne 1 $ d'usage par jour,
+soit ~1000 recherches (une lecture par DOI est gratuite). Sans clé, le budget
+quotidien est 10 fois plus bas. La clé part dans l'en-tête Authorization (pas
+dans l'URL), pour ne jamais apparaître dans les logs de requêtes.
 """
 
 import asyncio
+import logging
 from typing import List, Optional
-import httpx
 from urllib.parse import quote
 
-from .schemas import AcademicPaper, Author, AcademicSource
+import httpx
+
+from core.config import get_openalex_key
+
+from .schemas import AcademicPaper, AcademicSource, Author
+
+logger = logging.getLogger(__name__)
 
 # API Configuration
 OPENALEX_API_URL = "https://api.openalex.org"
-OPENALEX_EMAIL = "contact@deepsight.fr"  # For polite pool
+OPENALEX_USER_AGENT = "DeepSight/1.0 (+https://www.deepsightsynthesis.com)"
+
+# Prévenir une seule fois par process quand la clé manque.
+_missing_key_warned = False
 
 # Rate limiting
 _last_request_time: float = 0
@@ -38,11 +50,38 @@ class OpenAlexClient:
 
     def __init__(self):
         self.base_url = OPENALEX_API_URL
-        self.email = OPENALEX_EMAIL
 
-    def _get_headers(self) -> dict:
-        """Get request headers with polite pool email"""
-        return {"Accept": "application/json", "User-Agent": f"DeepSight/1.0 (mailto:{self.email})"}
+    def _get_headers(self) -> dict[str, str]:
+        """En-têtes de requête, avec la clé OpenAlex en Bearer si elle est configurée."""
+        global _missing_key_warned
+
+        headers = {"Accept": "application/json", "User-Agent": OPENALEX_USER_AGENT}
+        api_key = (get_openalex_key() or "").strip()
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        elif not _missing_key_warned:
+            _missing_key_warned = True
+            logger.warning(
+                "[OPENALEX] OPENALEX_API_KEY absente : budget quotidien réduit. "
+                "Clé gratuite sur openalex.org/settings/api"
+            )
+        return headers
+
+    @staticmethod
+    def _log_http_error(status_code: int, body: str, context: str) -> None:
+        """Explique les refus d'OpenAlex (clé non activée, budget du jour épuisé)."""
+        if status_code == 429:
+            logger.warning(
+                f"[OPENALEX] {context} : HTTP 429, budget quotidien épuisé ou trop de requêtes "
+                "(remise à zéro à minuit UTC)"
+            )
+        elif status_code in (401, 403):
+            logger.warning(
+                f"[OPENALEX] {context} : HTTP {status_code}, clé refusée ou non activée "
+                f"(vérifier OPENALEX_API_KEY et l'email de confirmation) — {body[:200]}"
+            )
+        else:
+            logger.warning(f"[OPENALEX] {context} : HTTP {status_code}")
 
     def _parse_paper(self, data: dict, relevance_score: float = 0.0) -> AcademicPaper:
         """Parse OpenAlex work response to AcademicPaper model"""
@@ -193,10 +232,10 @@ class OpenAlexClient:
                 return papers
 
         except httpx.HTTPStatusError as e:
-            print(f"OpenAlex API error: {e.response.status_code}", flush=True)
+            self._log_http_error(e.response.status_code, e.response.text, "search")
             return []
         except Exception as e:
-            print(f"OpenAlex error: {str(e)}", flush=True)
+            logger.warning(f"[OPENALEX] search error: {e}")
             return []
 
     async def get_work_by_doi(self, doi: str) -> Optional[AcademicPaper]:
@@ -216,8 +255,11 @@ class OpenAlexClient:
                 data = response.json()
                 return self._parse_paper(data, 1.0)
 
+        except httpx.HTTPStatusError as e:
+            self._log_http_error(e.response.status_code, e.response.text, "DOI lookup")
+            return None
         except Exception as e:
-            print(f"OpenAlex DOI lookup error: {str(e)}", flush=True)
+            logger.warning(f"[OPENALEX] DOI lookup error: {e}")
             return None
 
     async def search_by_concepts(self, concepts: List[str], limit: int = 10) -> List[AcademicPaper]:

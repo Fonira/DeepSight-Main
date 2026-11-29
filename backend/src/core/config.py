@@ -57,6 +57,9 @@ class _DeepSightSettings(BaseSettings):
     ASSEMBLYAI_API_KEY: str = ""
     DEEPSEEK_API_KEY: str = ""
     SEMANTIC_SCHOLAR_API_KEY: str = ""
+    # OpenAlex : clé gratuite (openalex.org/settings/api), obligatoire depuis le
+    # 13/02/2026. Le compte gratuit donne 1 $ d'usage par jour (~1000 recherches).
+    OPENALEX_API_KEY: str = ""
     FAL_API_KEY: str = ""
     TOGETHER_API_KEY: str = ""
     MISTRAL_IMAGE_AGENT_ID: str = ""  # Mistral Agents API — DeepSight Art Director
@@ -65,6 +68,23 @@ class _DeepSightSettings(BaseSettings):
     TUTOR_DOODLE_DAILY_CAP: int = (
         300  # Cap global quotidien images doodle Tuteur (Redis counter, anti-abuse + plafond coût)
     )
+
+    # -- Recherche web : ordre des fournisseurs --
+    # True : Brave + synthèse Mistral d'abord (5 $ / 1000 requêtes), puis
+    # Perplexity et l'agent web Mistral (30 $ / 1000) si Brave échoue.
+    # False : ordre historique, Brave en dernier recours.
+    # Sans BRAVE_SEARCH_API_KEY, Brave est simplement sauté.
+    WEB_SEARCH_BRAVE_FIRST: bool = True
+
+    # -- Données publiques uniquement (zéro scraping) --
+    # Règle produit : DeepSight ne scrape pas. Actif, ce mode coupe tout ce qui
+    # extrait des données hors API officielle ou contourne un blocage : replis
+    # YouTube/TikTok (Invidious, Piped, Innertube, yt-dlp, téléchargement audio ou
+    # vidéo), recherches yt-dlp et tikwm, commentaires, storyboards, pages externes,
+    # Google Scholar via Decodo, et le repli par proxy de smart_request. Restent :
+    # Supadata et les API officielles (Mistral, Brave, OpenAlex, Crossref, arXiv,
+    # Tournesol, oEmbed). Toujours actif en production (voir is_public_data_only).
+    PUBLIC_DATA_ONLY: bool = False
 
     # -- Miro (Débat IA v2 — boards générés sur compte org DeepSight) --
     # Cf. docs/superpowers/specs/2026-05-04-debate-ia-v2.md §7.4.
@@ -402,6 +422,18 @@ def is_private_mode() -> bool:
     return PRIVATE_MODE_LOCKDOWN and _settings.is_production
 
 
+def is_public_data_only() -> bool:
+    """True si DeepSight doit se limiter à Supadata et aux API officielles (zéro scraping).
+
+    Résolution : variable d'env `PUBLIC_DATA_ONLY` (true/1/yes/on) si elle est
+    définie, sinon le réglage `PUBLIC_DATA_ONLY`, et toujours vrai en production.
+    """
+    raw = os.getenv("PUBLIC_DATA_ONLY")
+    if raw is not None and raw.strip():
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    return bool(getattr(_settings, "PUBLIC_DATA_ONLY", False)) or bool(getattr(_settings, "is_production", False))
+
+
 def private_mode_allowed_emails() -> set:
     """Emails autorisés à accéder pendant le mode privé.
 
@@ -427,6 +459,8 @@ MISTRAL_API_KEY = _settings.MISTRAL_API_KEY
 SUPADATA_API_KEY = _settings.SUPADATA_API_KEY
 PERPLEXITY_API_KEY = _settings.PERPLEXITY_API_KEY
 BRAVE_SEARCH_API_KEY = _settings.BRAVE_SEARCH_API_KEY
+WEB_SEARCH_BRAVE_FIRST: bool = _settings.WEB_SEARCH_BRAVE_FIRST
+OPENALEX_API_KEY = _settings.OPENALEX_API_KEY
 OPENAI_API_KEY = _settings.OPENAI_API_KEY
 DEEPSEEK_API_KEY = _settings.DEEPSEEK_API_KEY
 FAL_API_KEY = _settings.FAL_API_KEY
@@ -975,6 +1009,10 @@ def get_brave_key() -> str:
     return BRAVE_SEARCH_API_KEY
 
 
+def get_openalex_key() -> str:
+    return OPENALEX_API_KEY
+
+
 def get_openai_key() -> Optional[str]:
     return OPENAI_API_KEY or None
 
@@ -1187,7 +1225,12 @@ if __name__ != "__main__":
     logger.info(f"  Google OAuth: {GOOGLE_OAUTH_CONFIG['ENABLED']}")
     logger.info(f"  Email: {EMAIL_CONFIG['ENABLED']}")
     logger.info(f"  Mistral: {'yes' if MISTRAL_API_KEY else 'no'}")
-    logger.info(f"  Web Search (Brave+Mistral): {'yes' if is_web_search_available() else 'no'}")
+    logger.info(
+        f"  Web Search (Brave+Mistral): {'yes' if is_web_search_available() else 'no'}"
+        f" (Brave first: {'yes' if WEB_SEARCH_BRAVE_FIRST else 'no'})"
+    )
+    logger.info(f"  OpenAlex key: {'yes' if OPENALEX_API_KEY else 'no'}")
+    logger.info(f"  Public data only (no scraping): {'yes' if is_public_data_only() else 'no'}")
     logger.info(f"  Supadata: {'yes' if SUPADATA_API_KEY else 'no'}")
     logger.info(f"  YouTube Proxy: {'yes' if YOUTUBE_PROXY else 'no (direct)'}")
     logger.info(

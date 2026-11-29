@@ -60,6 +60,7 @@ from core.config import (
     get_elevenlabs_key,
     get_mistral_key,
     get_youtube_proxy,
+    is_public_data_only,
     TRANSCRIPT_CONFIG,
 )
 from core.http_client import shared_http_client, get_proxied_client, record_proxied_response, smart_request
@@ -557,7 +558,9 @@ async def get_video_info(video_id: str) -> Optional[Dict[str, Any]]:
 
     # ─── Invidious (fallback) ─────────────────────────────────────────────
     # Essayer plusieurs instances Invidious
-    for instance in INVIDIOUS_INSTANCES[:5]:  # Essayer 5 instances
+    # 🔒 PUBLIC_DATA_ONLY : Invidious relaie YouTube sans API officielle = scraping.
+    invidious_instances = [] if is_public_data_only() else INVIDIOUS_INSTANCES[:5]
+    for instance in invidious_instances:  # Essayer 5 instances
         try:
             # 🔄 Revert post-PR #472 — Invidious instances ont leur propre infra
             # YouTube ; le proxy Decodo n'aide pas et ajoute latence + coût.
@@ -661,6 +664,9 @@ async def get_video_info_ytdlp(video_id: str) -> Optional[Dict[str, Any]]:
     Récupère les infos vidéo via yt-dlp avec TOUTES les métadonnées importantes.
     🆕 v4.1: Extraction de tags, catégorie YouTube, description complète
     """
+    if is_public_data_only():
+        logger.info(f"[PUBLIC_DATA_ONLY] {video_id}: yt-dlp metadata disabled")
+        return None
     try:
         loop = asyncio.get_event_loop()
 
@@ -2575,6 +2581,20 @@ async def _get_transcript_with_timestamps_inner(
         print("  ⏭️ [Supadata] Skipped (circuit OPEN)", flush=True)
 
     # ═══════════════════════════════════════════════════════════════════════════════
+    # 🔒 PUBLIC_DATA_ONLY : arrêt net après Supadata. Les phases suivantes
+    # (youtube-transcript-api, Invidious, Piped, yt-dlp, audio téléchargé pour STT)
+    # sont du scraping. Seul le texte de Supadata, s'il existe, est renvoyé.
+    # ═══════════════════════════════════════════════════════════════════════════════
+    if is_public_data_only():
+        if supadata_plain is not None:
+            sp_simple, sp_lang = supadata_plain
+            logger.info(f"[PUBLIC_DATA_ONLY] {video_id}: Supadata plain text only, no scraping fallback")
+            await _cache_success(video_id, sp_simple, sp_simple, sp_lang, "Supadata API (plain)")
+            return sp_simple, sp_simple, sp_lang
+        logger.info(f"[PUBLIC_DATA_ONLY] {video_id}: Supadata found nothing, scraping fallbacks disabled")
+        return None, None, None
+
+    # ═══════════════════════════════════════════════════════════════════════════════
     # PHASE 1: Méthodes texte EN PARALLÈLE (sans Supadata)
     # ═══════════════════════════════════════════════════════════════════════════════
     print("", flush=True)
@@ -2985,6 +3005,11 @@ async def get_playlist_videos(playlist_id: str, max_videos: int = 50) -> List[Di
     if supadata_videos:
         return supadata_videos[:max_videos]
 
+    # 🔒 PUBLIC_DATA_ONLY : Invidious et yt-dlp = scraping ; Supadata seul.
+    if is_public_data_only():
+        print(f"🔒 [PUBLIC_DATA_ONLY] Playlist {playlist_id}: no scraping fallback", flush=True)
+        return []
+
     # Repli : Invidious puis yt-dlp (bloqués depuis l'IP du serveur, utiles en local)
     for instance in INVIDIOUS_INSTANCES[:2]:
         try:
@@ -3068,6 +3093,16 @@ async def get_playlist_info(playlist_id: str) -> Optional[Dict[str, Any]]:
     supadata_info = await get_playlist_info_supadata(playlist_id)
     if supadata_info:
         return supadata_info
+
+    # 🔒 PUBLIC_DATA_ONLY : Invidious et yt-dlp = scraping ; même retour qu'un échec.
+    if is_public_data_only():
+        return {
+            "playlist_id": playlist_id,
+            "title": "Unknown Playlist",
+            "channel": "Unknown",
+            "video_count": 0,
+            "description": "",
+        }
 
     # Repli : Invidious puis yt-dlp (bloqués depuis l'IP du serveur, utiles en local)
     for instance in INVIDIOUS_INSTANCES[:2]:

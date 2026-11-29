@@ -435,6 +435,13 @@ async def download_audio_ytdlp(
     Returns:
         (audio_bytes, extension) ou (None, ".mp3")
     """
+    from core.config import is_public_data_only
+
+    if is_public_data_only():
+        # 🔒 PUBLIC_DATA_ONLY : télécharger l'audio avec yt-dlp = scraping.
+        logger.info(f"[{source_name}] PUBLIC_DATA_ONLY: yt-dlp audio download disabled")
+        return None, ".mp3"
+
     print(f"  📥 [{source_name}] Downloading audio via yt-dlp...", flush=True)
 
     try:

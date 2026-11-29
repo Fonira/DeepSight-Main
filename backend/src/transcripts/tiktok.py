@@ -31,7 +31,7 @@ from transcripts.audio_utils import (
     executor as audio_executor,
     _yt_dlp_extra_args,
 )
-from core.config import get_supadata_key, get_mistral_key
+from core.config import get_supadata_key, get_mistral_key, is_public_data_only
 from core.http_client import get_proxied_client, record_proxied_response, smart_request
 
 logger = logging.getLogger(__name__)
@@ -307,6 +307,10 @@ async def get_tiktok_video_info(url: str) -> Optional[Dict[str, Any]]:
                     logger.warning(f"[TIKTOK] Supadata metadata error {resp.status_code}")
         except Exception as e:
             logger.warning(f"[TIKTOK] Supadata metadata exception: {e}")
+
+    # 🔒 PUBLIC_DATA_ONLY : yt-dlp = scraping ; repli sur oEmbed (endpoint public officiel).
+    if is_public_data_only():
+        return await _get_info_via_oembed(url)
 
     # ─── yt-dlp (fallback) ─────────────────────────────────────────────────
     # Circuit breaker check
@@ -649,6 +653,12 @@ async def get_tiktok_transcript(
             return supadata_result
     except Exception as e:
         logger.warning(f"[TIKTOK] Supadata failed: {e}")
+
+    # 🔒 PUBLIC_DATA_ONLY : les phases suivantes (yt-dlp, téléchargement direct via
+    # des API tierces, OCR sur la vidéo téléchargée) sont du scraping.
+    if is_public_data_only():
+        logger.info(f"[TIKTOK] PUBLIC_DATA_ONLY: scraping disabled, Supadata only for {vid}")
+        return None, None, None
 
     # ─── Phase 1 : yt-dlp standard ────────────────────────────────────────
     audio_data, audio_ext = await _download_with_retry(url, label="phase1-standard")
@@ -1286,6 +1296,11 @@ async def get_tiktok_account_context(username: str, limit: int = 50) -> Optional
     normalized_username = _normalize_tiktok_username(username)
     if not normalized_username:
         logger.warning("[TIKTOK] get_tiktok_account_context: empty username")
+        return None
+
+    # 🔒 PUBLIC_DATA_ONLY : yt-dlp et scraping HTML du profil = scraping.
+    if is_public_data_only():
+        logger.info(f"[TIKTOK] PUBLIC_DATA_ONLY: account context disabled (@{normalized_username})")
         return None
 
     safe_limit = max(1, min(limit, 200))  # bornes raisonnables
