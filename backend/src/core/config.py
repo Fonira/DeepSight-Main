@@ -57,6 +57,9 @@ class _DeepSightSettings(BaseSettings):
     ASSEMBLYAI_API_KEY: str = ""
     DEEPSEEK_API_KEY: str = ""
     SEMANTIC_SCHOLAR_API_KEY: str = ""
+    # OpenAlex : clé gratuite (openalex.org/settings/api), obligatoire depuis le
+    # 13/02/2026. Le compte gratuit donne 1 $ d'usage par jour (~1000 recherches).
+    OPENALEX_API_KEY: str = ""
     FAL_API_KEY: str = ""
     TOGETHER_API_KEY: str = ""
     MISTRAL_IMAGE_AGENT_ID: str = ""  # Mistral Agents API — DeepSight Art Director
@@ -435,6 +438,7 @@ SUPADATA_API_KEY = _settings.SUPADATA_API_KEY
 PERPLEXITY_API_KEY = _settings.PERPLEXITY_API_KEY
 BRAVE_SEARCH_API_KEY = _settings.BRAVE_SEARCH_API_KEY
 WEB_SEARCH_BRAVE_FIRST: bool = _settings.WEB_SEARCH_BRAVE_FIRST
+OPENALEX_API_KEY = _settings.OPENALEX_API_KEY
 OPENAI_API_KEY = _settings.OPENAI_API_KEY
 DEEPSEEK_API_KEY = _settings.DEEPSEEK_API_KEY
 FAL_API_KEY = _settings.FAL_API_KEY
@@ -983,6 +987,10 @@ def get_brave_key() -> str:
     return BRAVE_SEARCH_API_KEY
 
 
+def get_openalex_key() -> str:
+    return OPENALEX_API_KEY
+
+
 def get_openai_key() -> Optional[str]:
     return OPENAI_API_KEY or None
 
@@ -1183,6 +1191,7 @@ if __name__ != "__main__":
         f"  Web Search (Brave+Mistral): {'yes' if is_web_search_available() else 'no'}"
         f" (Brave first: {'yes' if WEB_SEARCH_BRAVE_FIRST else 'no'})"
     )
+    logger.info(f"  OpenAlex key: {'yes' if OPENALEX_API_KEY else 'no'}")
     logger.info(f"  Supadata: {'yes' if SUPADATA_API_KEY else 'no'}")
     logger.info(f"  YouTube Proxy: {'yes' if YOUTUBE_PROXY else 'no (direct)'}")
     logger.info(
