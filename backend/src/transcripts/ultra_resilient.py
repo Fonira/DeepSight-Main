@@ -32,6 +32,7 @@ from core.config import (
     get_openai_key,
     get_assemblyai_key,
     get_youtube_proxy,
+    is_public_data_only,
     TRANSCRIPT_CONFIG,
 )
 
@@ -1229,6 +1230,11 @@ class UltraResilientTranscriptExtractor:
             (ExtractionMethod.SUPADATA_API, self._method_supadata_api),
             (ExtractionMethod.WHISPER_FALLBACK, self._method_whisper_fallback),
         ]
+
+        # 🔒 PUBLIC_DATA_ONLY : toutes les autres méthodes scrapent YouTube
+        # (Innertube, page watch, Invidious, Piped, yt-dlp, audio téléchargé).
+        if is_public_data_only():
+            methods = [m for m in methods if m[0] == ExtractionMethod.SUPADATA_API]
 
         for method_enum, method_func in methods[:max_attempts]:
             method_name = method_enum.value

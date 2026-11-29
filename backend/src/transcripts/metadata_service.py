@@ -172,6 +172,12 @@ async def _fetch_tiktok_metadata(video_id: str) -> Optional[dict]:
 
 async def _get_raw_ytdlp_data(video_id: str) -> Optional[dict]:
     """Get raw yt-dlp JSON dump for storage (runs in executor)."""
+    from core.config import is_public_data_only
+
+    if is_public_data_only():
+        # 🔒 PUBLIC_DATA_ONLY : yt-dlp = scraping.
+        return None
+
     import subprocess
 
     try:
