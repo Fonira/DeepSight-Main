@@ -38,6 +38,7 @@ import { palette } from "@/theme/colors";
 import { DoodleBackground } from "@/components/ui/DoodleBackground";
 import { DeepSightSpinner } from "@/components/ui/DeepSightSpinner";
 import { VoiceButton } from "@/components/voice/VoiceButton";
+import { ConversationScreen } from "@/components/conversation";
 import type { AnalysisSummary } from "@/types";
 
 type SubTab = "chat" | "reviser";
@@ -61,6 +62,7 @@ export default function StudyScreen() {
   const [showQuiz, setShowQuiz] = useState<string | null>(null);
   const [quickChatUrl, setQuickChatUrl] = useState("");
   const [quickChatLoading, setQuickChatLoading] = useState(false);
+  const [isVoiceVisible, setIsVoiceVisible] = useState(false);
 
   const isFree = user?.plan === "free";
 
@@ -689,8 +691,16 @@ export default function StudyScreen() {
           agentType="companion"
           videoTitle="Discussion libre"
           bottomOffset={TAB_BAR_HEIGHT + insets.bottom + FAB_GAP}
+          onSessionStart={() => setIsVoiceVisible(true)}
         />
       )}
+      <ConversationScreen
+        visible={isVoiceVisible}
+        initialMode="call"
+        videoTitle="Discussion libre"
+        platform="live"
+        onClose={() => setIsVoiceVisible(false)}
+      />
     </View>
   );
 }

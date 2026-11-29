@@ -26,6 +26,7 @@ import { palette } from "@/theme/colors";
 import { fontFamily, fontSize, textStyles } from "@/theme/typography";
 import { DoodleBackground } from "@/components/ui/DoodleBackground";
 import { VoiceButton } from "@/components/voice/VoiceButton";
+import { ConversationScreen } from "@/components/conversation";
 import type { AnalysisSummary, PaginatedResponse } from "@/types";
 
 const TAB_BAR_HEIGHT = 56;
@@ -45,6 +46,7 @@ export default function LibraryScreen() {
   const [searchQuery, setSearchQuery] = useState("");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [showPlaylists, setShowPlaylists] = useState(false);
+  const [isVoiceVisible, setIsVoiceVisible] = useState(false);
 
   const queryKey = useMemo(
     () => [QUERY_KEY_BASE, favoritesOnly],
@@ -394,6 +396,14 @@ export default function LibraryScreen() {
         agentType="companion"
         videoTitle="Discussion libre"
         bottomOffset={TAB_BAR_HEIGHT + insets.bottom + FAB_GAP}
+        onSessionStart={() => setIsVoiceVisible(true)}
+      />
+      <ConversationScreen
+        visible={isVoiceVisible}
+        initialMode="call"
+        videoTitle="Discussion libre"
+        platform="live"
+        onClose={() => setIsVoiceVisible(false)}
       />
     </View>
   );
