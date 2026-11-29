@@ -58,6 +58,13 @@ async def _run_ytdlp_channel(channel_url: str, limit: int) -> Optional[dict[str,
     Retourne le dict JSON parsé, ou None en cas d'échec (timeout, returncode != 0,
     JSON invalide, exécutable absent, etc.).
     """
+    from core.config import is_public_data_only
+
+    if is_public_data_only():
+        # 🔒 PUBLIC_DATA_ONLY : lister une chaîne avec yt-dlp = scraping.
+        logger.info("[PUBLIC_DATA_ONLY] yt-dlp channel listing disabled (%s)", channel_url)
+        return None
+
     cmd = [
         "yt-dlp",
         "--flat-playlist",

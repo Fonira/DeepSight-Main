@@ -36,6 +36,7 @@ import { ConversationInput } from "./ConversationInput";
 import { ContextProgressBanner } from "./ContextProgressBanner";
 import { VoiceControls } from "./VoiceControls";
 import { EndedToast } from "./EndedToast";
+import { VoiceErrorBanner } from "./VoiceErrorBanner";
 import { MiniActionBar } from "./MiniActionBar";
 
 export interface ConversationContentProps {
@@ -108,7 +109,7 @@ export const ConversationContent: React.FC<ConversationContentProps> = ({
   // ─── Send (chat OR voice depending on mode) ───
   const handleSend = useCallback(() => {
     const text = inputText.trim();
-    if (!text || conv.isLoading) return;
+    if (!text || conv.isLoading || !conv.canSendText) return;
     Haptics.selectionAsync().catch(() => {});
     setInputText("");
     conv.sendMessage(text);
@@ -226,6 +227,10 @@ export const ConversationContent: React.FC<ConversationContentProps> = ({
           onEnd={conv.endCall}
         />
 
+        {conv.error ? (
+          <VoiceErrorBanner message={conv.error} onDismiss={conv.clearError} />
+        ) : null}
+
         {conv.endedToastVisible ? (
           <EndedToast durationSeconds={conv.elapsedSeconds} />
         ) : null}
@@ -247,6 +252,7 @@ export const ConversationContent: React.FC<ConversationContentProps> = ({
           voiceMode={conv.voiceMode}
           isMuted={conv.isMuted}
           quotaText={quotaText}
+          textDisabled={!conv.canSendText}
         />
       </KeyboardAvoidingView>
 

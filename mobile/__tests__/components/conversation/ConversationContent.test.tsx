@@ -22,6 +22,7 @@ const mockSendMessage = jest.fn();
 const mockRequestStartCall = jest.fn();
 const mockEndCall = jest.fn();
 const mockToggleMute = jest.fn();
+const mockClearError = jest.fn();
 const mockUseConversation = jest.fn();
 
 jest.mock("../../../src/hooks/useConversation", () => ({
@@ -105,7 +106,9 @@ const defaultReturn = (overrides = {}) => ({
   contextProgress: 0,
   contextComplete: false,
   streaming: false,
+  canSendText: true,
   error: null,
+  clearError: mockClearError,
   ...overrides,
 });
 
@@ -297,6 +300,52 @@ describe("ConversationContent", () => {
     const micInputBtn = getByLabelText("Couper le micro");
     fireEvent.press(micInputBtn);
     expect(mockToggleMute).toHaveBeenCalled();
+  });
+
+  it("shows why the voice call failed and lets the user dismiss it", () => {
+    mockUseConversation.mockReturnValue(
+      defaultReturn({
+        error: "Le service vocal est indisponible pour le moment.",
+      }),
+    );
+    const { getByTestId, getByText } = render(
+      <ConversationContent
+        summaryId="1"
+        initialMode="call"
+        videoTitle="Some video"
+      />,
+    );
+    expect(getByTestId("voice-error-banner")).toBeTruthy();
+    expect(
+      getByText("Le service vocal est indisponible pour le moment."),
+    ).toBeTruthy();
+    fireEvent.press(getByTestId("voice-error-dismiss"));
+    expect(mockClearError).toHaveBeenCalled();
+  });
+
+  it("renders no error banner without a voice error", () => {
+    mockUseConversation.mockReturnValue(defaultReturn());
+    const { queryByTestId } = render(
+      <ConversationContent
+        summaryId="1"
+        initialMode="chat"
+        videoTitle="Some video"
+      />,
+    );
+    expect(queryByTestId("voice-error-banner")).toBeNull();
+  });
+
+  it("locks the text input when no text chat is possible (companion)", () => {
+    mockUseConversation.mockReturnValue(
+      defaultReturn({ summaryId: null, canSendText: false }),
+    );
+    const { getByLabelText, getByPlaceholderText } = render(
+      <ConversationContent initialMode="call" videoTitle="Discussion libre" />,
+    );
+    expect(getByLabelText("Champ de message").props.editable).toBe(false);
+    expect(
+      getByPlaceholderText("Lance un appel avec le micro pour discuter"),
+    ).toBeTruthy();
   });
 
   it("accepts onMenuPress callback prop (Hub tab embedded mode)", () => {

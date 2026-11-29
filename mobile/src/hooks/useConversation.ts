@@ -104,8 +104,15 @@ export function useConversation(input: ConversationInput) {
   // sont déjà dans messages avec source='voice'.
   const chat = useChat(resolvedSummaryId ?? "");
 
-  // ─── 4. Streaming context (actif si session voice live) ──────────────────
-  const ctx = useStreamingVideoContext(voice.sessionId, voice.conversation);
+  // ─── 4. Streaming context (Quick Call sur URL uniquement) ────────────────
+  // Seules les sessions explorer_streaming publient ce flux : pour une
+  // analyse existante ou le companion, la connexion SSE restait ouverte
+  // pendant tout l'appel pour rien.
+  const streaming = input.videoUrl !== undefined;
+  const ctx = useStreamingVideoContext(
+    streaming ? voice.sessionId : null,
+    voice.conversation,
+  );
 
   // ─── 5. Fil unifié + filtre "audio user invisible" ───────────────────────
   // Règle UX DeepSight permanente : transcripts voice user JAMAIS affichés
@@ -190,18 +197,21 @@ export function useConversation(input: ConversationInput) {
   }, [voice, input.videoUrl]);
 
   // ─── 9. Send (route selon voiceMode) ─────────────────────────────────────
+  // Sans analyse (companion : FAB Library / Study), il n'y a pas de chat
+  // texte hors appel : l'API chat exige un summary_id.
+  const canSendText = voiceMode === "live" || Boolean(resolvedSummaryId);
   const sendMessage = useCallback(
     (text: string) => {
       if (voiceMode === "live") {
         // Pendant un call : injecte dans la conversation ElevenLabs
         // (l'agent répond à l'oral).
         voice.sendUserMessage(text);
-      } else {
+      } else if (resolvedSummaryId) {
         // Hors call : chat normal (l'agent répond en texte).
         chat.sendMessage(text);
       }
     },
-    [voiceMode, voice, chat],
+    [voiceMode, voice, chat, resolvedSummaryId],
   );
 
   // ─── 10. Charger l'historique au mount + quand resolvedSummaryId arrive ──
@@ -229,7 +239,9 @@ export function useConversation(input: ConversationInput) {
     isLoading: chat.isLoading,
     contextProgress: ctx.contextProgress,
     contextComplete: ctx.contextComplete,
-    streaming: input.videoUrl !== undefined,
+    streaming,
+    canSendText,
     error: voice.error,
+    clearError: voice.clearError,
   };
 }

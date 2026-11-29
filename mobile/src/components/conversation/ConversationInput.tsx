@@ -29,6 +29,8 @@ interface ConversationInputProps {
   voiceMode: VoiceMode;
   isMuted: boolean;
   quotaText: string;
+  /** Pas de chat texte possible (companion sans analyse, hors appel). */
+  textDisabled?: boolean;
 }
 
 export const ConversationInput: React.FC<ConversationInputProps> = ({
@@ -40,14 +42,18 @@ export const ConversationInput: React.FC<ConversationInputProps> = ({
   voiceMode,
   isMuted,
   quotaText,
+  textDisabled = false,
 }) => {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
-  const canSend = inputText.trim().length > 0 && !isLoading;
+  const canSend = inputText.trim().length > 0 && !isLoading && !textDisabled;
 
   // Placeholder dynamique selon voiceMode
-  const placeholder =
-    voiceMode === "live" ? "Écris pendant l'appel..." : "Pose une question...";
+  const placeholder = textDisabled
+    ? "Lance un appel avec le micro pour discuter"
+    : voiceMode === "live"
+      ? "Écris pendant l'appel..."
+      : "Pose une question...";
 
   // Bouton mic — couleur + icône selon voiceMode + isMuted
   let micIcon: React.ComponentProps<typeof Ionicons>["name"] = "mic-outline";
@@ -85,6 +91,7 @@ export const ConversationInput: React.FC<ConversationInputProps> = ({
         <TextInput
           value={inputText}
           onChangeText={setInputText}
+          editable={!textDisabled}
           placeholder={placeholder}
           placeholderTextColor={colors.textMuted}
           style={[styles.textInput, { color: colors.textPrimary }]}

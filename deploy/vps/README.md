@@ -135,6 +135,14 @@ ssh -i $env:USERPROFILE\.ssh\id_vps deploy@IP_DU_VPS "/opt/deepsight/repo/deploy
 
 Sans argument, `deploy.sh` redéploie la branche déjà en place sur le serveur. Pour passer sur une autre branche (par exemple `main` une fois le kit fusionné), ajoute son nom après `deploy.sh` : elle devient la branche par défaut des déploiements suivants.
 
+Ajouter ou changer une clé d'API (Brave, OpenAlex, ElevenLabs…) : `set-env.sh` demande chaque valeur sans l'afficher, met à jour `.env.production`, puis recrée seulement l'API et attend qu'elle soit en bonne santé. Entrée seule = valeur inchangée.
+
+```powershell
+ssh -t -i $env:USERPROFILE\.ssh\id_vps deploy@IP_DU_VPS "/opt/deepsight/repo/deploy/vps/scripts/set-env.sh BRAVE_SEARCH_API_KEY OPENALEX_API_KEY"
+```
+
+Dans l'invite de commandes (cmd), remplace `$env:USERPROFILE` par `%USERPROFILE%`.
+
 Diagnostic (sur le serveur) :
 
 ```bash

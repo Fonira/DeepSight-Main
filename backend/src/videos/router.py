@@ -6081,6 +6081,12 @@ async def _extract_slideshow_frames(
     Extract frames from a slideshow video (TikTok/YouTube Short with no speech).
     Returns list of dicts {"data": base64, "mime_type": "image/jpeg"} or None.
     """
+    from core.config import is_public_data_only
+
+    if is_public_data_only():
+        # 🔒 PUBLIC_DATA_ONLY : télécharger la vidéo avec yt-dlp = scraping.
+        return None
+
     import subprocess
     import asyncio
     import tempfile

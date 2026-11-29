@@ -540,6 +540,12 @@ async def _download_tiktok_video_via_ytdlp(url: str, *, log_tag: str, timeout_s:
 
     Retourne les bytes mp4 si succès, None sinon. Le caller décide du fallback.
     """
+    from core.config import is_public_data_only
+
+    if is_public_data_only():
+        # 🔒 PUBLIC_DATA_ONLY : yt-dlp + proxy + cookies TikTok = scraping.
+        return None
+
     loop = asyncio.get_event_loop()
 
     def _dl() -> Optional[bytes]:
@@ -734,6 +740,13 @@ async def _extract_tiktok_visual_frames(
 
     `mode` est propagé à extract_frames_from_local pour la grille frames.
     """
+    from core.config import is_public_data_only
+
+    if is_public_data_only():
+        # 🔒 PUBLIC_DATA_ONLY : yt-dlp, tikwm et Decodo Scraping sont du scraping.
+        logger.info("[%s] PUBLIC_DATA_ONLY: TikTok visual frames disabled (%s)", log_tag, video_id)
+        return None
+
     t0 = time.time()
     video_data: Optional[bytes] = None
     download_source = "none"

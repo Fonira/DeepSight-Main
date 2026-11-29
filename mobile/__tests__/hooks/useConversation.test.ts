@@ -263,4 +263,55 @@ describe("useConversation", () => {
 
     expect(mockLoadHistory).toHaveBeenCalledTimes(1);
   });
+
+  it("streams the video context only for a Quick Call on a URL", () => {
+    mockUseVoiceChat.mockImplementation(() => ({
+      ...defaultVoiceReturn(),
+      status: "listening",
+      sessionId: "sess_1",
+    }));
+
+    renderHook(() => useConversation({ summaryId: "1", initialMode: "chat" }));
+    expect(mockUseStreamingVideoContext).toHaveBeenLastCalledWith(
+      null,
+      expect.anything(),
+    );
+
+    renderHook(() =>
+      useConversation({ videoUrl: "https://youtu.be/abc", initialMode: "chat" }),
+    );
+    expect(mockUseStreamingVideoContext).toHaveBeenLastCalledWith(
+      "sess_1",
+      expect.anything(),
+    );
+  });
+
+  it("has no text chat without an analysis outside a call (companion)", () => {
+    const { result } = renderHook(() =>
+      useConversation({ initialMode: "chat" }),
+    );
+
+    expect(result.current.canSendText).toBe(false);
+    act(() => {
+      result.current.sendMessage("hello");
+    });
+    expect(mockSendMessage).not.toHaveBeenCalled();
+  });
+
+  it("allows typing into a companion call while it is live", () => {
+    mockUseVoiceChat.mockImplementation(() => ({
+      ...defaultVoiceReturn(),
+      status: "listening",
+    }));
+
+    const { result } = renderHook(() =>
+      useConversation({ initialMode: "call" }),
+    );
+
+    expect(result.current.canSendText).toBe(true);
+    act(() => {
+      result.current.sendMessage("hello");
+    });
+    expect(mockVoiceSendUserMessage).toHaveBeenCalledWith("hello");
+  });
 });

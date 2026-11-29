@@ -426,6 +426,15 @@ class YouTubeSearcher:
             Liste de résultats bruts (dictionnaires)
         """
         results = []
+
+        # 🔒 PUBLIC_DATA_ONLY : la recherche yt-dlp est du scraping. La découverte
+        # repose alors sur Tournesol (API publique).
+        from core.config import is_public_data_only
+
+        if is_public_data_only():
+            logger.info("[PUBLIC_DATA_ONLY] yt-dlp YouTube search disabled")
+            return results
+
         max_results = min(max_results, 30)  # yt-dlp limite augmentée
 
         try:
@@ -560,6 +569,13 @@ class TikTokSearcher:
     @classmethod
     async def search(cls, query: str, max_results: int = 20):
         if not query or not query.strip():
+            return []
+
+        # 🔒 PUBLIC_DATA_ONLY : tikwm.com est un scraper tiers, pas une API TikTok.
+        from core.config import is_public_data_only
+
+        if is_public_data_only():
+            logger.info("[PUBLIC_DATA_ONLY] tikwm TikTok search disabled")
             return []
         try:
             async with shared_http_client() as client:

@@ -461,6 +461,14 @@ class YouTubeSearcher:
     async def _search_internal(cls, query: str, max_results: int = 15, language: str = "fr") -> List[Dict]:
         """Recherche YouTube interne"""
         results = []
+
+        # 🔒 PUBLIC_DATA_ONLY : la recherche yt-dlp est du scraping.
+        from core.config import is_public_data_only
+
+        if is_public_data_only():
+            logger.info("[PUBLIC_DATA_ONLY] yt-dlp YouTube search disabled (v4)")
+            return results
+
         max_results = min(max_results, 30)
 
         try:

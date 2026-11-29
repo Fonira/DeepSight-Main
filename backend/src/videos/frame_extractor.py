@@ -226,6 +226,12 @@ def _ffprobe_duration(video_path: str) -> Optional[float]:
 
 def _download_video_sync(url: str, dest_dir: str, log_tag: str) -> Optional[str]:
     """Télécharge la vidéo via yt-dlp. Renvoie le chemin du fichier ou None."""
+    from core.config import is_public_data_only
+
+    if is_public_data_only():
+        # 🔒 PUBLIC_DATA_ONLY : télécharger la vidéo avec yt-dlp = scraping.
+        logger.info("[%s] PUBLIC_DATA_ONLY: video download disabled", log_tag)
+        return None
     output_template = str(Path(dest_dir) / "video.%(ext)s")
     cmd = [
         "yt-dlp",
