@@ -413,7 +413,7 @@ export const FactCheckLite: React.FC<FactCheckLiteProps> = ({
             </div>
             <div className="flex-1">
               <p className="text-sm font-medium text-text-primary">
-                Fact-checking complet avec Perplexity
+                Fact-checking complet avec recherche web
               </p>
               <p className="text-xs text-text-tertiary">
                 Vérification en temps réel avec sources web
