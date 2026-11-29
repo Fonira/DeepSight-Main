@@ -3,6 +3,7 @@
     docker exec repo-backend-1 python -m voice.diagnostics
     docker exec repo-backend-1 python -m voice.diagnostics --no-call
     docker exec repo-backend-1 python -m voice.diagnostics --cleanup
+    docker exec repo-backend-1 python -m voice.diagnostics --no-call --cleanup-legacy
 
 Rejoue la création d'un appel comme POST /api/voice/session : outils
 autonomes, agent privé, URL signée (web et extension) et jeton LiveKit
@@ -12,6 +13,10 @@ seulement leur longueur.
 
 --cleanup supprime aussi les agents d'appel DeepSight restés sur le compte
 (appels jamais raccrochés, webhook absent), plus vieux que --older-than-hours.
+
+--cleanup-legacy liste les agents laissés par l'ancienne version (créés sans
+nom, affichés « Agent agent »), sans rien supprimer ; avec --yes, il les
+supprime avec leurs outils. Suppression définitive.
 """
 
 from __future__ import annotations
@@ -43,6 +48,8 @@ DIAGNOSTIC_AGENT_NAME = "DeepSight diagnostic"
 # Noms donnés par /api/voice/session : « DeepSight <agent_type> <8 hex> ».
 SESSION_AGENT_NAME = re.compile(r"^DeepSight [a-z_]+ [0-9a-f]{8}$")
 CALL_TIMEOUT_SECONDS = 15.0
+# Noms par défaut des agents créés sans `name` par l'ancienne version.
+LEGACY_AGENT_NAMES = frozenset({"agent agent", "agent", ""})
 
 OK, WARN, FAIL, SKIP = "ok", "warn", "fail", "skip"
 _MARKERS = {OK: "[OK]", WARN: "[!!]", FAIL: "[KO]", SKIP: "[--]"}
@@ -373,6 +380,59 @@ async def cleanup_session_agents(client: ElevenLabsClient, older_than_hours: flo
     return Check(label, OK, detail)
 
 
+async def list_legacy_agents(client: ElevenLabsClient, older_than_hours: float) -> list[dict]:
+    """Agents au nom par défaut de l'ancienne version, plus vieux que la limite."""
+    cutoff = time.time() - older_than_hours * 3600
+    found: list[dict] = []
+    cursor: str | None = None
+    for _ in range(20):  # 20 pages de 100 agents au plus
+        page = await client.list_agents(cursor=cursor)
+        for agent in page.get("agents") or []:
+            name = str(agent.get("name") or "").strip().lower()
+            created = agent.get("created_at_unix_secs") or 0
+            if name in LEGACY_AGENT_NAMES and created and created < cutoff:
+                found.append(agent)
+        cursor = page.get("next_cursor")
+        if not page.get("has_more") or not cursor:
+            break
+    return found
+
+
+def _day(timestamp: float) -> str:
+    return time.strftime("%d/%m/%Y", time.gmtime(timestamp))
+
+
+async def cleanup_legacy_agents(client: ElevenLabsClient, older_than_hours: float, *, confirm: bool) -> Check:
+    """Liste (puis supprime avec confirm) les agents laissés par l'ancienne version."""
+    label = "Anciens agents « Agent agent »"
+    try:
+        agents = await list_legacy_agents(client, older_than_hours)
+    except (ElevenLabsAPIError, httpx.HTTPError) as exc:
+        hint = hint_for(exc) if isinstance(exc, ElevenLabsAPIError) else ""
+        return Check(label, FAIL, describe_error(exc), hint)
+    if not agents:
+        return Check(label, OK, "aucun sur le compte")
+
+    created = sorted(float(agent["created_at_unix_secs"]) for agent in agents)
+    found = f"{len(agents)} trouvé(s), créés du {_day(created[0])} au {_day(created[-1])}"
+    if not confirm:
+        return Check(
+            label,
+            WARN,
+            f"{found}, rien supprimé",
+            "Pour les supprimer avec leurs outils (définitif) : relance avec --cleanup-legacy --yes.",
+        )
+
+    failed = 0
+    for agent in agents:
+        if not await client.delete_agent(str(agent["agent_id"])):
+            failed += 1
+    detail = f"{len(agents) - failed} supprimé(s) sur {len(agents)}"
+    if failed:
+        return Check(label, WARN, detail, "Relance la même commande pour réessayer les échecs.")
+    return Check(label, OK, detail)
+
+
 # ── Orchestration ────────────────────────────────────────────────────────────
 
 
@@ -384,6 +444,8 @@ async def run(
     *,
     call: bool = True,
     cleanup: bool = False,
+    cleanup_legacy: bool = False,
+    confirm: bool = False,
     older_than_hours: float = 3.0,
     client_factory: Callable[[str], ElevenLabsClient] = ElevenLabsClient,
     http_factory: Callable[[], httpx.AsyncClient] = _default_http_client,
@@ -436,6 +498,8 @@ async def run(
         )
         if cleanup:
             checks.append(await cleanup_session_agents(client, older_than_hours))
+        if cleanup_legacy:
+            checks.append(await cleanup_legacy_agents(client, older_than_hours, confirm=confirm))
     return checks
 
 
@@ -473,12 +537,30 @@ def main(argv: list[str] | None = None) -> int:
         "--older-than-hours",
         type=float,
         default=3.0,
-        help="âge minimum des agents supprimés par --cleanup (3 h par défaut)",
+        help="âge minimum des agents visés par --cleanup et --cleanup-legacy (3 h par défaut)",
+    )
+    parser.add_argument(
+        "--cleanup-legacy",
+        action="store_true",
+        help="lister les agents « Agent agent » de l'ancienne version (avec --yes : les supprimer)",
+    )
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="confirmer la suppression demandée par --cleanup-legacy",
     )
     args = parser.parse_args(argv)
 
     logging.getLogger("deepsight").disabled = True
-    checks = asyncio.run(run(call=not args.no_call, cleanup=args.cleanup, older_than_hours=args.older_than_hours))
+    checks = asyncio.run(
+        run(
+            call=not args.no_call,
+            cleanup=args.cleanup,
+            cleanup_legacy=args.cleanup_legacy,
+            confirm=args.yes,
+            older_than_hours=args.older_than_hours,
+        )
+    )
     print(render(checks), flush=True)
     return 1 if any(check.status == FAIL for check in checks) else 0
 

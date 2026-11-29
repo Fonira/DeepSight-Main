@@ -228,6 +228,70 @@ class TestRun:
         assert set(account.agents) == {"a_recent", "a_mine"}
 
 
+class TestLegacyCleanup:
+    """Agents laissés par l'ancienne version, créés sans nom (« Agent agent »)."""
+
+    def _account(self) -> FakeAccount:
+        old = int(time.time()) - 5 * 3600
+        recent = int(time.time()) - 600
+        return FakeAccount(
+            listed_agents=[
+                {"agent_id": "legacy_1", "name": "Agent agent", "created_at_unix_secs": old - 86400 * 200},
+                {"agent_id": "legacy_2", "name": "Agent agent", "created_at_unix_secs": old},
+                {"agent_id": "legacy_3", "name": "", "created_at_unix_secs": old},
+                {"agent_id": "legacy_recent", "name": "Agent agent", "created_at_unix_secs": recent},
+                {"agent_id": "a_mine", "name": "Support client", "created_at_unix_secs": old},
+                {"agent_id": "a_session", "name": "DeepSight explorer 1a2b3c4d", "created_at_unix_secs": old},
+            ]
+        )
+
+    async def test_lists_without_deleting(self, container_env):
+        account = self._account()
+
+        checks = await run(
+            call=False,
+            cleanup_legacy=True,
+            client_factory=account.client_factory,
+            http_factory=public_http(),
+            call_probe=AsyncMock(),
+        )
+
+        legacy = by_label(checks, "Anciens agents")
+        assert legacy.status == WARN
+        assert legacy.detail.startswith("3 trouvé(s), créés du ")
+        assert legacy.detail.endswith(", rien supprimé")
+        assert "--cleanup-legacy --yes" in legacy.hint
+        assert {"legacy_1", "legacy_2", "legacy_3"} <= set(account.agents)
+
+    async def test_yes_deletes_only_old_unnamed_agents(self, container_env):
+        account = self._account()
+
+        checks = await run(
+            call=False,
+            cleanup_legacy=True,
+            confirm=True,
+            client_factory=account.client_factory,
+            http_factory=public_http(),
+            call_probe=AsyncMock(),
+        )
+
+        legacy = by_label(checks, "Anciens agents")
+        assert (legacy.status, legacy.detail) == (OK, "3 supprimé(s) sur 3")
+        assert set(account.agents) == {"legacy_recent", "a_mine", "a_session"}
+
+    async def test_nothing_to_clean(self, container_env):
+        account = FakeAccount(listed_agents=[])
+        checks = await run(
+            call=False,
+            cleanup_legacy=True,
+            confirm=True,
+            client_factory=account.client_factory,
+            http_factory=public_http(),
+            call_probe=AsyncMock(),
+        )
+        assert by_label(checks, "Anciens agents").detail == "aucun sur le compte"
+
+
 class TestHelpers:
     @pytest.mark.parametrize(
         ("key", "status"),
