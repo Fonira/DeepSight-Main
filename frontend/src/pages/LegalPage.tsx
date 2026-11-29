@@ -723,10 +723,10 @@ const PrivacyPolicy: React.FC = () => (
           </div>
           <div className="bg-white/5 p-4 rounded-lg">
             <p className="font-medium text-white">
-              Perplexity (Enrichissement)
+              Brave Search (Recherche web)
             </p>
             <p className="text-sm text-text-secondary">
-              Requêtes de recherche — USA
+              Requêtes de recherche, sans donnée de compte — USA
             </p>
             <p className="text-xs text-amber-400">
               Clauses contractuelles types

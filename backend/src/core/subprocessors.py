@@ -33,7 +33,6 @@ DECLARED_SUBPROCESSORS: Final[tuple[str, ...]] = (
     "Mistral AI",
     "Supadata",
     "Brave Search",
-    "Perplexity AI",
     "ElevenLabs",
     "Resend",
     "Google Cloud",
@@ -54,6 +53,7 @@ BLOCKED_PROVIDER_ENV_KEYS: Final[dict[str, tuple[str, ...]]] = {
     "Decodo": ("DECODO_SCRAPING_API_KEY",),
     "Miro": ("MIRO_API_TOKEN",),
     "Semantic Scholar": ("SEMANTIC_SCHOLAR_API_KEY",),
+    "Perplexity AI": ("PERPLEXITY_API_KEY",),
     "Axiom": ("AXIOM_TOKEN",),
 }
 

@@ -84,20 +84,14 @@ const SUB_PROCESSORS: SubProcessor[] = [
     dpaUrl: "https://supadata.ai/privacy",
   },
   {
-    name: "Perplexity AI",
-    purposeFr: "Enrichissement web (recherche pour le chat)",
-    purposeEn: "Web enrichment (chat web search)",
-    region: "USA 🇺🇸",
-    transfer: "outside_eu",
-    dpaUrl: "https://www.perplexity.ai/hub/legal/privacy-policy",
-  },
-  {
     name: "Brave Search",
-    purposeFr: "Recherche web (fact-checking)",
-    purposeEn: "Web search (fact-checking)",
+    purposeFr:
+      "Recherche web (vérification des faits, chat, débats) — requêtes sans donnée de compte",
+    purposeEn:
+      "Web search (fact-checking, chat, debates) — queries carry no account data",
     region: "USA 🇺🇸",
     transfer: "outside_eu",
-    dpaUrl: "https://brave.com/privacy/browser/",
+    dpaUrl: "https://api-dashboard.search.brave.com/privacy-policy",
   },
   {
     name: "Cloudflare R2",
@@ -165,7 +159,7 @@ export default function LegalSubProcessors() {
             </p>
             <p className="mt-2 text-sm text-text-tertiary">
               {t("Dernière mise à jour : ", "Last updated: ")}
-              <time dateTime="2026-11-26">2026-11-26</time>
+              <time dateTime="2026-11-29">2026-11-29</time>
             </p>
           </header>
 
