@@ -76,6 +76,16 @@ class _DeepSightSettings(BaseSettings):
     # Sans BRAVE_SEARCH_API_KEY, Brave est simplement sauté.
     WEB_SEARCH_BRAVE_FIRST: bool = True
 
+    # -- Données publiques uniquement (zéro scraping) --
+    # Règle produit : DeepSight ne scrape pas. Actif, ce mode coupe tout ce qui
+    # extrait des données hors API officielle ou contourne un blocage : replis
+    # YouTube/TikTok (Invidious, Piped, Innertube, yt-dlp, téléchargement audio ou
+    # vidéo), recherches yt-dlp et tikwm, commentaires, storyboards, pages externes,
+    # Google Scholar via Decodo, et le repli par proxy de smart_request. Restent :
+    # Supadata et les API officielles (Mistral, Brave, OpenAlex, Crossref, arXiv,
+    # Tournesol, oEmbed). Toujours actif en production (voir is_public_data_only).
+    PUBLIC_DATA_ONLY: bool = False
+
     # -- Miro (Débat IA v2 — boards générés sur compte org DeepSight) --
     # Cf. docs/superpowers/specs/2026-05-04-debate-ia-v2.md §7.4.
     # Token admin DeepSight (account-level) — boards créés sur compte org,
@@ -410,6 +420,18 @@ def is_private_mode() -> bool:
     if raw is not None:
         return raw.strip().lower() in ("1", "true", "yes", "on")
     return PRIVATE_MODE_LOCKDOWN and _settings.is_production
+
+
+def is_public_data_only() -> bool:
+    """True si DeepSight doit se limiter à Supadata et aux API officielles (zéro scraping).
+
+    Résolution : variable d'env `PUBLIC_DATA_ONLY` (true/1/yes/on) si elle est
+    définie, sinon le réglage `PUBLIC_DATA_ONLY`, et toujours vrai en production.
+    """
+    raw = os.getenv("PUBLIC_DATA_ONLY")
+    if raw is not None and raw.strip():
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    return bool(getattr(_settings, "PUBLIC_DATA_ONLY", False)) or bool(getattr(_settings, "is_production", False))
 
 
 def private_mode_allowed_emails() -> set:
@@ -1192,6 +1214,7 @@ if __name__ != "__main__":
         f" (Brave first: {'yes' if WEB_SEARCH_BRAVE_FIRST else 'no'})"
     )
     logger.info(f"  OpenAlex key: {'yes' if OPENALEX_API_KEY else 'no'}")
+    logger.info(f"  Public data only (no scraping): {'yes' if is_public_data_only() else 'no'}")
     logger.info(f"  Supadata: {'yes' if SUPADATA_API_KEY else 'no'}")
     logger.info(f"  YouTube Proxy: {'yes' if YOUTUBE_PROXY else 'no (direct)'}")
     logger.info(

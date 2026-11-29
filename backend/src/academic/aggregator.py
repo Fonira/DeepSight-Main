@@ -318,9 +318,12 @@ class AcademicAggregator:
         # spec 2026-05-17 § 3.3 — opt-in deep_search, Pro+, only if <10 papers
         # ═══════════════════════════════════════════════════════════════
         try:
-            from core.config import SCHOLAR_ENABLED
+            from core.config import SCHOLAR_ENABLED, is_public_data_only
         except Exception:
             SCHOLAR_ENABLED = True
+
+            def is_public_data_only() -> bool:
+                return False
 
         should_use_scholar = (
             SCHOLAR_ENABLED
@@ -329,6 +332,8 @@ class AcademicAggregator:
             and normalize_plan_id(user_plan) in ("pro", "expert")
             and len(all_papers) < SCHOLAR_PHASE_THRESHOLD
             and _scholar_crawl_configured()
+            # 🔒 PUBLIC_DATA_ONLY : Google Scholar via Decodo = scraping.
+            and not is_public_data_only()
         )
         if should_use_scholar:
             print(f"Phase 4 — Scholar activated (current papers={len(all_papers)})", flush=True)

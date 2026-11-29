@@ -60,6 +60,7 @@ from core.config import (
     get_elevenlabs_key,
     get_mistral_key,
     get_youtube_proxy,
+    is_public_data_only,
     TRANSCRIPT_CONFIG,
 )
 from core.http_client import shared_http_client, get_proxied_client, record_proxied_response, smart_request
@@ -661,6 +662,9 @@ async def get_video_info_ytdlp(video_id: str) -> Optional[Dict[str, Any]]:
     Récupère les infos vidéo via yt-dlp avec TOUTES les métadonnées importantes.
     🆕 v4.1: Extraction de tags, catégorie YouTube, description complète
     """
+    if is_public_data_only():
+        logger.info(f"[PUBLIC_DATA_ONLY] {video_id}: yt-dlp metadata disabled")
+        return None
     try:
         loop = asyncio.get_event_loop()
 
@@ -2573,6 +2577,20 @@ async def _get_transcript_with_timestamps_inner(
             print("  ❌ [Supadata] Failed — falling back to Phase 1", flush=True)
     else:
         print("  ⏭️ [Supadata] Skipped (circuit OPEN)", flush=True)
+
+    # ═══════════════════════════════════════════════════════════════════════════════
+    # 🔒 PUBLIC_DATA_ONLY : arrêt net après Supadata. Les phases suivantes
+    # (youtube-transcript-api, Invidious, Piped, yt-dlp, audio téléchargé pour STT)
+    # sont du scraping. Seul le texte de Supadata, s'il existe, est renvoyé.
+    # ═══════════════════════════════════════════════════════════════════════════════
+    if is_public_data_only():
+        if supadata_plain is not None:
+            sp_simple, sp_lang = supadata_plain
+            logger.info(f"[PUBLIC_DATA_ONLY] {video_id}: Supadata plain text only, no scraping fallback")
+            await _cache_success(video_id, sp_simple, sp_simple, sp_lang, "Supadata API (plain)")
+            return sp_simple, sp_simple, sp_lang
+        logger.info(f"[PUBLIC_DATA_ONLY] {video_id}: Supadata found nothing, scraping fallbacks disabled")
+        return None, None, None
 
     # ═══════════════════════════════════════════════════════════════════════════════
     # PHASE 1: Méthodes texte EN PARALLÈLE (sans Supadata)

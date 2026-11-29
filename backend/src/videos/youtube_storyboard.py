@@ -561,6 +561,13 @@ async def extract_storyboard_frames(
         logger.warning("[%s] Invalid video_id_or_url: %s", log_tag, video_id_or_url)
         return None
 
+    # 🔒 PUBLIC_DATA_ONLY : les storyboards passent par yt-dlp / Decodo = scraping.
+    from core.config import is_public_data_only
+
+    if is_public_data_only():
+        logger.info("[%s] PUBLIC_DATA_ONLY: storyboard extraction disabled (%s)", log_tag, video_id)
+        return None
+
     Path(FRAMES_BASE_DIR).mkdir(parents=True, exist_ok=True)
     workdir = str(Path(FRAMES_BASE_DIR) / f"job_sb_{uuid.uuid4().hex[:12]}")
     Path(workdir).mkdir(parents=True, exist_ok=True)
