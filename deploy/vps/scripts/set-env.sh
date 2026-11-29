@@ -91,4 +91,4 @@ if [[ "$status" != "healthy" ]]; then
 fi
 
 log "API en bonne santé. Ce qu'elle a chargé au démarrage :"
-docker logs repo-backend-1 2>&1 | grep -E "Web Search \(Brave|OpenAlex key" | tail -2 || true
+docker logs repo-backend-1 2>&1 | grep -E "Web Search \(Brave|OpenAlex key|Public data only" | tail -3 || true
