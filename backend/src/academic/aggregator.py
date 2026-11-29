@@ -48,6 +48,23 @@ TIER_LIMITS = {
 }
 
 
+def _scholar_crawl_configured() -> bool:
+    """Phase 4 (crawl Google Scholar) passe par l'API Decodo Web Scraping.
+
+    Sans DECODO_SCRAPING_API_KEY, la phase est sautée tout de suite au lieu
+    d'attendre le rate-limit puis d'échouer à chaque recherche approfondie.
+    """
+    key = os.environ.get("DECODO_SCRAPING_API_KEY", "")
+    if not key:
+        try:
+            from core.config import DECODO_SCRAPING_API_KEY as configured_key
+
+            key = configured_key or ""
+        except ImportError:
+            key = ""
+    return bool(key.strip())
+
+
 def get_tier_limit(plan: str) -> int:
     """Get the paper limit for a user's plan"""
     return TIER_LIMITS.get(plan, TIER_LIMITS["free"])
@@ -311,6 +328,7 @@ class AcademicAggregator:
             # normalize_plan_id : "unlimited" (admin) → expert, alias legacy inclus
             and normalize_plan_id(user_plan) in ("pro", "expert")
             and len(all_papers) < SCHOLAR_PHASE_THRESHOLD
+            and _scholar_crawl_configured()
         )
         if should_use_scholar:
             print(f"Phase 4 — Scholar activated (current papers={len(all_papers)})", flush=True)
