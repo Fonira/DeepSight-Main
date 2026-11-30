@@ -129,6 +129,14 @@ const PrivacyPolicy: React.FC = () => {
                 : email, nom, photo de profil (via OAuth 2.0)
               </li>
               <li>
+                <strong className="text-white">
+                  Donnees d'authentification Facebook
+                </strong>{" "}
+                (si vous choisissez « Continuer avec Facebook ») : identifiant
+                propre a Deep Sight, nom et email. Aucune autre donnee de votre
+                compte Facebook n'est demandee.
+              </li>
+              <li>
                 <strong className="text-white">Donnees d'utilisation</strong> :
                 URLs YouTube et TikTok analysees, historique d'analyses,
                 messages de chat
@@ -291,6 +299,17 @@ const PrivacyPolicy: React.FC = () => {
                 {LEGAL_INFO.contact.email}
               </a>
               . Nous repondrons dans un delai de 30 jours.
+            </p>
+            <p className="mt-2" id="suppression-donnees">
+              <strong className="text-white">
+                Supprimer vos donnees (y compris apres une connexion avec
+                Facebook ou Google)
+              </strong>{" "}
+              : ecrivez a l'adresse ci-dessus depuis l'email de votre compte en
+              demandant la suppression ; votre compte et ses donnees sont
+              supprimes sous 30 jours. Vous pouvez aussi retirer l'acces de Deep
+              Sight a tout moment dans les parametres de votre compte Facebook
+              (Applications et sites web) ou Google (Applications tierces).
             </p>
             <p className="mt-2">
               Vous pouvez egalement deposer une reclamation aupres de la CNIL
