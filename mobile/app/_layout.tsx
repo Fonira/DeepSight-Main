@@ -17,8 +17,10 @@ import { ErrorProvider } from "../src/contexts/ErrorContext";
 import { OfflineProvider } from "../src/contexts/OfflineContext";
 import { BackgroundAnalysisProvider } from "../src/contexts/BackgroundAnalysisContext";
 // Avant le SDK ElevenLabs : il décode le JWT LiveKit (base64url) avec atob.
+// Doit rester avant l'import de VoiceProvider, qui charge le SDK.
 import "../src/polyfills/atobBase64Url";
-import { ElevenLabsProvider } from "@elevenlabs/react-native";
+// SDK voix chargé seulement hors Expo Go (WebRTC natif absent → crash à l'import)
+import { VoiceProvider } from "../src/components/voice/elevenlabs";
 import { setAudioModeAsync } from "expo-audio";
 import { ShareIntentProvider } from "expo-share-intent";
 import { createQueryClient } from "../src/utils/queryClient";
@@ -165,11 +167,11 @@ export default function RootLayout() {
                       <OfflineProvider>
                         <PlanProvider>
                           <BackgroundAnalysisProvider>
-                            <ElevenLabsProvider>
+                            <VoiceProvider>
                               <TTSProvider>
                                 <RootNavigator />
                               </TTSProvider>
-                            </ElevenLabsProvider>
+                            </VoiceProvider>
                           </BackgroundAnalysisProvider>
                         </PlanProvider>
                       </OfflineProvider>

@@ -197,7 +197,6 @@ export default function ShareTargetScreen() {
         url: video.canonicalUrl,
         mode: options.mode,
         language: options.language,
-        model: "mistral",
         category: "auto",
       });
       const taskId = response.task_id;

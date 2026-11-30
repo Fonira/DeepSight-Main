@@ -19,7 +19,8 @@ import { useState, useCallback, useRef, useEffect } from "react";
 import { AppState, type AppStateStatus } from "react-native";
 import { Audio, InterruptionModeIOS, InterruptionModeAndroid } from "expo-av";
 import * as Haptics from "expo-haptics";
-import { useConversation } from "@elevenlabs/react-native";
+// Via ./elevenlabs : SDK réel dans les builds EAS, hook inerte dans Expo Go
+import { useConversation, VOICE_SDK_AVAILABLE } from "./elevenlabs";
 import { voiceApi } from "../../services/api";
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -45,7 +46,8 @@ interface UseVoiceChatOptions {
    *   - `companion` sinon
    */
   agentType?: VoiceAgentType;
-  onError?: (error: string) => void;
+  /** `code` permet à l'UI d'afficher un message traduit (FR/EN). */
+  onError?: (error: string, code?: VoiceErrorCode) => void;
 }
 
 type VoiceChatStatus =
@@ -55,7 +57,9 @@ type VoiceChatStatus =
   | "thinking"
   | "speaking"
   | "error"
-  | "quota_exceeded";
+  | "quota_exceeded"
+  /** Service vocal non configuré côté serveur (503 voice_service_unavailable). */
+  | "unavailable";
 
 interface VoiceChatMessage {
   text: string;
@@ -135,8 +139,6 @@ const ERROR_MESSAGES = {
   SESSION_EXPIRED: "Votre session a expiré. Reconnectez-vous puis réessayez.",
   SUMMARY_NOT_FOUND: "Analyse introuvable pour cet appel.",
   SERVER_TIMEOUT: "Le serveur vocal met trop de temps à répondre. Réessayez.",
-  SERVICE_UNAVAILABLE:
-    "Le service vocal est indisponible pour le moment. Réessayez dans quelques minutes.",
   VOICE_DISABLED: "Les appels vocaux sont coupés pour le moment.",
   TOKEN_MISSING:
     "Impossible de démarrer la session vocale. Réessayez. (jeton LiveKit absent)",
@@ -146,8 +148,47 @@ const ERROR_MESSAGES = {
   SESSION_TIMEOUT: "Session terminée : durée maximale atteinte.",
   APP_BACKGROUNDED:
     "Session arrêtée car l'application est passée en arrière-plan.",
+  SERVICE_UNAVAILABLE:
+    "Le chat vocal est momentanément indisponible. Le chat écrit reste disponible.",
   UNKNOWN: "Une erreur inattendue est survenue. Réessayez.",
 } as const;
+
+export type VoiceErrorCode = keyof typeof ERROR_MESSAGES;
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Disponibilité du service vocal
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/** Codes de POST /api/voice/session quand le service vocal n'est pas utilisable. */
+const VOICE_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
+  "voice_service_unavailable",
+  "voice_service_error",
+  "voice_call_disabled",
+]);
+
+/** Après un 503, on ne réessaie pas (ni micro ni requête) pendant 10 minutes. */
+const VOICE_UNAVAILABLE_MEMO_MS = 10 * 60 * 1000;
+let voiceUnavailableUntil = 0;
+
+export function isVoiceServiceUnavailableError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const { status, code } = error as { status?: unknown; code?: unknown };
+  if (typeof code === "string" && VOICE_UNAVAILABLE_CODES.has(code)) return true;
+  return status === 503;
+}
+
+export function isVoiceKnownUnavailable(now: number = Date.now()): boolean {
+  return now < voiceUnavailableUntil;
+}
+
+/** Pour les tests : oublie l'indisponibilité mémorisée. */
+export function resetVoiceAvailabilityMemo(): void {
+  voiceUnavailableUntil = 0;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Refus de POST /api/voice/session
+// ═══════════════════════════════════════════════════════════════════════════════
 
 interface ProviderError {
   status?: number;
@@ -158,6 +199,8 @@ interface ProviderError {
 interface SessionRefusal {
   status: "error" | "quota_exceeded";
   message: string;
+  /** Code pour le message FR/EN de l'alerte (voiceErrorMessages). */
+  code: VoiceErrorCode;
 }
 
 /**
@@ -171,10 +214,19 @@ function describeSessionError(err: unknown): SessionRefusal {
     code?: unknown;
     message?: unknown;
     detail?: unknown;
+    data?: unknown;
   };
-  const detail =
+  // ApiError (services/apiErrors.ts) ne garde `detail` que s'il est une chaîne ;
+  // l'objet { code, reason, provider_error } reste dans le corps complet (`data`).
+  const rawDetail =
     apiError.detail && typeof apiError.detail === "object"
-      ? (apiError.detail as {
+      ? apiError.detail
+      : apiError.data && typeof apiError.data === "object"
+        ? (apiError.data as { detail?: unknown }).detail
+        : undefined;
+  const detail =
+    rawDetail && typeof rawDetail === "object"
+      ? (rawDetail as {
           code?: unknown;
           reason?: unknown;
           provider_error?: ProviderError;
@@ -187,37 +239,41 @@ function describeSessionError(err: unknown): SessionRefusal {
         ? apiError.code
         : undefined;
   const httpStatus = apiError.status;
-  const refuse = (message: string): SessionRefusal => ({
-    status: "error",
-    message,
-  });
-  const block = (message: string): SessionRefusal => ({
+  const refuse = (
+    key: VoiceErrorCode,
+    message: string = ERROR_MESSAGES[key],
+  ): SessionRefusal => ({ status: "error", message, code: key });
+  const block = (key: VoiceErrorCode): SessionRefusal => ({
     status: "quota_exceeded",
-    message,
+    message: ERROR_MESSAGES[key],
+    code: key,
   });
 
   if (code === "voice_call_disabled") {
-    return refuse(ERROR_MESSAGES.VOICE_DISABLED);
+    return refuse("VOICE_DISABLED");
   }
 
   const provider = detail?.provider_error;
   if (provider?.message) {
     const label = [provider.status, provider.code].filter(Boolean).join(" ");
     const reason = label ? `${label} - ${provider.message}` : provider.message;
-    return refuse(`${ERROR_MESSAGES.SESSION_FAILED} (ElevenLabs : ${reason})`);
+    return refuse(
+      "SESSION_FAILED",
+      `${ERROR_MESSAGES.SESSION_FAILED} (ElevenLabs : ${reason})`,
+    );
   }
 
   if (code === "voice_not_available" || code === "agent_plan_required") {
-    return block(ERROR_MESSAGES.PLAN_REQUIRED);
+    return block("PLAN_REQUIRED");
   }
   if (code === "voice_quota_blocked") {
     if (detail?.reason === "trial_used") {
-      return block(ERROR_MESSAGES.TRIAL_USED);
+      return block("TRIAL_USED");
     }
     if (detail?.reason === "pro_no_voice") {
-      return block(ERROR_MESSAGES.PLAN_REQUIRED);
+      return block("PLAN_REQUIRED");
     }
-    return block(ERROR_MESSAGES.QUOTA_EXCEEDED);
+    return block("QUOTA_EXCEEDED");
   }
   if (
     code === "voice_quota_exceeded" ||
@@ -225,22 +281,22 @@ function describeSessionError(err: unknown): SessionRefusal {
     httpStatus === 403 ||
     httpStatus === 429
   ) {
-    return block(ERROR_MESSAGES.QUOTA_EXCEEDED);
+    return block("QUOTA_EXCEEDED");
   }
 
-  if (httpStatus === 401) return refuse(ERROR_MESSAGES.SESSION_EXPIRED);
+  if (httpStatus === 401) return refuse("SESSION_EXPIRED");
   if (code === "summary_not_found" || code === "debate_not_found") {
-    return refuse(ERROR_MESSAGES.SUMMARY_NOT_FOUND);
+    return refuse("SUMMARY_NOT_FOUND");
   }
   if (httpStatus === 408 || code === "TIMEOUT") {
-    return refuse(ERROR_MESSAGES.SERVER_TIMEOUT);
+    return refuse("SERVER_TIMEOUT");
   }
   if (
     httpStatus === 503 ||
     code === "voice_service_unavailable" ||
     code === "voice_service_error"
   ) {
-    return refuse(ERROR_MESSAGES.SERVICE_UNAVAILABLE);
+    return refuse("SERVICE_UNAVAILABLE");
   }
 
   const message = typeof apiError.message === "string" ? apiError.message : "";
@@ -251,9 +307,9 @@ function describeSessionError(err: unknown): SessionRefusal {
     code === "NETWORK_ERROR" ||
     message.toLowerCase().includes("network")
   ) {
-    return refuse(ERROR_MESSAGES.NETWORK);
+    return refuse("NETWORK");
   }
-  return refuse(ERROR_MESSAGES.SESSION_FAILED);
+  return refuse("SESSION_FAILED");
 }
 
 /** Texte d'une erreur du SDK, qui passe une string, une Error ou autre. */
@@ -342,14 +398,21 @@ export function useVoiceChat(
   // ─────────────────────────────────────────────────────────────────────────
 
   const reportError = useCallback(
-    (msg: string) => {
+    (msg: string, code?: VoiceErrorCode) => {
       if (!isMountedRef.current) return;
       setError(msg);
       setStatus("error");
-      onError?.(msg);
+      onError?.(msg, code);
     },
     [onError],
   );
+
+  const reportUnavailable = useCallback(() => {
+    if (!isMountedRef.current) return;
+    setError(ERROR_MESSAGES.SERVICE_UNAVAILABLE);
+    setStatus("unavailable");
+    onError?.(ERROR_MESSAGES.SERVICE_UNAVAILABLE, "SERVICE_UNAVAILABLE");
+  }, [onError]);
 
   const stopTimer = useCallback(() => {
     if (timerRef.current) {
@@ -500,32 +563,17 @@ export function useVoiceChat(
       setVoiceSummaryId(null);
       setStatus("connecting");
 
-      // 1. Demander la permission micro via expo-av
-      try {
-        const { granted } = await Audio.requestPermissionsAsync();
-        if (!granted) {
-          reportError(ERROR_MESSAGES.MICROPHONE_DENIED);
-          return;
-        }
-
-        // Configurer le mode audio pour l'enregistrement + lecture simultanée.
-        // Acquiert le focus audio exclusif → coupe Spotify/Apple Music
-        // pendant la session voice agent (le user vient de lancer un appel,
-        // il veut entendre l'agent sans bruit de fond).
-        await Audio.setAudioModeAsync({
-          allowsRecordingIOS: true,
-          playsInSilentModeIOS: true,
-          staysActiveInBackground: false,
-          interruptionModeIOS: InterruptionModeIOS.DoNotMix,
-          interruptionModeAndroid: InterruptionModeAndroid.DoNotMix,
-          shouldDuckAndroid: false,
-        });
-      } catch {
-        reportError(ERROR_MESSAGES.MICROPHONE_GENERIC);
+      // Pas de SDK vocal natif (Expo Go) ou service déjà connu comme indisponible
+      // (503 récent) : ni requête, ni micro
+      if (!VOICE_SDK_AVAILABLE || isVoiceKnownUnavailable()) {
+        reportUnavailable();
         return;
       }
 
-      // 2. Créer la session via notre API backend
+      // 1. Créer la session via notre API backend — AVANT toute demande de micro :
+      //    on ne demande pas l'accès au micro (ni ne coupe la musique) tant qu'on ne
+      //    sait pas si le service vocal est disponible (ElevenLabs peut ne pas être
+      //    configuré → 503 voice_service_unavailable).
       let sessionData: SessionResponse;
       try {
         // summaryId optionnel : présent → mode explorer, absent → mode companion
@@ -533,7 +581,7 @@ export function useVoiceChat(
         if (summaryId !== undefined && summaryId !== null && summaryId !== "") {
           numericId = parseInt(summaryId, 10);
           if (isNaN(numericId)) {
-            reportError(ERROR_MESSAGES.SESSION_FAILED);
+            reportError(ERROR_MESSAGES.SESSION_FAILED, "SESSION_FAILED");
             return;
           }
         }
@@ -564,15 +612,47 @@ export function useVoiceChat(
           setVoiceSummaryId(sessionData.summary_id ?? null);
         }
       } catch (err: unknown) {
+        // Service vocal non configuré / désactivé (503) : état dédié, mémorisé
+        if (isVoiceServiceUnavailableError(err)) {
+          voiceUnavailableUntil = Date.now() + VOICE_UNAVAILABLE_MEMO_MS;
+          reportUnavailable();
+          return;
+        }
+
         const refusal = describeSessionError(err);
         if (refusal.status === "quota_exceeded") {
           if (!isMountedRef.current) return;
           setStatus("quota_exceeded");
           setError(refusal.message);
-          onError?.(refusal.message);
+          onError?.(refusal.message, refusal.code);
           return;
         }
-        reportError(refusal.message);
+        reportError(refusal.message, refusal.code);
+        return;
+      }
+
+      // 2. Permission micro + mode audio, seulement une fois la session obtenue
+      try {
+        const { granted } = await Audio.requestPermissionsAsync();
+        if (!granted) {
+          reportError(ERROR_MESSAGES.MICROPHONE_DENIED, "MICROPHONE_DENIED");
+          return;
+        }
+
+        // Configurer le mode audio pour l'enregistrement + lecture simultanée.
+        // Acquiert le focus audio exclusif → coupe Spotify/Apple Music
+        // pendant la session voice agent (le user vient de lancer un appel,
+        // il veut entendre l'agent sans bruit de fond).
+        await Audio.setAudioModeAsync({
+          allowsRecordingIOS: true,
+          playsInSilentModeIOS: true,
+          staysActiveInBackground: false,
+          interruptionModeIOS: InterruptionModeIOS.DoNotMix,
+          interruptionModeAndroid: InterruptionModeAndroid.DoNotMix,
+          shouldDuckAndroid: false,
+        });
+      } catch {
+        reportError(ERROR_MESSAGES.MICROPHONE_GENERIC, "MICROPHONE_GENERIC");
         return;
       }
 
@@ -627,10 +707,20 @@ export function useVoiceChat(
           reason
             ? `${ERROR_MESSAGES.SDK_INIT_FAILED} (${reason})`
             : ERROR_MESSAGES.SDK_INIT_FAILED,
+          "SDK_INIT_FAILED",
         );
       }
     },
-    [status, summaryId, agentType, onError, reportError, stop, conversation],
+    [
+      status,
+      summaryId,
+      agentType,
+      onError,
+      reportError,
+      reportUnavailable,
+      stop,
+      conversation,
+    ],
   );
 
   // ─────────────────────────────────────────────────────────────────────────
