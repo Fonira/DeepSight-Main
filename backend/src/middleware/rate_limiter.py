@@ -61,8 +61,7 @@ DEFAULT_LIMITS = {
     "ip_flood": (1200, 60),
     "auth_login": (5, 60),  # 5 tentatives de login/min par IP
     "auth_register": (3, 60),  # 3 inscriptions/min par IP (anti-spam)
-    "auth_oauth": (10, 60),  # connexions Google/Apple par IP
-    "auth_refresh": (30, 60),  # renouvellements de jeton par IP
+    "auth_oauth": (20, 60),  # connexions Google/Apple par IP
     "analysis": (10, 60),  # 10 analyses/min par compte
     "chat": (20, 60),  # 20 messages chat/min par compte
     "chat_ask": (20, 60),  # 20 questions/min par compte
@@ -85,11 +84,14 @@ DEFAULT_LIMITS = {
 
 # Fenêtres longues en plus de la fenêtre principale : un script régulier
 # (une requête toutes les 10 s, 24 h sur 24) ne dépasse jamais la limite
-# à la minute.
+# à la minute. Les seuils par IP restent larges : un campus ou un opérateur
+# mobile (CGNAT) met beaucoup d'utilisateurs derrière une même IP. Le
+# bruteforce sur un compte est freiné par compte (auth/login_throttle.py).
+# Le refresh n'a pas de catégorie : un 429 y déconnecterait l'utilisateur.
 LONG_WINDOWS: dict[str, tuple[tuple[int, int], ...]] = {
-    "auth_login": ((30, 3600),),
-    "auth_register": ((20, 86400),),
-    "auth_oauth": ((60, 3600),),
+    "auth_login": ((100, 3600),),
+    "auth_register": ((50, 86400),),
+    "auth_oauth": ((200, 3600),),
     "auth_sensitive": ((30, 3600),),
     "auth_email_trigger": ((10, 3600),),
     "analysis": ((60, 3600),),
@@ -112,7 +114,6 @@ IP_KEYED_CATEGORIES = frozenset(
         "auth_login",
         "auth_register",
         "auth_oauth",
-        "auth_refresh",
         "auth_sensitive",
         "auth_email_trigger",
         "share_read",
@@ -169,7 +170,6 @@ _PATH_RULES: tuple[tuple[frozenset, "re.Pattern[str]", str], ...] = tuple(
         # Auth
         (_POST, r"^/api/auth/(google|apple)/(token|callback)$", "auth_oauth"),
         (_GET, r"^/api/auth/(google|gitlab)/(login|callback)$", "auth_oauth"),
-        (_POST, r"^/api/auth/refresh$", "auth_refresh"),
         (_POST, r"^/api/auth/reauth$", "auth_sensitive"),
         # Analyses (Mistral + transcription Supadata/STT)
         (_POST, r"^/api/videos/analyze", "analysis"),

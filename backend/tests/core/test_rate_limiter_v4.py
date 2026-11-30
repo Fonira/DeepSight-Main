@@ -90,7 +90,8 @@ def _app(*, with_cors: bool = False) -> FastAPI:
         ("POST", "/api/auth/login", "auth_login"),
         ("POST", "/api/auth/google/token", "auth_oauth"),
         ("POST", "/api/auth/apple/token", "auth_oauth"),
-        ("POST", "/api/auth/refresh", "auth_refresh"),
+        # Un 429 au refresh déconnecterait l'utilisateur : limite globale seulement
+        ("POST", "/api/auth/refresh", "global"),
         ("POST", "/api/videos/analyze", "analysis"),
         ("POST", "/api/videos/analyze/hybrid", "analysis"),
         ("POST", "/api/videos/analyze/guest", "analysis"),
