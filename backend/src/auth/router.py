@@ -135,7 +135,18 @@ async def login(data: UserLogin, session: AsyncSession = Depends(get_session)):
     Connexion d'un utilisateur.
     Retourne les tokens JWT si succès.
     🆕 Crée une session unique (déconnecte les autres appareils).
+    🛡️ Après 10 échecs en 15 min sur un même compte (toutes IP), 429.
     """
+    from auth import login_throttle
+
+    locked_for = await login_throttle.seconds_locked(data.email)
+    if locked_for:
+        raise HTTPException(
+            status_code=429,
+            detail=login_throttle.LOCKED_MESSAGE,
+            headers={"Retry-After": str(locked_for)},
+        )
+
     success, user, message, session_token = await authenticate_user(session, email=data.email, password=data.password)
 
     if not success:
@@ -143,7 +154,10 @@ async def login(data: UserLogin, session: AsyncSession = Depends(get_session)):
             raise HTTPException(
                 status_code=403, detail="EMAIL_NOT_VERIFIED", headers={"X-Email": user.email if user else ""}
             )
+        await login_throttle.record_failure(data.email)
         raise HTTPException(status_code=401, detail=message)
+
+    await login_throttle.reset(data.email)
 
     # 🔒 Mode privé — seul l'admin peut obtenir des tokens.
     enforce_private_mode(user)
