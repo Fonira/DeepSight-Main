@@ -132,6 +132,13 @@ www.deepsightsynthesis.com {
 
 # ═══ API ════════════════════════════════════════════════════════════════════════
 api.deepsightsynthesis.com {
+	# Corps de requête plafonné : le plus gros envoi légitime est un document
+	# de 50 Mio (documents/router.py). Au-delà, Caddy répond 413 sans rien
+	# transmettre, au lieu de laisser l'API charger le corps en mémoire.
+	request_body {
+		max_size 60MB
+	}
+
 	# SSE : flush immédiat, jamais de timeout (le client gère la déconnexion).
 	@sse path /api/voice/context/stream /api/notifications/stream
 	handle @sse {
