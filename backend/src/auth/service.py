@@ -19,6 +19,7 @@
 """
 
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -394,10 +395,13 @@ async def verify_email(session: AsyncSession, email: str, code: str) -> Tuple[bo
     if not user:
         return False, "❌ Email non trouvé"
 
+    # 🔒 Un compte déjà vérifié n'a plus de code valide : répondre « succès » ici
+    # faisait délivrer des jetons par /verify-email à quiconque connaissait
+    # l'adresse (prise de contrôle de n'importe quel compte, admin compris).
     if user.email_verified:
-        return True, "✅ Email déjà vérifié"
+        return False, "Email déjà vérifié : connectez-vous avec votre mot de passe."
 
-    if user.verification_code != code:
+    if not user.verification_code or not code or not hmac.compare_digest(str(user.verification_code), str(code)):
         return False, "❌ Code incorrect"
 
     # Vérifier expiration

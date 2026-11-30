@@ -202,13 +202,34 @@ async def test_private_mode_creates_nothing_for_unknown_email(db_session, privat
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_private_mode_allows_allowlisted_email(db_session, private_mode_on):
+async def test_private_mode_never_creates_even_for_allowlisted_email(db_session, private_mode_on):
+    """L'e-mail renvoyé par Facebook ne doit pas suffire à ouvrir l'accès réservé."""
     from auth.facebook import login_or_register_facebook_user
+    from db.database import User
 
     user, issue, _ = await login_or_register_facebook_user(db_session, _fb_profile(email="founder@example.com"))
 
-    assert issue == "created"
-    assert user.email == "founder@example.com"
+    assert user is None
+    assert issue == "private_mode"
+    assert (await db_session.execute(select(User))).scalars().all() == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_private_mode_lets_linked_allowed_user_in(db_session, private_mode_off, monkeypatch):
+    from auth.facebook import login_or_register_facebook_user
+
+    created, _, _ = await login_or_register_facebook_user(db_session, _fb_profile(email="founder@example.com"))
+    monkeypatch.setenv("PRIVATE_MODE", "true")
+    monkeypatch.setenv("PRIVATE_MODE_ALLOWED_EMAILS", "founder@example.com")
+
+    user, issue, session_token = await login_or_register_facebook_user(
+        db_session, _fb_profile(email="founder@example.com")
+    )
+
+    assert issue == "ok"
+    assert session_token
+    assert user.id == created.id
 
 
 @pytest.mark.unit

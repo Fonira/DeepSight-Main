@@ -14,7 +14,7 @@ Règles de compte (plus strictes que Google, volontairement) :
   Facebook ne garantit pas que l'adresse renvoyée a été vérifiée, une fusion
   par e-mail permettrait de prendre le contrôle d'un compte DeepSight ;
 - Facebook ne donne jamais les droits admin ;
-- en mode privé, rien n'est créé pour une adresse qui ne pourra pas entrer ;
+- en mode privé, aucun compte n'est créé : seuls les comptes déjà liés et autorisés entrent ;
 - adresses jetables refusées, comme à l'inscription classique.
 """
 
@@ -124,11 +124,6 @@ async def _unique_username(session: AsyncSession, email: str) -> str:
     return username
 
 
-def _email_allowed_in_private_mode(email: str) -> bool:
-    admin_email = (_core_config.ADMIN_CONFIG.get("ADMIN_EMAIL") or "").lower().strip()
-    return email == admin_email or email in _core_config.private_mode_allowed_emails()
-
-
 async def login_or_register_facebook_user(
     session: AsyncSession,
     facebook_user: dict,
@@ -166,8 +161,10 @@ async def login_or_register_facebook_user(
     if result.first() is not None or await find_accounts_sharing_inbox(session, email):
         return None, "account_exists", None
 
-    # 4. Mode privé : on n'enregistre rien pour quelqu'un qui ne pourra pas entrer
-    if private_mode and not _email_allowed_in_private_mode(email):
+    # 4. Mode privé : aucune création. L'adresse renvoyée par Facebook ne prouve
+    #    pas à elle seule la possession de la boîte : elle ne doit pas ouvrir
+    #    l'accès réservé (liste d'emails autorisés). Rien n'est enregistré.
+    if private_mode:
         return None, "private_mode", None
 
     # 5. Adresses jetables refusées, comme à l'inscription
