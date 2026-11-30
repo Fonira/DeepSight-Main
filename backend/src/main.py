@@ -1063,24 +1063,11 @@ async def health_ready():
     )
 
 
-# Configuration CORS - CRITIQUE pour éviter les erreurs 502
-# allow_origin_regex : autorise les chrome-extension://<id> (SW de l'extension
-# DeepSight) qui ne peuvent pas être listées en dur (l'ID change selon le mode
-# d'installation : Web Store, unpacked dev, packed). Sans ça, Starlette
-# CORSMiddleware rejette le préflight avec 400 "Disallowed CORS origin" sur
-# /api/voice/catalog et /api/voice/preferences (cassait l'appel rapide voice).
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=ALLOWED_ORIGINS,
-    allow_origin_regex=r"chrome-extension://[a-z0-9]+",
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
-    allow_headers=["Authorization", "Content-Type", "X-Platform", "X-Requested-With"],
-    expose_headers=["Content-Disposition", "X-Session-Invalid"],
-    max_age=3600,
-)
+# Ordre des middlewares : le dernier ajouté est le plus externe. CORS est
+# ajouté en dernier (plus bas) pour que toutes les réponses, y compris les
+# 429 du rate limiter, portent les en-têtes CORS.
 
-# 🔒 Security Headers Middleware (après CORS, avant logging)
+# 🔒 Security Headers Middleware (le plus interne)
 if SECURITY_HEADERS_AVAILABLE:
     app.add_middleware(SecurityHeadersMiddleware)
     logger.info("Security headers middleware enabled")
@@ -1108,9 +1095,36 @@ if RATE_LIMITER_AVAILABLE:
             "/openapi.json",
             "/redoc",
             "/",
+            # Webhooks signés (Stripe, ElevenLabs, Telegram) : envoyés depuis
+            # les IP des fournisseurs, partagées par tous les utilisateurs.
+            "/api/billing/webhook",
+            "/api/stripe/webhook",
+            "/api/voice/webhook",
+            "/api/bots/telegram/webhook",
         ],
     )
     logger.info("Rate limiting middleware enabled")
+
+# Configuration CORS - CRITIQUE pour éviter les erreurs 502
+# Ajouté en dernier = middleware le plus externe : les préflights sont
+# répondus avant le rate limiter, et les 429 restent lisibles par le
+# navigateur (sans Access-Control-Allow-Origin, le front ne voyait qu'une
+# « erreur réseau »).
+# allow_origin_regex : autorise les chrome-extension://<id> (SW de l'extension
+# DeepSight) qui ne peuvent pas être listées en dur (l'ID change selon le mode
+# d'installation : Web Store, unpacked dev, packed). Sans ça, Starlette
+# CORSMiddleware rejette le préflight avec 400 "Disallowed CORS origin" sur
+# /api/voice/catalog et /api/voice/preferences (cassait l'appel rapide voice).
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,
+    allow_origin_regex=r"chrome-extension://[a-z0-9]+",
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
+    allow_headers=["Authorization", "Content-Type", "X-Platform", "X-Requested-With"],
+    expose_headers=["Content-Disposition", "X-Session-Invalid", "Retry-After"],
+    max_age=3600,
+)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # INCLUSION DES ROUTERS
