@@ -207,6 +207,15 @@ class _DeepSightSettings(BaseSettings):
     # Stocke en multi-ligne dans .env via guillemets ou en BASE64 (decode automatique).
     APPLE_PRIVATE_KEY: str = ""
 
+    # -- Facebook Login --
+    # Flow serveur (code OAuth) : /api/auth/facebook/login → Facebook →
+    # /api/auth/facebook/callback. App Meta : developers.facebook.com → app DeepSight.
+    FACEBOOK_OAUTH_ENABLED: str = "false"
+    FACEBOOK_APP_ID: str = ""
+    FACEBOOK_APP_SECRET: str = ""
+    FACEBOOK_REDIRECT_URI: str = ""  # défaut : {APP_URL}/api/auth/facebook/callback
+    FACEBOOK_GRAPH_VERSION: str = "v27.0"
+
     # -- CRON --
     CRON_SECRET: str = ""
 
@@ -637,6 +646,22 @@ APPLE_OAUTH_CONFIG = {
     "TEAM_ID": _settings.APPLE_TEAM_ID,
     "KEY_ID": _settings.APPLE_KEY_ID,
     "PRIVATE_KEY": _settings.APPLE_PRIVATE_KEY,
+}
+
+# =============================================================================
+# FACEBOOK LOGIN
+# =============================================================================
+# Flow serveur uniquement (code OAuth + secret d'app). Actif seulement si les
+# trois valeurs sont renseignées : un ENABLED=true sans clés ne casse rien.
+
+FACEBOOK_OAUTH_CONFIG = {
+    "ENABLED": _settings.FACEBOOK_OAUTH_ENABLED.lower() == "true"
+    and bool(_settings.FACEBOOK_APP_ID)
+    and bool(_settings.FACEBOOK_APP_SECRET),
+    "APP_ID": _settings.FACEBOOK_APP_ID,
+    "APP_SECRET": _settings.FACEBOOK_APP_SECRET,
+    "REDIRECT_URI": _settings.FACEBOOK_REDIRECT_URI or f"{APP_URL}/api/auth/facebook/callback",
+    "GRAPH_VERSION": _settings.FACEBOOK_GRAPH_VERSION or "v27.0",
 }
 
 # =============================================================================
@@ -1223,6 +1248,7 @@ if __name__ != "__main__":
     logger.info(f"  Railway: {IS_RAILWAY}")
     logger.info(f"  Stripe: {STRIPE_CONFIG['ENABLED']} (test_mode={STRIPE_CONFIG['TEST_MODE']})")
     logger.info(f"  Google OAuth: {GOOGLE_OAUTH_CONFIG['ENABLED']}")
+    logger.info(f"  Facebook Login: {FACEBOOK_OAUTH_CONFIG['ENABLED']}")
     logger.info(f"  Email: {EMAIL_CONFIG['ENABLED']}")
     logger.info(f"  Mistral: {'yes' if MISTRAL_API_KEY else 'no'}")
     logger.info(

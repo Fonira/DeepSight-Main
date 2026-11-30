@@ -69,6 +69,7 @@
     "register": "Sign up",
     "loginWithGoogle": "Continue with Google",
     "loginWithApple": "Continue with Apple",
+    "loginWithFacebook": "Continue with Facebook",
     "loginWithEmail": "Sign in with email",
     "email": "Email address",
     "password": "Password",

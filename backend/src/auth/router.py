@@ -7,7 +7,7 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 import jwt  # PyJWT (Wave 1 Step 5 migration from python-jose, CVE-2024-33664/33663)
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional
@@ -70,6 +70,14 @@ from .service import (
 from services.audit_log import log_audit
 from .dependencies import get_current_user, get_current_token_payload, enforce_private_mode, is_private_mode_allowed
 from .email import send_verification_email, send_password_reset_email, send_welcome_email
+from .facebook import (
+    exchange_facebook_code,
+    facebook_auth_url,
+    get_facebook_user,
+    is_facebook_login_enabled,
+    login_or_register_facebook_user,
+)
+from .oauth_state import attach_state_cookie, clear_state_cookie, new_state, state_matches
 
 router = APIRouter()
 
@@ -584,15 +592,32 @@ async def update_preferences(
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+def _oauth_redirect(url: str, provider: str) -> RedirectResponse:
+    """Redirection de fin de flux OAuth : le cookie de state ne sert qu'une fois."""
+    response = RedirectResponse(url=url, status_code=302)
+    clear_state_cookie(response, provider)
+    return response
+
+
+def _oauth_error(code: str, provider: str) -> RedirectResponse:
+    # `code` vient toujours d'une liste fixe : jamais d'un paramètre reçu.
+    return _oauth_redirect(f"{FRONTEND_URL}/login?error={code}", provider)
+
+
 @router.get("/google/login")
 async def google_login(redirect: bool = Query(default=False)):
-    """Retourne l'URL d'authentification Google ou redirige directement"""
+    """Retourne l'URL d'authentification Google ou redirige directement.
+
+    Le state envoyé à Google est aussi déposé dans un cookie (voir
+    auth/oauth_state.py) : le web passe par ?redirect=true.
+    """
     if not GOOGLE_OAUTH_CONFIG.get("ENABLED"):
         if redirect:
             return RedirectResponse(url=f"{FRONTEND_URL}/login?error=oauth_disabled")
         raise HTTPException(status_code=400, detail="Google OAuth non activé")
 
-    auth_url = get_google_auth_url()
+    state = new_state()
+    auth_url = get_google_auth_url(state)
 
     if not auth_url:
         if redirect:
@@ -600,13 +625,16 @@ async def google_login(redirect: bool = Query(default=False)):
         raise HTTPException(status_code=500, detail="Erreur configuration OAuth")
 
     if redirect:
-        return RedirectResponse(url=auth_url, status_code=302)
-
-    return AuthUrlResponse(auth_url=auth_url)
+        response = RedirectResponse(url=auth_url, status_code=302)
+    else:
+        response = JSONResponse(AuthUrlResponse(auth_url=auth_url).model_dump())
+    attach_state_cookie(response, "google", state)
+    return response
 
 
 @router.get("/google/callback")
 async def google_callback(
+    request: Request,
     code: Optional[str] = None,
     state: Optional[str] = None,
     error: Optional[str] = None,
@@ -617,24 +645,28 @@ async def google_callback(
     Redirige vers le frontend avec les tokens.
     🆕 Crée une session unique.
     """
-    # Gestion des erreurs Google
+    # Gestion des erreurs Google (annulation par l'utilisateur, etc.)
     if error:
-        return RedirectResponse(url=f"{FRONTEND_URL}/login?error={error}", status_code=302)
+        return _oauth_error("access_denied" if error == "access_denied" else "auth_failed", "google")
+
+    # 🔒 Le retour doit venir du navigateur qui a lancé la connexion (anti login CSRF)
+    if not state_matches(request, "google", state):
+        return _oauth_error("invalid_state", "google")
 
     if not code:
-        return RedirectResponse(url=f"{FRONTEND_URL}/login?error=no_code", status_code=302)
+        return _oauth_error("no_code", "google")
 
     # Échanger le code contre un token
     token_data = await exchange_google_code(code)
 
     if not token_data or "access_token" not in token_data:
-        return RedirectResponse(url=f"{FRONTEND_URL}/login?error=token_exchange_failed", status_code=302)
+        return _oauth_error("token_exchange_failed", "google")
 
     # Récupérer les infos utilisateur
     google_user = await get_google_user_info(token_data["access_token"])
 
     if not google_user:
-        return RedirectResponse(url=f"{FRONTEND_URL}/login?error=userinfo_failed", status_code=302)
+        return _oauth_error("userinfo_failed", "google")
 
     # Créer ou connecter l'utilisateur (avec session unique)
     try:
@@ -643,32 +675,38 @@ async def google_callback(
         import logging
 
         logging.getLogger(__name__).error(f"Google OAuth DB error: {e}")
-        return RedirectResponse(url=f"{FRONTEND_URL}/login?error=database_error", status_code=302)
+        return _oauth_error("database_error", "google")
 
     if not success or not user:
-        return RedirectResponse(url=f"{FRONTEND_URL}/login?error=auth_failed", status_code=302)
+        return _oauth_error("auth_failed", "google")
 
     # 🔒 Mode privé — seul l'admin/allowlist peut se connecter (redirection, pas de token).
     if _core_config.is_private_mode() and not is_private_mode_allowed(user):
-        return RedirectResponse(url=f"{FRONTEND_URL}/login?error=private_mode", status_code=302)
+        return _oauth_error("private_mode", "google")
 
     # Générer les tokens JWT avec session_token
     access_token = create_access_token(user.id, user.is_admin, session_token)
     refresh_token = create_refresh_token(user.id, session_token)
 
-    # Rediriger vers le frontend avec les tokens
-    return RedirectResponse(
-        url=f"{FRONTEND_URL}/auth/callback?access_token={access_token}&refresh_token={refresh_token}", status_code=302
+    # Rediriger vers le frontend avec les tokens (masqués dans les logs Caddy)
+    return _oauth_redirect(
+        f"{FRONTEND_URL}/auth/callback?access_token={access_token}&refresh_token={refresh_token}", "google"
     )
 
 
 @router.post("/google/callback", response_model=TokenResponse)
-async def google_callback_post(data: GoogleCallbackRequest, session: AsyncSession = Depends(get_session)):
+async def google_callback_post(
+    request: Request, data: GoogleCallbackRequest, session: AsyncSession = Depends(get_session)
+):
     """
     Callback Google OAuth (POST alternative).
     Pour les SPAs qui préfèrent gérer le callback côté client.
     🆕 Crée une session unique.
     """
+    # 🔒 Même contrôle que le callback GET : le state doit être celui de ce navigateur.
+    if not state_matches(request, "google", data.state):
+        raise HTTPException(status_code=400, detail="Invalid OAuth state")
+
     # Échanger le code
     token_data = await exchange_google_code(data.code)
 
@@ -795,6 +833,80 @@ async def google_token_login(data: GoogleMobileTokenRequest, session: AsyncSessi
     )
 
     return TokenResponse(access_token=access_token, refresh_token=refresh_token, user=UserResponse.model_validate(user))
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 📘 FACEBOOK LOGIN — flow serveur (voir auth/facebook.py)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+@router.get("/facebook/login")
+async def facebook_login(redirect: bool = Query(default=False)):
+    """Démarre Facebook Login : redirection (web) ou URL en JSON (test de disponibilité)."""
+    if not is_facebook_login_enabled():
+        if redirect:
+            return RedirectResponse(url=f"{FRONTEND_URL}/login?error=oauth_disabled")
+        raise HTTPException(status_code=400, detail="Facebook Login non activé")
+
+    state = new_state()
+    auth_url = facebook_auth_url(state)
+    if redirect:
+        response = RedirectResponse(url=auth_url, status_code=302)
+    else:
+        response = JSONResponse(AuthUrlResponse(auth_url=auth_url).model_dump())
+    attach_state_cookie(response, "facebook", state)
+    return response
+
+
+@router.get("/facebook/callback")
+async def facebook_callback(
+    request: Request,
+    code: Optional[str] = None,
+    state: Optional[str] = None,
+    error: Optional[str] = None,
+    session: AsyncSession = Depends(get_session),
+):
+    """Retour de Facebook : vérifie le state, échange le code, connecte ou crée le compte."""
+    if not is_facebook_login_enabled():
+        return _oauth_error("oauth_disabled", "facebook")
+
+    # Annulation sur la boîte de dialogue Facebook (error=access_denied)
+    if error:
+        return _oauth_error("access_denied" if error == "access_denied" else "auth_failed", "facebook")
+
+    # 🔒 Le retour doit venir du navigateur qui a lancé la connexion (anti login CSRF)
+    if not state_matches(request, "facebook", state):
+        return _oauth_error("invalid_state", "facebook")
+
+    if not code:
+        return _oauth_error("no_code", "facebook")
+
+    facebook_token = await exchange_facebook_code(code)
+    if not facebook_token:
+        return _oauth_error("token_exchange_failed", "facebook")
+
+    facebook_user = await get_facebook_user(facebook_token)
+    if not facebook_user:
+        return _oauth_error("userinfo_failed", "facebook")
+
+    try:
+        user, issue, session_token = await login_or_register_facebook_user(session, facebook_user)
+    except Exception as e:
+        import logging
+
+        logging.getLogger(__name__).error(f"Facebook Login DB error: {type(e).__name__}: {e}")
+        return _oauth_error("database_error", "facebook")
+
+    if user is None or not session_token:
+        return _oauth_error(issue if user is None else "auth_failed", "facebook")
+
+    access_token = create_access_token(user.id, user.is_admin, session_token)
+    refresh_token = create_refresh_token(user.id, session_token)
+
+    # Jetons masqués dans les logs Caddy (voir deploy/vps/caddy/Caddyfile)
+    return _oauth_redirect(
+        f"{FRONTEND_URL}/auth/callback?access_token={access_token}&refresh_token={refresh_token}", "facebook"
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
