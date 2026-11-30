@@ -1,105 +1,145 @@
 /**
- * 🔗 useDeepSightShareIntent — Receive shared URLs from YouTube/TikTok
+ * 🔗 useDeepSightShareIntent — Receive shared videos from YouTube/TikTok
  *
- * Uses expo-share-intent to handle ACTION_SEND intents (Android) and
- * Share Extension (iOS). When a user shares a video URL from another app,
- * DeepSight receives it and navigates to a choice screen (Quick Chat vs
- * full analysis).
+ * Flow: YouTube/TikTok → Share → DeepSight → /share-target, which starts the
+ * full analysis right away (no choice screen).
  *
- * Flow: YouTube/TikTok → Share → DeepSight → /share-target → user picks
+ * Uses expo-share-intent (ACTION_SEND on Android, Share Extension on iOS).
+ * The payload is read from the single <ShareIntentProvider> mounted in the root
+ * layout (useShareIntentContext) — calling expo's useShareIntent() a second
+ * time here registered a second native listener that raced the provider's.
+ * On iOS the extension reopens the app with `deepsight://dataUrl=deepsightShareKey`;
+ * app/+native-intent.tsx keeps expo-router from treating it as a route.
  *
- * Requires: expo-share-intent (dev builds only, NOT Expo Go).
- * The root layout MUST be wrapped with <ShareIntentProvider> for the iOS
- * wake-up URL `<scheme>://dataUrl=...` to be intercepted before Expo Router
- * tries to match it as a route.
+ * Requires: expo-share-intent (dev/production builds, NOT Expo Go).
  */
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
+import { Alert } from "react-native";
 import { useRouter } from "expo-router";
-import { useShareIntent as useExpoShareIntent } from "expo-share-intent";
+import { useShareIntentContext } from "expo-share-intent";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { validateYouTubeUrl } from "../utils/formatters";
+import {
+  extractSharedVideoUrl,
+  normalizeVideoUrl,
+} from "../utils/urlNormalizer";
 import { useAuth } from "../contexts/AuthContext";
 
 export const PENDING_SHARE_URL_KEY = "deepsight_pending_share_url";
 
+/** A share kept while the user signs in is dropped after this delay. */
+const PENDING_SHARE_MAX_AGE_MS = 30 * 60 * 1000;
+/** iOS can deliver the same share twice (URL event + app becoming active). */
+const DUPLICATE_SHARE_WINDOW_MS = 5000;
+
 /**
- * Extract the first valid YouTube/TikTok URL from a free-text payload.
+ * Extract the first valid YouTube/TikTok URL from a free-text payload, as a
+ * canonical URL without tracking parameters.
  * Handles "Regarde ! https://vm.tiktok.com/abc #fun" style shares.
  */
-export function extractUrlFromText(text: string | null | undefined): string | null {
-  if (!text) return null;
-  const trimmed = text.trim();
-  if (!trimmed) return null;
+export function extractUrlFromText(
+  text: string | null | undefined,
+): string | null {
+  return extractSharedVideoUrl(text)?.canonicalUrl ?? null;
+}
 
-  if (validateYouTubeUrl(trimmed).isValid) return trimmed;
-
-  const urls = trimmed.match(/https?:\/\/[^\s<>"{}|\\^`\[\]]+/gi);
-  if (!urls) return null;
-
-  for (const candidate of urls) {
-    if (validateYouTubeUrl(candidate).isValid) return candidate;
+/** Keep a shared video while the user signs in (expires after 30 min). */
+export async function savePendingShareUrl(url: string): Promise<void> {
+  try {
+    await AsyncStorage.setItem(
+      PENDING_SHARE_URL_KEY,
+      JSON.stringify({ url, savedAt: Date.now() }),
+    );
+  } catch {
+    // Storage unavailable: the share is simply lost after login.
   }
-  return null;
+}
+
+/** Read and delete the pending share; null if absent, expired or invalid. */
+export async function takePendingShareUrl(): Promise<string | null> {
+  let raw: string | null = null;
+  try {
+    raw = await AsyncStorage.getItem(PENDING_SHARE_URL_KEY);
+    if (raw !== null) await AsyncStorage.removeItem(PENDING_SHARE_URL_KEY);
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const { url, savedAt } = parsed as { url?: unknown; savedAt?: unknown };
+    if (typeof url !== "string" || typeof savedAt !== "number") return null;
+    if (Date.now() - savedAt > PENDING_SHARE_MAX_AGE_MS) return null;
+    return normalizeVideoUrl(url)?.canonicalUrl ?? null;
+  } catch {
+    // Older app versions stored the bare URL with no date: treat as expired.
+    return null;
+  }
 }
 
 /**
- * Hook to handle incoming shared content from YouTube/TikTok.
- * Call once in the root RootNavigator.
+ * Handle incoming shared content. Call once, in the root RootNavigator.
  *
- * Behaviour:
- * - Extract a valid YouTube/TikTok URL from the share payload.
- * - If unauthenticated: stash the URL in AsyncStorage and bounce to /(auth).
- *   The RootNavigator will resume the share-target flow after login.
- * - If authenticated: navigate to /share-target with the URL as a param.
+ * - Waits until the auth state is known (cold start from the share sheet).
+ * - Not signed in: keeps the URL (30 min) and opens /(auth); RootNavigator
+ *   resumes /share-target after login.
+ * - Signed in: opens /share-target, which launches the analysis.
  */
 export function useDeepSightShareIntent(): void {
   const router = useRouter();
-  const { isAuthenticated } = useAuth();
-
+  const { isAuthenticated, isLoading } = useAuth();
   const { hasShareIntent, shareIntent, resetShareIntent, error } =
-    useExpoShareIntent({
-      debug: __DEV__,
-      resetOnBackground: true,
-    });
+    useShareIntentContext();
+  const lastShare = useRef<{ url: string; at: number } | null>(null);
 
   useEffect(() => {
-    if (!hasShareIntent) return;
+    if (!hasShareIntent || isLoading) return;
 
-    const url =
-      extractUrlFromText(shareIntent?.webUrl) ??
-      extractUrlFromText(shareIntent?.text);
+    const found =
+      extractSharedVideoUrl(shareIntent?.webUrl) ??
+      extractSharedVideoUrl(shareIntent?.text);
+    resetShareIntent();
 
-    if (!url) {
+    if (!found) {
       if (__DEV__) {
-        console.log("[ShareIntent] No valid URL found in shared content:", {
-          text: shareIntent?.text?.slice(0, 100),
-          webUrl: shareIntent?.webUrl,
+        console.log("[ShareIntent] No YouTube/TikTok video in shared content", {
           type: shareIntent?.type,
         });
       }
-      resetShareIntent();
+      Alert.alert(
+        "Lien non pris en charge",
+        "DeepSight analyse les vidéos YouTube et TikTok. Partage une vidéo depuis l'une de ces apps.",
+      );
       return;
     }
 
-    if (__DEV__) {
-      console.log("[ShareIntent] Received URL:", url, {
-        authenticated: isAuthenticated,
-      });
+    const url = found.canonicalUrl;
+    const now = Date.now();
+    const previous = lastShare.current;
+    if (
+      previous &&
+      previous.url === url &&
+      now - previous.at < DUPLICATE_SHARE_WINDOW_MS
+    ) {
+      return;
     }
+    lastShare.current = { url, at: now };
 
     if (!isAuthenticated) {
-      AsyncStorage.setItem(PENDING_SHARE_URL_KEY, url).catch(() => {});
+      void savePendingShareUrl(url);
       router.replace("/(auth)");
-    } else {
-      router.push({
-        pathname: "/share-target",
-        params: { url },
-      } as never);
+      return;
     }
-
-    resetShareIntent();
-  }, [hasShareIntent, shareIntent, isAuthenticated, resetShareIntent, router]);
+    router.push({ pathname: "/share-target", params: { url } } as never);
+  }, [
+    hasShareIntent,
+    shareIntent,
+    isAuthenticated,
+    isLoading,
+    resetShareIntent,
+    router,
+  ]);
 
   useEffect(() => {
     if (error && __DEV__) {

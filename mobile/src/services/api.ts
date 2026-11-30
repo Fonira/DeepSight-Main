@@ -963,7 +963,7 @@ export const videoApi = {
       limit?: number;
       language?: string;
       sort_by?: "quality" | "views" | "date" | "academic";
-      platform?: "youtube" | "tiktok" | "reddit";
+      platform?: "youtube" | "tiktok";
     },
   ): Promise<{
     videos: Array<{
@@ -977,7 +977,7 @@ export const videoApi = {
       tournesol_score: number;
       published_at: string | null;
       is_tournesol_pick: boolean;
-      platform?: "youtube" | "tiktok" | "reddit";
+      platform?: "youtube" | "tiktok";
       video_url?: string;
       like_count?: number;
       comment_count?: number;
@@ -985,8 +985,11 @@ export const videoApi = {
     }>;
     total: number;
     query: string;
-    platform?: "youtube" | "tiktok" | "reddit";
+    platform?: "youtube" | "tiktok";
     timeout?: boolean;
+    /** Platform not offered right now (e.g. TikTok search without Brave). */
+    unavailable?: boolean;
+    message?: string;
   }> {
     const langs = options?.language || "fr,en";
     const params = new URLSearchParams({

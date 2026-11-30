@@ -21,12 +21,11 @@ import "../src/polyfills/atobBase64Url";
 import { ElevenLabsProvider } from "@elevenlabs/react-native";
 import { setAudioModeAsync } from "expo-audio";
 import { ShareIntentProvider } from "expo-share-intent";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createQueryClient } from "../src/utils/queryClient";
 import { darkColors } from "../src/theme/colors";
 import {
   useShareIntent,
-  PENDING_SHARE_URL_KEY,
+  takePendingShareUrl,
 } from "../src/hooks/useShareIntent";
 import { useAuthResumeHandler } from "../src/hooks/useAuthResumeHandler";
 import { DismissKeyboardView } from "../src/components/ui/DismissKeyboardView";
@@ -210,9 +209,9 @@ function RootNavigator() {
       // Resume a pending shared URL captured before login, if any.
       (async () => {
         try {
-          const pending = await AsyncStorage.getItem(PENDING_SHARE_URL_KEY);
+          // Shared video kept while signing in (dropped after 30 min).
+          const pending = await takePendingShareUrl();
           if (pending) {
-            await AsyncStorage.removeItem(PENDING_SHARE_URL_KEY);
             router.replace({
               pathname: "/share-target",
               params: { url: pending },

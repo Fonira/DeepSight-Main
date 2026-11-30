@@ -1,21 +1,23 @@
 /**
- * 🎯 Share Target — choice screen reached after a YouTube/TikTok share.
+ * 🎯 Share Target — reached after a YouTube/TikTok share.
  *
- * Two CTAs:
- *  - Quick Chat (free, ~3s) → /(tabs)/hub in chat mode
- *  - Full analysis (1 credit) → /(tabs)/analysis/[task_id]
+ * Starts the full analysis right away with the user's saved options (mode,
+ * language): Share → DeepSight → progress screen, no extra tap. Sharing a
+ * video already analysed in the last 7 days costs nothing (backend cache).
+ * If the analysis can't start, the screen offers: retry, the free Quick Chat,
+ * the plans (quota reached), or close.
  *
- * The URL is passed as a query param by useDeepSightShareIntent.
+ * The URL is passed as a query param by useDeepSightShareIntent, already
+ * canonical (no tracking parameters).
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   View,
   Text,
   Pressable,
   StyleSheet,
   ActivityIndicator,
-  Alert,
 } from "react-native";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
@@ -26,61 +28,210 @@ import * as Haptics from "expo-haptics";
 
 import { videoApi, ApiError } from "@/services/api";
 import { useAnalysisStore } from "@/stores/analysisStore";
-import {
-  validateYouTubeUrl,
-  getYouTubeThumbnail,
-} from "@/utils/formatters";
+import { normalizeVideoUrl } from "@/utils/urlNormalizer";
+import { getYouTubeThumbnail } from "@/utils/formatters";
 import { palette } from "@/theme/colors";
 
-type Loading = null | "chat" | "analysis";
+type Phase = "starting" | "chat" | "error";
+
+interface ShareError {
+  title: string;
+  message: string;
+  canRetry: boolean;
+  canChat: boolean;
+  showPlans: boolean;
+}
+
+/** ApiError.detail may hold the backend's `{code, message}` object. */
+function readApiError(err: unknown): {
+  status: number;
+  code?: string;
+  message?: string;
+} {
+  if (!(err instanceof ApiError)) {
+    return { status: -1, message: err instanceof Error ? err.message : undefined };
+  }
+  const detail: unknown = err.detail;
+  const detailObj =
+    detail && typeof detail === "object" && !Array.isArray(detail)
+      ? (detail as Record<string, unknown>)
+      : null;
+  const code =
+    typeof err.code === "string"
+      ? err.code
+      : typeof detailObj?.code === "string"
+        ? detailObj.code
+        : undefined;
+  const message =
+    typeof detailObj?.message === "string"
+      ? detailObj.message
+      : typeof err.message === "string" && !err.message.startsWith("[object")
+        ? err.message
+        : undefined;
+  return { status: err.status, code, message };
+}
+
+function describeError(err: unknown): ShareError {
+  const { status, code, message } = readApiError(err);
+  if (code === "OFFLINE" || code === "NETWORK_ERROR") {
+    return {
+      title: "Pas de connexion",
+      message: "Vérifie ta connexion internet puis réessaie.",
+      canRetry: true,
+      canChat: false,
+      showPlans: false,
+    };
+  }
+  if (status === 408) {
+    return {
+      title: "Le serveur ne répond pas",
+      message: "Réessaie dans un instant.",
+      canRetry: true,
+      canChat: false,
+      showPlans: false,
+    };
+  }
+  if (status === 401) {
+    return {
+      title: "Connexion expirée",
+      message: "Reconnecte-toi pour lancer l'analyse.",
+      canRetry: false,
+      canChat: false,
+      showPlans: false,
+    };
+  }
+  if (status === 403 && code === "EMAIL_NOT_VERIFIED") {
+    return {
+      title: "Adresse e-mail à confirmer",
+      message:
+        "Confirme ton adresse e-mail (lien reçu à l'inscription) pour lancer des analyses.",
+      canRetry: true,
+      canChat: false,
+      showPlans: false,
+    };
+  }
+  if (status === 429 && code !== "daily_limit_reached") {
+    return {
+      title: "Trop de demandes",
+      message: "Patiente une minute avant de relancer une analyse.",
+      canRetry: true,
+      canChat: false,
+      showPlans: false,
+    };
+  }
+  if (status === 402 || status === 403 || status === 429) {
+    return {
+      title: "Quota d'analyses atteint",
+      message:
+        message ??
+        "Tu peux discuter gratuitement avec la vidéo, ou passer à une offre supérieure.",
+      canRetry: false,
+      canChat: true,
+      showPlans: true,
+    };
+  }
+  if (status === 400) {
+    return {
+      title: "Vidéo non prise en charge",
+      message:
+        message ??
+        "Ce lien ne correspond pas à une vidéo YouTube ou TikTok analysable.",
+      canRetry: false,
+      canChat: false,
+      showPlans: false,
+    };
+  }
+  return {
+    title: "L'analyse n'a pas démarré",
+    message: message ?? "Une erreur est survenue.",
+    canRetry: true,
+    canChat: true,
+    showPlans: false,
+  };
+}
+
+/** True once the persisted analysis options (mode, language) are loaded. */
+function useAnalysisOptionsHydrated(): boolean {
+  const [hydrated, setHydrated] = useState(() =>
+    useAnalysisStore.persist.hasHydrated(),
+  );
+  useEffect(() => {
+    if (hydrated) return;
+    const unsubscribe = useAnalysisStore.persist.onFinishHydration(() =>
+      setHydrated(true),
+    );
+    if (useAnalysisStore.persist.hasHydrated()) setHydrated(true);
+    return unsubscribe;
+  }, [hydrated]);
+  return hydrated;
+}
 
 export default function ShareTargetScreen() {
   const router = useRouter();
   const { url: rawUrl } = useLocalSearchParams<{ url?: string }>();
-  const url = typeof rawUrl === "string" ? rawUrl : "";
-
-  const validation = useMemo(() => validateYouTubeUrl(url), [url]);
-  const isTikTok = validation.platform === "tiktok";
+  const video = useMemo(
+    () => (typeof rawUrl === "string" ? normalizeVideoUrl(rawUrl) : null),
+    [rawUrl],
+  );
+  const isTikTok = video?.platform === "tiktok";
   const platformLabel = isTikTok ? "TikTok" : "YouTube";
   const platformColor = isTikTok ? "#06b6d4" : "#FF0000";
   const thumbnailUri =
-    !isTikTok && validation.videoId
-      ? getYouTubeThumbnail(validation.videoId, "high")
-      : null;
+    video && !isTikTok ? getYouTubeThumbnail(video.videoId, "high") : null;
 
-  const [loading, setLoading] = useState<Loading>(null);
+  const startAnalysisAction = useAnalysisStore((s) => s.startAnalysis);
+  const optionsHydrated = useAnalysisOptionsHydrated();
 
-  // Bounce home if we somehow landed here with an invalid URL.
-  useEffect(() => {
-    if (!validation.isValid) {
-      router.replace("/(tabs)");
-    }
-  }, [validation.isValid, router]);
+  const [phase, setPhase] = useState<Phase>("starting");
+  const [error, setError] = useState<ShareError | null>(null);
+  const started = useRef(false);
+  const closed = useRef(false);
 
-  const handleError = useCallback((err: unknown) => {
-    const status =
-      err instanceof ApiError ? err.status : (err as { status?: number })?.status;
-    if (status === 402 || status === 403) {
-      Alert.alert(
-        "Quota dépassé",
-        "Passez à un plan supérieur pour analyser plus de vidéos.",
-      );
-    } else if (status === 401) {
-      Alert.alert("Connexion expirée", "Reconnectez-vous pour analyser.");
-    } else {
-      const message =
-        err instanceof Error ? err.message : "Une erreur est survenue.";
-      Alert.alert("Erreur", message);
-    }
-  }, []);
-
-  const onQuickChat = useCallback(async () => {
-    if (loading) return;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    setLoading("chat");
+  const startAnalysis = useCallback(async () => {
+    if (!video) return;
+    setPhase("starting");
+    setError(null);
+    const { options } = useAnalysisStore.getState();
     try {
-      const result = await videoApi.quickChat(url, "fr");
+      const response = await videoApi.analyze({
+        url: video.canonicalUrl,
+        mode: options.mode,
+        language: options.language,
+        model: "mistral",
+        category: "auto",
+      });
+      const taskId = response.task_id;
+      if (!taskId) throw new Error("Pas de task_id retourné.");
+      if (closed.current) return;
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+        () => {},
+      );
+      startAnalysisAction(taskId);
+      router.replace({
+        pathname: "/(tabs)/analysis/[id]",
+        params: { id: taskId },
+      });
+    } catch (err) {
+      if (closed.current) return;
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(
+        () => {},
+      );
+      setError(describeError(err));
+      setPhase("error");
+    }
+  }, [video, router, startAnalysisAction]);
+
+  const startQuickChat = useCallback(async () => {
+    if (!video) return;
+    setPhase("chat");
+    const { options } = useAnalysisStore.getState();
+    try {
+      const result = await videoApi.quickChat(
+        video.canonicalUrl,
+        options.language || "fr",
+      );
       if (!result?.summary_id) throw new Error("Pas de summary_id retourné.");
+      if (closed.current) return;
       router.replace({
         pathname: "/(tabs)/hub",
         params: {
@@ -89,46 +240,39 @@ export default function ShareTargetScreen() {
         },
       } as never);
     } catch (err) {
-      handleError(err);
-      setLoading(null);
+      if (closed.current) return;
+      setError({ ...describeError(err), canChat: false });
+      setPhase("error");
     }
-  }, [loading, url, router, handleError]);
+  }, [video, router]);
 
-  const options = useAnalysisStore((s) => s.options);
-  const startAnalysisAction = useAnalysisStore((s) => s.startAnalysis);
-
-  const onFullAnalysis = useCallback(async () => {
-    if (loading) return;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
-    setLoading("analysis");
-    try {
-      const response = await videoApi.analyze({
-        url,
-        mode: options.mode,
-        language: options.language,
-        model: "mistral",
-        category: "auto",
-      });
-      const taskId = response.task_id;
-      if (!taskId) throw new Error("Pas de task_id retourné.");
-      startAnalysisAction(taskId);
-      router.replace({
-        pathname: "/(tabs)/analysis/[id]",
-        params: { id: taskId },
-      });
-    } catch (err) {
-      handleError(err);
-      setLoading(null);
+  // Launch once, as soon as the saved options are loaded.
+  useEffect(() => {
+    if (!video) {
+      router.replace("/(tabs)");
+      return;
     }
-  }, [loading, url, options, startAnalysisAction, router, handleError]);
+    if (!optionsHydrated || started.current) return;
+    started.current = true;
+    void startAnalysis();
+  }, [video, optionsHydrated, startAnalysis, router]);
+
+  const close = useCallback(() => {
+    closed.current = true;
+    if (router.canGoBack()) router.back();
+    else router.replace("/(tabs)");
+  }, [router]);
+
+  const busy = phase !== "error";
 
   return (
     <SafeAreaView style={styles.root}>
       <View style={styles.header}>
         <Pressable
-          onPress={() => router.back()}
+          onPress={close}
           hitSlop={12}
           style={styles.closeBtn}
+          accessibilityRole="button"
           accessibilityLabel="Fermer"
         >
           <Ionicons name="close" size={22} color="#ffffff" />
@@ -164,83 +308,93 @@ export default function ShareTargetScreen() {
             {isTikTok ? "🎵" : "▶"} {platformLabel}
           </Text>
         </View>
-        <Text style={styles.url} numberOfLines={2}>
-          {url}
-        </Text>
       </View>
 
-      <Text style={styles.question}>Que veux-tu faire avec cette vidéo ?</Text>
-
-      <Pressable
-        onPress={onQuickChat}
-        disabled={!!loading}
-        style={({ pressed }) => [
-          styles.cta,
-          styles.ctaSecondary,
-          pressed && styles.ctaPressed,
-          loading === "analysis" && styles.ctaDisabled,
-        ]}
-        accessibilityLabel="Discuter avec la vidéo (gratuit)"
-      >
-        <View style={styles.ctaContent}>
-          <View style={styles.ctaIconWrap}>
-            <Ionicons name="chatbubbles" size={22} color="#ffffff" />
-          </View>
-          <View style={styles.ctaText}>
-            <Text style={styles.ctaTitle}>Discuter</Text>
-            <Text style={styles.ctaSub}>Gratuit · réponse en ~3 s</Text>
-          </View>
-          {loading === "chat" ? (
-            <ActivityIndicator color="#ffffff" />
-          ) : (
-            <Ionicons name="chevron-forward" size={20} color="#9ca3af" />
-          )}
+      {busy ? (
+        <View style={styles.status} accessibilityLiveRegion="polite">
+          <ActivityIndicator color="#ffffff" />
+          <Text style={styles.statusTitle}>
+            {phase === "chat"
+              ? "Préparation de la discussion…"
+              : "Lancement de l'analyse…"}
+          </Text>
+          <Text style={styles.statusSub}>
+            Tu peux revenir sur {platformLabel} : l'analyse continue et reste
+            dans ta bibliothèque.
+          </Text>
         </View>
-      </Pressable>
+      ) : (
+        error && (
+          <View style={styles.errorBox} accessibilityLiveRegion="polite">
+            <Text style={styles.errorTitle}>{error.title}</Text>
+            <Text style={styles.errorMessage}>{error.message}</Text>
 
-      <Pressable
-        onPress={onFullAnalysis}
-        disabled={!!loading}
-        style={({ pressed }) => [
-          styles.cta,
-          pressed && styles.ctaPressed,
-          loading === "chat" && styles.ctaDisabled,
-        ]}
-        accessibilityLabel="Lancer une analyse complète (1 crédit)"
-      >
-        <LinearGradient
-          colors={[palette.indigo, palette.violet]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={styles.ctaGradient}
-        >
-          <View style={styles.ctaContent}>
-            <View style={[styles.ctaIconWrap, styles.ctaIconWrapPrimary]}>
-              <Ionicons name="sparkles" size={22} color="#ffffff" />
-            </View>
-            <View style={styles.ctaText}>
-              <Text style={styles.ctaTitle}>Analyse complète</Text>
-              <Text style={styles.ctaSub}>
-                1 crédit · résumé + flashcards + quiz
-              </Text>
-            </View>
-            {loading === "analysis" ? (
-              <ActivityIndicator color="#ffffff" />
-            ) : (
-              <Ionicons name="chevron-forward" size={20} color="#ffffff" />
+            {error.canRetry && (
+              <Pressable
+                onPress={() => void startAnalysis()}
+                style={({ pressed }) => [styles.cta, pressed && styles.ctaPressed]}
+                accessibilityRole="button"
+                accessibilityLabel="Relancer l'analyse"
+              >
+                <LinearGradient
+                  colors={[palette.indigo, palette.violet]}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                  style={styles.ctaContent}
+                >
+                  <Ionicons name="refresh" size={20} color="#ffffff" />
+                  <Text style={styles.ctaTitle}>Réessayer</Text>
+                </LinearGradient>
+              </Pressable>
             )}
-          </View>
-        </LinearGradient>
-      </Pressable>
 
-      <Pressable
-        onPress={() => router.back()}
-        disabled={!!loading}
-        style={styles.cancel}
-        accessibilityLabel="Annuler"
-      >
-        <Text style={styles.cancelText}>Annuler</Text>
-      </Pressable>
+            {error.canChat && (
+              <Pressable
+                onPress={() => void startQuickChat()}
+                style={({ pressed }) => [
+                  styles.cta,
+                  styles.ctaSecondary,
+                  pressed && styles.ctaPressed,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Discuter avec la vidéo gratuitement"
+              >
+                <View style={styles.ctaContent}>
+                  <Ionicons name="chatbubbles" size={20} color="#ffffff" />
+                  <Text style={styles.ctaTitle}>Discuter gratuitement</Text>
+                </View>
+              </Pressable>
+            )}
+
+            {error.showPlans && (
+              <Pressable
+                onPress={() => router.push("/upgrade" as never)}
+                style={({ pressed }) => [
+                  styles.cta,
+                  styles.ctaSecondary,
+                  pressed && styles.ctaPressed,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="Voir les offres"
+              >
+                <View style={styles.ctaContent}>
+                  <Ionicons name="sparkles" size={20} color="#ffffff" />
+                  <Text style={styles.ctaTitle}>Voir les offres</Text>
+                </View>
+              </Pressable>
+            )}
+
+            <Pressable
+              onPress={close}
+              style={styles.cancel}
+              accessibilityRole="button"
+              accessibilityLabel="Fermer"
+            >
+              <Text style={styles.cancelText}>Fermer</Text>
+            </Pressable>
+          </View>
+        )
+      )}
     </SafeAreaView>
   );
 }
@@ -300,18 +454,40 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "600",
   },
-  url: {
-    color: "#9ca3af",
-    fontSize: 12,
+  status: {
+    marginTop: 32,
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 12,
+  },
+  statusTitle: {
+    color: "#ffffff",
+    fontSize: 17,
+    fontWeight: "600",
     textAlign: "center",
   },
-  question: {
+  statusSub: {
+    color: "rgba(255,255,255,0.6)",
+    fontSize: 13,
+    textAlign: "center",
+    lineHeight: 18,
+  },
+  errorBox: {
+    marginTop: 28,
+  },
+  errorTitle: {
     color: "#ffffff",
     fontSize: 18,
     fontWeight: "600",
-    marginTop: 28,
-    marginBottom: 16,
     textAlign: "center",
+    marginBottom: 6,
+  },
+  errorMessage: {
+    color: "rgba(255,255,255,0.7)",
+    fontSize: 14,
+    textAlign: "center",
+    lineHeight: 20,
+    marginBottom: 20,
   },
   cta: {
     borderRadius: 16,
@@ -323,46 +499,22 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.08)",
   },
-  ctaGradient: {
-    flex: 1,
-  },
   ctaPressed: {
     opacity: 0.85,
     transform: [{ scale: 0.99 }],
   },
-  ctaDisabled: {
-    opacity: 0.5,
-  },
   ctaContent: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 14,
+    justifyContent: "center",
+    gap: 10,
     paddingVertical: 16,
     paddingHorizontal: 16,
-  },
-  ctaIconWrap: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "rgba(255,255,255,0.06)",
-  },
-  ctaIconWrapPrimary: {
-    backgroundColor: "rgba(255,255,255,0.18)",
-  },
-  ctaText: {
-    flex: 1,
   },
   ctaTitle: {
     color: "#ffffff",
     fontSize: 16,
     fontWeight: "600",
-    marginBottom: 2,
-  },
-  ctaSub: {
-    color: "rgba(255,255,255,0.7)",
-    fontSize: 13,
   },
   cancel: {
     alignItems: "center",

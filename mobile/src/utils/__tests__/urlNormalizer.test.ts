@@ -3,7 +3,11 @@
  * Mirrors web + backend test cases.
  */
 
-import { normalizeUrl, normalizeVideoUrl } from "../urlNormalizer";
+import {
+  extractSharedVideoUrl,
+  normalizeUrl,
+  normalizeVideoUrl,
+} from "../urlNormalizer";
 
 describe("normalizeUrl", () => {
   describe("YouTube native schemes", () => {
@@ -160,4 +164,129 @@ describe("normalizeVideoUrl", () => {
       expect(normalizeVideoUrl(raw)).toBeNull();
     });
   });
+});
+
+describe("share-sheet links (2026-11-30)", () => {
+  it.each([
+    [
+      "https://vt.tiktok.com/ZSxyz9k/",
+      "tiktok",
+      "ZSxyz9k",
+      "https://vt.tiktok.com/ZSxyz9k/",
+    ],
+    [
+      "https://vm.tiktok.com/ZMabc123/?_t=8xYz&_r=1",
+      "tiktok",
+      "ZMabc123",
+      "https://vm.tiktok.com/ZMabc123/",
+    ],
+    [
+      "https://www.tiktok.com/t/ZT8abcd/",
+      "tiktok",
+      "ZT8abcd",
+      "https://www.tiktok.com/t/ZT8abcd/",
+    ],
+    [
+      "https://www.tiktok.com/@jean.dupont/video/7312345678901234567?is_from_webapp=1&sender_device=pc&u_code=abc",
+      "tiktok",
+      "7312345678901234567",
+      "https://www.tiktok.com/@jean.dupont/video/7312345678901234567",
+    ],
+    [
+      "https://www.tiktok.com/@a_b/photo/7312345678901234567?lang=fr",
+      "tiktok",
+      "7312345678901234567",
+      "https://www.tiktok.com/@a_b/photo/7312345678901234567",
+    ],
+    [
+      "https://m.tiktok.com/v/7312345678901234567.html?u_code=x",
+      "tiktok",
+      "7312345678901234567",
+      "https://m.tiktok.com/v/7312345678901234567.html",
+    ],
+    [
+      "https://youtu.be/dQw4w9WgXcQ?si=AbCdEf123",
+      "youtube",
+      "dQw4w9WgXcQ",
+      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    ],
+    [
+      "https://youtube.com/shorts/abc123XYZ_-?si=xyz",
+      "youtube",
+      "abc123XYZ_-",
+      "https://www.youtube.com/shorts/abc123XYZ_-",
+    ],
+    [
+      "https://www.youtube.com/live/dQw4w9WgXcQ?si=xyz",
+      "youtube",
+      "dQw4w9WgXcQ",
+      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    ],
+    [
+      "https://m.youtube.com/watch?feature=share&v=dQw4w9WgXcQ&pp=ygU",
+      "youtube",
+      "dQw4w9WgXcQ",
+      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    ],
+    [
+      "https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=RD",
+      "youtube",
+      "dQw4w9WgXcQ",
+      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    ],
+    [
+      "youtu.be/dQw4w9WgXcQ",
+      "youtube",
+      "dQw4w9WgXcQ",
+      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    ],
+  ])("%s → %s/%s without tracking", (raw, platform, videoId, canonical) => {
+    const result = normalizeVideoUrl(raw);
+    expect(result).not.toBeNull();
+    expect(result!.platform).toBe(platform);
+    expect(result!.videoId).toBe(videoId);
+    expect(result!.canonicalUrl).toBe(canonical);
+  });
+
+  it.each([
+    "https://evil.example/watch?v=dQw4w9WgXcQ&x=youtube.com",
+    "https://www.youtube.com.evil.example/watch?v=dQw4w9WgXcQ",
+    "https://user@www.tiktok.com/@u/video/7312345678901234567",
+    "https://www.tiktok.com:8443/@u/video/7312345678901234567",
+    "http://169.254.169.254/latest/?vm.tiktok.com/ZMabc123",
+    "https://www.tiktok.com/tag/fyp",
+    "https://www.youtube.com/@chaine",
+  ])("rejects %s", (raw) => {
+    expect(normalizeVideoUrl(raw)).toBeNull();
+  });
+});
+
+describe("extractSharedVideoUrl", () => {
+  it("finds the TikTok link inside the share text", () => {
+    const found = extractSharedVideoUrl(
+      "Regarde cette vidéo de @chef.lyon ! #recette https://vm.tiktok.com/ZMabc123/?_r=1 (via TikTok)",
+    );
+    expect(found?.canonicalUrl).toBe("https://vm.tiktok.com/ZMabc123/");
+  });
+
+  it("ignores trailing punctuation", () => {
+    expect(
+      extractSharedVideoUrl("Vu ici : https://youtu.be/dQw4w9WgXcQ.")?.videoId,
+    ).toBe("dQw4w9WgXcQ");
+  });
+
+  it("skips non-video links before the video", () => {
+    expect(
+      extractSharedVideoUrl(
+        "https://example.com/blog puis https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      )?.videoId,
+    ).toBe("dQw4w9WgXcQ");
+  });
+
+  it.each([null, undefined, "", "pas de lien", "https://vimeo.com/123"])(
+    "returns null for %s",
+    (text) => {
+      expect(extractSharedVideoUrl(text)).toBeNull();
+    },
+  );
 });
