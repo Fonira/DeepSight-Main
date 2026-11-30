@@ -140,6 +140,8 @@ const ERROR_MESSAGES = {
   SUMMARY_NOT_FOUND: "Analyse introuvable pour cet appel.",
   SERVER_TIMEOUT: "Le serveur vocal met trop de temps à répondre. Réessayez.",
   VOICE_DISABLED: "Les appels vocaux sont coupés pour le moment.",
+  SERVICE_ERROR:
+    "Le service vocal est indisponible pour le moment. Réessayez dans quelques minutes.",
   TOKEN_MISSING:
     "Impossible de démarrer la session vocale. Réessayez. (jeton LiveKit absent)",
   SDK_INIT_FAILED: "Impossible d'initialiser le module vocal.",
@@ -162,7 +164,6 @@ export type VoiceErrorCode = keyof typeof ERROR_MESSAGES;
 /** Codes de POST /api/voice/session quand le service vocal n'est pas utilisable. */
 const VOICE_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
   "voice_service_unavailable",
-  "voice_service_error",
   "voice_call_disabled",
 ]);
 
@@ -170,11 +171,38 @@ const VOICE_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
 const VOICE_UNAVAILABLE_MEMO_MS = 10 * 60 * 1000;
 let voiceUnavailableUntil = 0;
 
+/** Objet `detail` de l'API : dans `detail` (ancien ApiError) ou `data.detail`. */
+function apiErrorDetail(error: unknown): Record<string, unknown> | null {
+  if (typeof error !== "object" || error === null) return null;
+  const { detail, data } = error as { detail?: unknown; data?: unknown };
+  const candidate =
+    detail && typeof detail === "object"
+      ? detail
+      : data && typeof data === "object"
+        ? (data as { detail?: unknown }).detail
+        : undefined;
+  return candidate && typeof candidate === "object" && !Array.isArray(candidate)
+    ? (candidate as Record<string, unknown>)
+    : null;
+}
+
+/** Code d'erreur de l'API (`code` d'ApiError, sinon `detail.code`). */
+function apiErrorCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const { code } = error as { code?: unknown };
+  if (typeof code === "string" && code) return code;
+  const nested = apiErrorDetail(error)?.code;
+  return typeof nested === "string" && nested ? nested : undefined;
+}
+
+/** Service vocal non configuré ou coupé : inutile de réessayer tout de suite. */
 export function isVoiceServiceUnavailableError(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
-  const { status, code } = error as { status?: unknown; code?: unknown };
-  if (typeof code === "string" && VOICE_UNAVAILABLE_CODES.has(code)) return true;
-  return status === 503;
+  // Raison ElevenLabs envoyée à un admin : on l'affiche (diagnostic), sans mémoriser.
+  if (apiErrorDetail(error)?.provider_error) return false;
+  const code = apiErrorCode(error);
+  if (code) return VOICE_UNAVAILABLE_CODES.has(code);
+  return (error as { status?: unknown }).status === 503;
 }
 
 export function isVoiceKnownUnavailable(now: number = Date.now()): boolean {
@@ -218,26 +246,12 @@ function describeSessionError(err: unknown): SessionRefusal {
   };
   // ApiError (services/apiErrors.ts) ne garde `detail` que s'il est une chaîne ;
   // l'objet { code, reason, provider_error } reste dans le corps complet (`data`).
-  const rawDetail =
-    apiError.detail && typeof apiError.detail === "object"
-      ? apiError.detail
-      : apiError.data && typeof apiError.data === "object"
-        ? (apiError.data as { detail?: unknown }).detail
-        : undefined;
-  const detail =
-    rawDetail && typeof rawDetail === "object"
-      ? (rawDetail as {
-          code?: unknown;
-          reason?: unknown;
-          provider_error?: ProviderError;
-        })
-      : null;
-  const code =
-    typeof detail?.code === "string"
-      ? detail.code
-      : typeof apiError.code === "string"
-        ? apiError.code
-        : undefined;
+  const detail = apiErrorDetail(err) as {
+    code?: unknown;
+    reason?: unknown;
+    provider_error?: ProviderError;
+  } | null;
+  const code = apiErrorCode(err);
   const httpStatus = apiError.status;
   const refuse = (
     key: VoiceErrorCode,
@@ -296,7 +310,7 @@ function describeSessionError(err: unknown): SessionRefusal {
     code === "voice_service_unavailable" ||
     code === "voice_service_error"
   ) {
-    return refuse("SERVICE_UNAVAILABLE");
+    return refuse("SERVICE_ERROR");
   }
 
   const message = typeof apiError.message === "string" ? apiError.message : "";
@@ -407,12 +421,15 @@ export function useVoiceChat(
     [onError],
   );
 
-  const reportUnavailable = useCallback(() => {
-    if (!isMountedRef.current) return;
-    setError(ERROR_MESSAGES.SERVICE_UNAVAILABLE);
-    setStatus("unavailable");
-    onError?.(ERROR_MESSAGES.SERVICE_UNAVAILABLE, "SERVICE_UNAVAILABLE");
-  }, [onError]);
+  const reportUnavailable = useCallback(
+    (code: "SERVICE_UNAVAILABLE" | "VOICE_DISABLED" = "SERVICE_UNAVAILABLE") => {
+      if (!isMountedRef.current) return;
+      setError(ERROR_MESSAGES[code]);
+      setStatus("unavailable");
+      onError?.(ERROR_MESSAGES[code], code);
+    },
+    [onError],
+  );
 
   const stopTimer = useCallback(() => {
     if (timerRef.current) {
@@ -566,7 +583,7 @@ export function useVoiceChat(
       // Pas de SDK vocal natif (Expo Go) ou service déjà connu comme indisponible
       // (503 récent) : ni requête, ni micro
       if (!VOICE_SDK_AVAILABLE || isVoiceKnownUnavailable()) {
-        reportUnavailable();
+        reportUnavailable("SERVICE_UNAVAILABLE");
         return;
       }
 
@@ -615,7 +632,11 @@ export function useVoiceChat(
         // Service vocal non configuré / désactivé (503) : état dédié, mémorisé
         if (isVoiceServiceUnavailableError(err)) {
           voiceUnavailableUntil = Date.now() + VOICE_UNAVAILABLE_MEMO_MS;
-          reportUnavailable();
+          reportUnavailable(
+            apiErrorCode(err) === "voice_call_disabled"
+              ? "VOICE_DISABLED"
+              : "SERVICE_UNAVAILABLE",
+          );
           return;
         }
 

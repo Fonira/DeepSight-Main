@@ -219,8 +219,9 @@ describe("voiceApi.createSession — Spec #3", () => {
       headers: { get: () => "application/json" },
     } as any);
 
+    // ApiError garde le corps complet dans `data` et le code à part.
     await expect(voiceApi.createSession({ summary_id: 1 })).rejects.toMatchObject(
-      { status: 503, detail },
+      { status: 503, code: "voice_service_error", data: { detail } },
     );
 
     expect(mockFetch).toHaveBeenCalledTimes(1);
