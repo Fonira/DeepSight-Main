@@ -49,6 +49,13 @@ const SUB_PROCESSORS: SubProcessor[] = [
     dpaUrl: "https://cloud.google.com/terms/data-processing-addendum",
   },
   {
+    name: "Meta Platforms Ireland",
+    purposeFr: "Connexion avec Facebook (optionnelle : nom et e-mail)",
+    purposeEn: "Facebook sign-in (optional: name and email)",
+    region: "Irlande 🇮🇪 (EU)",
+    dpaUrl: "https://developers.facebook.com/terms/",
+  },
+  {
     name: "Resend",
     purposeFr: "Emails transactionnels (vérification, reset, etc.)",
     purposeEn: "Transactional emails (verification, reset, etc.)",

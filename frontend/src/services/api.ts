@@ -1033,27 +1033,19 @@ export const authApi = {
   },
 
   /**
-   * Redirige vers Google OAuth
-   * Utilisé par useAuth.loginWithGoogle()
-   * Stratégie: fetch auth_url puis redirect côté client
-   * Fallback: navigation directe vers Railway si fetch échoue (Safari ITP)
+   * Redirige vers Google OAuth — utilisé par useAuth.loginWithGoogle().
+   * Navigation directe vers l'API : elle dépose le cookie de state (anti login
+   * CSRF) dans ce navigateur avant de rediriger vers Google.
    */
   async loginWithGoogle(): Promise<void> {
-    try {
-      // Fetch auth URL from API then redirect client-side
-      // Works even when proxy (api.deepsightsynthesis.com/Caddy) strips query params
-      const data = await request<{ auth_url: string }>(
-        "/api/auth/google/login",
-        { skipAuth: true },
-      );
-      if (data?.auth_url) {
-        window.location.href = data.auth_url;
-        return;
-      }
-    } catch {
-      // Fallback: direct navigation with ?redirect=true (Safari cross-origin fetch blocked)
-    }
     window.location.href = `${API_URL}/api/auth/google/login?redirect=true`;
+  },
+
+  /**
+   * Redirige vers Facebook Login (flow serveur, même principe que Google).
+   */
+  loginWithFacebook(): void {
+    window.location.href = `${API_URL}/api/auth/facebook/login?redirect=true`;
   },
 
   async googleCallback(code: string, state?: string): Promise<TokenResponse> {

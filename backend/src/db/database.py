@@ -148,6 +148,10 @@ class User(Base):
     # Index unique géré par migration Alembic 032 (ix_users_apple_sub).
     apple_sub = Column(String(255), unique=True, index=True, nullable=True)
 
+    # Facebook Login — identifiant « app-scoped » renvoyé par la Graph API (/me → id).
+    # Nullable pour ne pas casser les autres comptes. Index unique : migration 035.
+    facebook_id = Column(String(64), unique=True, index=True, nullable=True)
+
     # Clés API utilisateur (optionnel)
     mistral_key = Column(String(255))
     supadata_key = Column(String(255))
