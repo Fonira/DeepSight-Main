@@ -63,19 +63,19 @@ class TestSourceLevelLock:
         # Must be in the http_client import line (next to shared_http_client)
         assert "from core.http_client import" in src
 
-    def test_at_least_2_proxy_capable_call_sites(self):
-        """2 TikTok Quick Chat routes must use a proxy-capable client.
+    def test_at_least_one_proxy_capable_call_site(self):
+        """The TikTok oEmbed thumbnail fallback still uses a proxy-capable client.
 
-        Post smart-route migration (2026-05-17), short URL HEAD + oEmbed GET
-        use `smart_request` (direct-first with proxy fallback). Both still
-        count as proxy-capable for regression protection.
+        Since 2026-11-30 the short-URL HEAD lives in
+        `transcripts.tiktok.resolve_tiktok_url` (host-checked redirects), so the
+        router keeps only the oEmbed GET as a direct proxy-capable call.
         """
         src = _read_router_source()
         count = src.count("get_proxied_client(") + src.count("smart_request(")
-        assert count >= 2, (
-            f"Expected ≥ 2 proxy-capable call sites in videos/router.py "
+        assert count >= 1, (
+            f"Expected ≥ 1 proxy-capable call site in videos/router.py "
             f"(get_proxied_client + smart_request), got {count}. "
-            "Required: TikTok short URL HEAD + TikTok oEmbed GET."
+            "Required: TikTok oEmbed GET."
         )
 
     def test_proxy_capable_clients_target_tiktok(self):
@@ -125,20 +125,23 @@ class TestSourceLevelLock:
                 f"instead (audit B6). Context:\n{window}"
             )
 
-    def test_short_url_head_uses_proxy_capable(self):
-        """The short URL HEAD for vm.tiktok.com MUST go through a proxy-capable client."""
+    def test_short_url_resolution_is_delegated_to_safe_resolver(self):
+        """Quick Chat and /analyze resolve TikTok short links through
+        `resolve_tiktok_url`, never with an ad-hoc HEAD on the raw user URL
+        (that HEAD followed any host containing "vm.tiktok.com": SSRF)."""
         src = _read_router_source()
-        idx = src.find('"vm.tiktok.com" in url')
-        assert idx > -1, (
-            "Could not find Quick Chat short-URL resolver block — was the "
-            "code refactored? Update this test."
-        )
-        block = src[idx:idx + 1000]
-        assert ("get_proxied_client" in block) or ("smart_request" in block), (
-            "Quick Chat short URL resolution does not use a proxy-capable client "
-            "(get_proxied_client or smart_request) — vm.tiktok.com / vt.tiktok.com "
-            "HEAD must be able to route via Decodo."
-        )
+        assert '"vm.tiktok.com" in url' not in src
+        assert src.count("await resolve_tiktok_url(") >= 2
+
+        tiktok_path = os.path.join(os.path.dirname(_ROUTER_PATH), "..", "transcripts", "tiktok.py")
+        with open(tiktok_path, encoding="utf-8") as f:
+            tiktok_src = f.read()
+        idx = tiktok_src.find("async def _resolve_short_url(")
+        assert idx > -1
+        block = tiktok_src[idx:tiktok_src.find("async def resolve_tiktok_url(")]
+        assert "smart_request(" in block, "short URL HEAD must stay proxy-capable"
+        assert "follow_redirects=False" in block, "each redirect hop must be host-checked"
+        assert "parse_tiktok_url(" in block
 
     def test_oembed_uses_proxy_capable(self):
         """The TikTok oEmbed thumbnail fallback MUST go through a proxy-capable client."""

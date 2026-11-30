@@ -184,6 +184,7 @@ from transcripts.tiktok import (
     get_tiktok_video_info,
     get_tiktok_transcript,
     detect_platform,
+    resolve_tiktok_url,
 )
 
 # 🔔 Import du système de notifications (SSE)
@@ -342,14 +343,19 @@ async def quick_chat_prepare(
     start_time = time.time()
     url = request.url.strip()
     platform = detect_platform(url)
-    logger.info(f"[QUICK CHAT] Starting for {platform} URL: {url[:80]}...")
+    logger.info(f"[QUICK CHAT] Starting for {platform} video (user {current_user.id})")
 
-    # 1. Detecter plateforme et extraire video_id
+    # 1. Detecter plateforme et extraire video_id.
+    # TikTok : URL validée par hôte, lien court résolu (redirections limitées à
+    # TikTok), paramètres de suivi retirés. L'ID numérique permet de retrouver
+    # une analyse existante même si la vidéo arrive par un autre lien court.
+    resolved_url = url
     if platform == "tiktok":
-        tiktok_id = extract_tiktok_video_id(url)
-        if not tiktok_id:
+        tiktok_ref = await resolve_tiktok_url(url)
+        if not tiktok_ref:
             raise HTTPException(status_code=400, detail="URL TikTok invalide.")
-        video_id = tiktok_id
+        resolved_url = tiktok_ref.canonical_url
+        video_id = tiktok_ref.video_id
     else:
         video_id = extract_video_id(url)
         if not video_id:
@@ -371,23 +377,6 @@ async def quick_chat_prepare(
             word_count=existing.word_count or 0,
             message="Analyse existante trouvee - chat disponible immediatement",
         )
-
-    # 2b. Résoudre les URLs courtes TikTok (vm.tiktok.com → tiktok.com/@user/video/...)
-    # Proxy Decodo : TikTok bot challenge sur IP datacenter Hetzner. Audit B6 (Wave 2).
-    resolved_url = url
-    if platform == "tiktok" and ("vm.tiktok.com" in url or "vt.tiktok.com" in url):
-        try:
-            head_resp = await smart_request(
-                "HEAD",
-                url,
-                provider="tiktok_resolve_short_quickchat",
-                direct_timeout=8.0,
-            )
-            if head_resp.status_code in (200, 301, 302) and "tiktok.com" in str(head_resp.url):
-                resolved_url = str(head_resp.url).split("?")[0]  # Drop tracking params
-                logger.info(f"[QUICK CHAT] Resolved short URL → {resolved_url[:80]}")
-        except Exception as e:
-            logger.error(f"[QUICK CHAT] Short URL resolution failed: {e}")
 
     # 3. Recuperer les metadonnees
     try:
@@ -859,7 +848,7 @@ async def analyze_video(
     - Crédits réservés AVANT l'opération
     - Coût variable selon le modèle
     """
-    logger.info(f"📥 [v6.0] Analyze request: {request.url} by user {current_user.id} (plan: {current_user.plan})")
+    logger.info(f"📥 [v6.0] Analyze request by user {current_user.id} (plan: {current_user.plan})")
 
     async def _invalidate_companion_cache() -> None:
         """Invalidate the companion_context Redis cache for this user (best-effort)."""
@@ -876,9 +865,14 @@ async def analyze_video(
     platform = detect_platform(request.url)
 
     if platform == "tiktok":
-        video_id = extract_tiktok_video_id(request.url)
-        if not video_id:
+        # URL validée par hôte, lien court résolu (redirections limitées à TikTok),
+        # paramètres de suivi retirés : c'est cette URL qui est stockée et envoyée
+        # à Supadata, et l'ID numérique sert de clé de cache.
+        tiktok_ref = await resolve_tiktok_url(request.url)
+        if not tiktok_ref:
             raise HTTPException(status_code=400, detail={"code": "invalid_url", "message": "Invalid TikTok URL"})
+        request.url = tiktok_ref.canonical_url
+        video_id = tiktok_ref.video_id
         logger.info(f"🎵 [TIKTOK] Detected TikTok video: {video_id}")
     else:
         video_id = extract_video_id(request.url)
@@ -4666,7 +4660,6 @@ async def create_all_study_materials(
 
 from .intelligent_discovery import (
     IntelligentDiscoveryService,
-    RedditSearcher,
     TikTokSearcher,
     generate_text_video_id,
     tiktok_engagement_score,
@@ -4782,18 +4775,19 @@ def _build_tiktok_url(video_id: str, channel_id: str) -> str:
     return f"https://www.tiktok.com/video/{video_id}"
 
 
-def _build_reddit_url(video_id: str, subreddit: str) -> str:
-    if subreddit:
-        return f"https://www.reddit.com/r/{subreddit}/comments/{video_id}"
-    return f"https://redd.it/{video_id}"
+# Durée de vie du cache des recherches TikTok (Brave facture chaque requête ;
+# ses conditions n'autorisent qu'un stockage transitoire des résultats).
+_SOCIAL_SEARCH_CACHE_TTL = 600
 
 
 @router.post("/discover/search")
 async def discover_search_videos(
-    query: str = Query(..., description="Requête de recherche"),
-    languages: str = Query("fr,en", description="Langues séparées par virgule"),
+    query: str = Query(..., min_length=1, max_length=200, description="Requête de recherche"),
+    languages: str = Query("fr,en", max_length=40, description="Langues séparées par virgule"),
     limit: int = Query(15, ge=1, le=50, description="Nombre max de résultats"),
     sort_by: str = Query("quality", description="Tri: quality, views, date, academic"),
+    # « reddit » reste accepté pour les anciennes versions de l'app : la recherche
+    # Reddit est retirée (accès API soumis à l'accord de Reddit).
     platform: str = Query("youtube", regex="^(youtube|tiktok|reddit)$", description="youtube | tiktok"),
     current_user: User = Depends(get_current_user),
 ):
@@ -4802,45 +4796,87 @@ async def discover_search_videos(
 
     GRATUIT - Ne consomme pas de crédits.
     Retourne toujours { videos: [...], total: N, query: str }, jamais de 404.
+    Si la plateforme n'est pas disponible : { unavailable: true, message: str }.
     """
+    # RGPD : ni e-mail ni texte de la requête dans les logs (une recherche peut
+    # révéler la santé, les opinions… de la personne).
     logger.info(
-        f"🔍 [DISCOVER/SEARCH] User {current_user.email} query='{query}' "
-        f"platform={platform} sort={sort_by} limit={limit}"
+        f"🔍 [DISCOVER/SEARCH] User {current_user.id} platform={platform} "
+        f"sort={sort_by} limit={limit} query_len={len(query)}"
     )
 
     try:
+        if platform == "reddit":
+            return {
+                "videos": [],
+                "total": 0,
+                "query": query,
+                "platform": "reddit",
+                "unavailable": True,
+                "message": "La recherche Reddit n'est plus proposée. Partage plutôt la vidéo depuis Reddit vers DeepSight.",
+            }
+
         if platform == "tiktok":
-            candidates = await asyncio.wait_for(
-                TikTokSearcher.search(query, max_results=limit),
-                timeout=15.0,
-            )
-            scored = [(c, tiktok_engagement_score(c)) for c in candidates]
-            if sort_by == "date":
-                scored.sort(key=lambda x: x[0].published_at or datetime.min, reverse=True)
-            elif sort_by == "views":
-                scored.sort(key=lambda x: x[0].view_count, reverse=True)
-            else:
-                scored.sort(key=lambda x: x[1], reverse=True)
-            videos = [
-                {
-                    "video_id": c.video_id,
-                    "title": c.title,
-                    "channel": c.channel,
-                    "thumbnail_url": c.thumbnail_url,
-                    "duration": c.duration,
-                    "view_count": c.view_count,
-                    "like_count": c.like_count,
-                    "comment_count": c.comment_count,
-                    "share_count": c.share_count,
-                    "quality_score": round(score * 100),
-                    "tournesol_score": 0,
-                    "published_at": c.published_at.isoformat() if c.published_at else None,
-                    "is_tournesol_pick": False,
+            if not TikTokSearcher.is_available():
+                return {
+                    "videos": [],
+                    "total": 0,
+                    "query": query,
                     "platform": "tiktok",
-                    "video_url": _build_tiktok_url(c.video_id, c.channel_id),
+                    "unavailable": True,
+                    "message": "La recherche TikTok est momentanément indisponible.",
                 }
-                for c, score in scored
-            ]
+
+            search_lang = (languages.split(",")[0].strip().lower() or "fr")[:5]
+            cache_key = None
+            videos = None
+            try:
+                from core.cache import cache_service, hash_query, make_cache_key
+
+                cache_key = make_cache_key(
+                    "discover_tiktok", search_lang, str(limit), hash_query(" ".join(query.lower().split()))
+                )
+                videos = await cache_service.get(cache_key)
+            except Exception as cache_err:
+                logger.debug(f"[DISCOVER/SEARCH] TikTok cache read skipped: {cache_err}")
+
+            if not isinstance(videos, list):
+                candidates = await asyncio.wait_for(
+                    TikTokSearcher.search(query, max_results=limit, language=search_lang),
+                    timeout=15.0,
+                )
+                videos = [
+                    {
+                        "video_id": c.video_id,
+                        "title": c.title,
+                        "channel": c.channel,
+                        "thumbnail_url": c.thumbnail_url,
+                        "duration": c.duration,
+                        "view_count": c.view_count,
+                        "like_count": c.like_count,
+                        "comment_count": c.comment_count,
+                        "share_count": c.share_count,
+                        # Brave ne donne ni likes ni commentaires : pas de score affiché.
+                        "quality_score": 0,
+                        "tournesol_score": 0,
+                        "published_at": c.published_at.isoformat() if c.published_at else None,
+                        "is_tournesol_pick": False,
+                        "platform": "tiktok",
+                        "video_url": c.source_url or _build_tiktok_url(c.video_id, c.channel_id),
+                    }
+                    for c in candidates
+                ]
+                if videos and cache_key:
+                    try:
+                        await cache_service.set(cache_key, videos, ttl=_SOCIAL_SEARCH_CACHE_TTL)
+                    except Exception as cache_err:
+                        logger.debug(f"[DISCOVER/SEARCH] TikTok cache write skipped: {cache_err}")
+
+            # « quality » : ordre de pertinence de Brave.
+            if sort_by == "date":
+                videos = sorted(videos, key=lambda v: v.get("published_at") or "", reverse=True)
+            elif sort_by == "views":
+                videos = sorted(videos, key=lambda v: v.get("view_count") or 0, reverse=True)
             videos = videos[:limit]
             logger.info(f"✅ [DISCOVER/SEARCH] Returning {len(videos)} TikTok videos")
             return {
@@ -4848,41 +4884,6 @@ async def discover_search_videos(
                 "total": len(videos),
                 "query": query,
                 "platform": "tiktok",
-            }
-
-        if platform == "reddit":
-            candidates = await asyncio.wait_for(
-                RedditSearcher.search(query, max_results=limit),
-                timeout=15.0,
-            )
-            videos = [
-                {
-                    "video_id": c.video_id,
-                    "title": c.title,
-                    "channel": c.channel,
-                    "thumbnail_url": c.thumbnail_url,
-                    "duration": c.duration,
-                    "view_count": c.view_count,
-                    "quality_score": 0,
-                    "tournesol_score": 0,
-                    "published_at": c.published_at.isoformat() if c.published_at else None,
-                    "is_tournesol_pick": False,
-                    "platform": "reddit",
-                    "video_url": _build_reddit_url(c.video_id, c.channel_id),
-                }
-                for c in candidates
-            ]
-            if sort_by == "date":
-                videos.sort(key=lambda v: v["published_at"] or "", reverse=True)
-            else:
-                videos.sort(key=lambda v: v["view_count"], reverse=True)
-            videos = videos[:limit]
-            logger.info(f"✅ [DISCOVER/SEARCH] Returning {len(videos)} Reddit posts")
-            return {
-                "videos": videos,
-                "total": len(videos),
-                "query": query,
-                "platform": "reddit",
             }
 
         lang_list = [l.strip() for l in languages.split(",")]
@@ -4980,7 +4981,15 @@ async def analyze_hybrid(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    logger.info(f"🔀 [HYBRID] User {current_user.email} - Type: {input_type.value}")
+    logger.info(f"🔀 [HYBRID] User {current_user.id} - Type: {input_type.value}")
+
+    # 🔐 Même garde que POST /analyze (Depends(check_daily_limit)) : appeler
+    # analyze_video() directement contournait la limite quotidienne. Le mobile
+    # (analyse depuis le partage TikTok/YouTube) passe uniquement par ici.
+    if input_type in (InputType.URL, InputType.RAW_TEXT) or (
+        input_type == InputType.SEARCH and request.auto_select_best
+    ):
+        await check_daily_limit(current_user=current_user, session=session)
 
     # === MODE URL ===
     if input_type == InputType.URL:

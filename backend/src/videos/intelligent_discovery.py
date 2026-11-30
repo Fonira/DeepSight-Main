@@ -15,6 +15,7 @@
 
 import re
 import os
+import html
 import json
 import math
 import asyncio
@@ -139,6 +140,10 @@ class VideoCandidate:
 
     # Flags spéciaux
     is_tournesol_pick: bool = False  # 🌻 Vidéo recommandée par Tournesol
+
+    # URL canonique de la vidéo quand elle ne se déduit pas de video_id
+    # (TikTok : /@pseudo/video/<id> ou /@pseudo/photo/<id>).
+    source_url: str = ""
 
     def to_dict(self) -> Dict:
         # Convertir le score normalisé en score brut pour l'affichage (-100 à +100)
@@ -551,88 +556,206 @@ class YouTubeSearcher:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# 🎵 TIKTOK SEARCH VIA TIKWM
+# 🎵 TIKTOK SEARCH VIA BRAVE SEARCH API
 # ═══════════════════════════════════════════════════════════════════════════════
+#
+# TikTok n'ouvre aucune API de recherche aux services commerciaux (l'API Research
+# est réservée à la recherche académique). On interroge donc l'index de Brave
+# (API officielle sous contrat, déjà utilisée pour la recherche web), limité aux
+# pages vidéo publiques de tiktok.com. Le serveur n'appelle jamais TikTok ici :
+# pas de scraping, compatible PUBLIC_DATA_ONLY. L'ancien appel à tikwm.com (un
+# scraper tiers sans contrat qui recevait les requêtes des utilisateurs) est retiré.
+
+BRAVE_VIDEOS_SEARCH_URL = "https://api.search.brave.com/res/v1/videos/search"
+BRAVE_WEB_SEARCH_URL = "https://api.search.brave.com/res/v1/web/search"
+
+# Langue DeepSight -> paramètres Brave (search_lang, country).
+_BRAVE_LANGS = {
+    "fr": ("fr", "FR"),
+    "en": ("en", None),
+    "es": ("es", "ES"),
+    "de": ("de", "DE"),
+    "it": ("it", "IT"),
+    "pt": ("pt-pt", "PT"),
+}
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_TIKTOK_TITLE_SUFFIX_RE = re.compile(r"\s*[|\-–—]\s*TikTok\s*$", re.IGNORECASE)
+
+
+def _clean_snippet(text: Optional[str]) -> str:
+    """Retire le balisage HTML que Brave met dans les titres et extraits."""
+    if not text:
+        return ""
+    return html.unescape(_HTML_TAG_RE.sub("", str(text))).strip()
+
+
+def _parse_clock_duration(value) -> int:
+    """« 1:05 » ou « 01:02:03 » -> secondes. 0 si illisible."""
+    if isinstance(value, (int, float)):
+        return max(int(value), 0)
+    if not isinstance(value, str) or not value.strip():
+        return 0
+    try:
+        parts = [int(p) for p in value.strip().split(":")]
+    except ValueError:
+        return 0
+    seconds = 0
+    for part in parts:
+        seconds = seconds * 60 + part
+    return seconds
+
+
+def _parse_page_age(value) -> datetime:
+    if isinstance(value, str) and value:
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).replace(tzinfo=None)
+        except ValueError:
+            pass
+    return datetime.now()
+
+
+def social_search_optout() -> frozenset:
+    """Comptes exclus de la recherche (droit d'opposition, art. 21 RGPD).
+
+    Variable d'environnement SOCIAL_SEARCH_OPTOUT : pseudos TikTok séparés par
+    des virgules (avec ou sans @), insensibles à la casse.
+    """
+    raw = os.getenv("SOCIAL_SEARCH_OPTOUT", "")
+    return frozenset(h.strip().lstrip("@").lower() for h in raw.split(",") if h.strip())
 
 
 class TikTokSearcher:
-    """Recherche TikTok via l'API publique tikwm.com (no API key, no auth).
+    """Recherche de vidéos TikTok publiques via l'API Brave Search."""
 
-    Empiriquement (2026-05-21) : depuis l'IP Hetzner sans proxy, le call
-    /api/feed/search retourne ~20 vidéos en 1.6s. Le proxy résidentiel
-    Decodo bloque cet endpoint — on appelle direct.
-    """
-
-    SEARCH_URL = "https://www.tikwm.com/api/feed/search"
     SEARCH_TIMEOUT = 10.0
+    RESULTS_PER_CALL = 40
+
+    @staticmethod
+    def is_available() -> bool:
+        from core.config import get_brave_key
+
+        return bool(get_brave_key())
 
     @classmethod
-    async def search(cls, query: str, max_results: int = 20):
-        if not query or not query.strip():
+    async def search(cls, query: str, max_results: int = 20, language: str = "fr") -> List[VideoCandidate]:
+        """Vidéos TikTok pour la requête, dans l'ordre de pertinence de Brave."""
+        from core.config import get_brave_key
+
+        query = (query or "").strip()
+        api_key = get_brave_key()
+        if not query or not api_key:
             return []
 
-        # 🔒 PUBLIC_DATA_ONLY : tikwm.com est un scraper tiers, pas une API TikTok.
-        from core.config import is_public_data_only
+        lang = (language or "fr").split(",")[0].strip().lower()[:2]
+        search_lang, country = _BRAVE_LANGS.get(lang, (None, None))
+        params = {
+            "q": f"{query[:300]} site:tiktok.com",
+            "count": cls.RESULTS_PER_CALL,
+            "safesearch": "strict",
+        }
+        if search_lang:
+            params["search_lang"] = search_lang
+        if country:
+            params["country"] = country
 
-        if is_public_data_only():
-            logger.info("[PUBLIC_DATA_ONLY] tikwm TikTok search disabled")
-            return []
+        # 1) Index vidéo de Brave ; 2) index web si le premier ne renvoie rien.
+        candidates: List[VideoCandidate] = []
+        for endpoint, results_path in (
+            (BRAVE_VIDEOS_SEARCH_URL, ("results",)),
+            (BRAVE_WEB_SEARCH_URL, ("web", "results")),
+        ):
+            raw_results = await cls._call_brave(endpoint, params, api_key, results_path)
+            candidates = cls._to_candidates(raw_results, max_results)
+            if candidates:
+                break
+        logger.info(f"🎵 Brave found {len(candidates)} TikTok videos")
+        return candidates
+
+    @classmethod
+    async def _call_brave(cls, endpoint: str, params: Dict, api_key: str, results_path: Tuple[str, ...]) -> List[Dict]:
         try:
             async with shared_http_client() as client:
                 response = await client.get(
-                    cls.SEARCH_URL,
-                    params={
-                        "keywords": query,
-                        "count": min(max_results, 30),
-                        "cursor": 0,
-                        "HD": 0,
-                    },
+                    endpoint,
+                    params=params,
+                    headers={"Accept": "application/json", "X-Subscription-Token": api_key},
                     timeout=cls.SEARCH_TIMEOUT,
                 )
-            if response.status_code != 200:
-                logger.warning(f"tikwm search HTTP {response.status_code}")
-                return []
-            payload = response.json()
-            if payload.get("code") != 0:
-                logger.warning(f"tikwm search error: {payload.get('msg')}")
-                return []
-            raw_videos = payload.get("data", {}).get("videos", []) or []
-            logger.info(f"🎵 tikwm found {len(raw_videos)} TikTok videos for '{query}'")
-            return [c for c in (cls._parse_video(v) for v in raw_videos) if c is not None]
-        except Exception as e:
-            logger.error(f"TikTok search error: {e}")
+        except httpx.HTTPError as e:
+            logger.warning(f"Brave TikTok search error: {type(e).__name__}")
             return []
+        if response.status_code != 200:
+            logger.warning(f"Brave TikTok search HTTP {response.status_code}")
+            return []
+        try:
+            data = response.json()
+        except ValueError:
+            return []
+        for key in results_path:
+            data = data.get(key) if isinstance(data, dict) else None
+        return data if isinstance(data, list) else []
+
+    @classmethod
+    def _to_candidates(cls, raw_results: List[Dict], max_results: int) -> List[VideoCandidate]:
+        optout = social_search_optout()
+        seen = set()
+        candidates: List[VideoCandidate] = []
+        for raw in raw_results:
+            candidate = cls._parse_result(raw, optout)
+            if candidate is None or candidate.video_id in seen:
+                continue
+            seen.add(candidate.video_id)
+            candidates.append(candidate)
+            if len(candidates) >= max_results:
+                break
+        return candidates
 
     @staticmethod
-    def _parse_video(raw):
-        try:
-            video_id = raw.get("video_id") or raw.get("aweme_id") or raw.get("id")
-            if not video_id:
-                return None
-            author = raw.get("author") or {}
-            create_time = raw.get("create_time", 0) or 0
-            try:
-                published_at = datetime.fromtimestamp(int(create_time)) if create_time else datetime.now()
-            except (ValueError, OSError, OverflowError):
-                published_at = datetime.now()
-            title_text = (raw.get("title") or "").strip()
-            return VideoCandidate(
-                video_id=str(video_id),
-                title=title_text[:200] or "TikTok video",
-                channel=(author.get("nickname") or author.get("unique_id") or "TikTok").strip(),
-                channel_id=str(author.get("unique_id") or ""),
-                description=title_text[:500],
-                thumbnail_url=raw.get("cover") or raw.get("origin_cover") or "",
-                duration=int(raw.get("duration") or 0),
-                view_count=int(raw.get("play_count") or 0),
-                like_count=int(raw.get("digg_count") or 0),
-                comment_count=int(raw.get("comment_count") or 0),
-                share_count=int(raw.get("share_count") or 0),
-                published_at=published_at,
-            )
-        except Exception as e:
-            logger.error(f"Error parsing tikwm result: {e}")
+    def _parse_result(raw: Dict, optout: frozenset = frozenset()) -> Optional[VideoCandidate]:
+        """Résultat Brave -> VideoCandidate, ou None si ce n'est pas une vidéo TikTok."""
+        from utils.tiktok_url import parse_tiktok_url
+
+        if not isinstance(raw, dict):
             return None
+        ref = parse_tiktok_url(raw.get("url"))
+        # Profils, hashtags, pages « discover »… : on ne garde que les vidéos et
+        # carrousels publiés par un compte identifiable.
+        if ref is None or ref.is_short or not ref.username:
+            return None
+        if ref.username.lower() in optout:
+            return None
+
+        video = raw.get("video") if isinstance(raw.get("video"), dict) else {}
+        thumbnail = raw.get("thumbnail") if isinstance(raw.get("thumbnail"), dict) else {}
+        # Miniature servie par le proxy d'images de Brave : l'appareil de
+        # l'utilisateur ne contacte pas le CDN de TikTok.
+        thumbnail_url = str(thumbnail.get("src") or "")
+        if not thumbnail_url.startswith("https://"):
+            thumbnail_url = ""
+
+        description = _clean_snippet(raw.get("description"))
+        title = _TIKTOK_TITLE_SUFFIX_RE.sub("", _clean_snippet(raw.get("title")))
+        if not title or title.lower() in (f"{ref.username.lower()} on tiktok", "tiktok"):
+            title = description[:120] or "Vidéo TikTok"
+
+        try:
+            views = int(video.get("views") or 0)
+        except (TypeError, ValueError):
+            views = 0
+
+        return VideoCandidate(
+            video_id=ref.video_id,
+            title=title[:200],
+            channel=f"@{ref.username}",
+            channel_id=ref.username,
+            description=description[:500],
+            thumbnail_url=thumbnail_url,
+            duration=_parse_clock_duration(video.get("duration")),
+            view_count=max(views, 0),
+            published_at=_parse_page_age(raw.get("page_age")),
+            source_url=ref.canonical_url,
+        )
 
 
 def tiktok_engagement_score(c: VideoCandidate, now: Optional[datetime] = None) -> float:
@@ -665,147 +788,6 @@ def tiktok_engagement_score(c: VideoCandidate, now: Optional[datetime] = None) -
         freshness = 1.0 - (age_days - 7) / 83.0
 
     return view_score * 0.30 + like_ratio * 0.25 + comment_ratio * 0.20 + share_ratio * 0.15 + freshness * 0.10
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# 👽 REDDIT SEARCH VIA OAUTH
-# ═══════════════════════════════════════════════════════════════════════════════
-
-
-REDDIT_CLIENT_ID = os.getenv("REDDIT_CLIENT_ID", "")
-REDDIT_CLIENT_SECRET = os.getenv("REDDIT_CLIENT_SECRET", "")
-REDDIT_USER_AGENT = "DeepSight/1.0 (by /u/deepsight)"
-
-
-class RedditSearcher:
-    """Recherche Reddit via OAuth client_credentials (app-only).
-
-    Reddit a fermé l'accès public en 2023. Toute requête doit passer par OAuth.
-    Le grant `client_credentials` (alias "installed app") nous donne 60 req/min.
-
-    Setup : créer une app `script` sur reddit.com/prefs/apps, puis exposer
-    REDDIT_CLIENT_ID + REDDIT_CLIENT_SECRET côté backend.
-    """
-
-    OAUTH_URL = "https://www.reddit.com/api/v1/access_token"
-    SEARCH_URL = "https://oauth.reddit.com/search"
-    SEARCH_TIMEOUT = 10.0
-
-    _token: Optional[str] = None
-    _token_expires_at: float = 0.0
-
-    @classmethod
-    async def _get_token(cls) -> Optional[str]:
-        """Récupère / refresh le bearer token (cache en mémoire, TTL ~50min)."""
-        import time as _time
-
-        if cls._token and _time.time() < cls._token_expires_at:
-            return cls._token
-        if not REDDIT_CLIENT_ID or not REDDIT_CLIENT_SECRET:
-            logger.warning("Reddit: REDDIT_CLIENT_ID / REDDIT_CLIENT_SECRET not set")
-            return None
-        try:
-            async with shared_http_client() as client:
-                resp = await client.post(
-                    cls.OAUTH_URL,
-                    auth=(REDDIT_CLIENT_ID, REDDIT_CLIENT_SECRET),
-                    data={"grant_type": "client_credentials"},
-                    headers={"User-Agent": REDDIT_USER_AGENT},
-                    timeout=cls.SEARCH_TIMEOUT,
-                )
-            if resp.status_code != 200:
-                logger.error(f"Reddit token HTTP {resp.status_code}: {resp.text[:200]}")
-                return None
-            data = resp.json()
-            cls._token = data.get("access_token")
-            # TTL 3600s, on cache 3000s pour safety
-            cls._token_expires_at = _time.time() + min(int(data.get("expires_in", 3600)) - 600, 3000)
-            return cls._token
-        except Exception as e:
-            logger.error(f"Reddit token error: {e}")
-            return None
-
-    @classmethod
-    async def search(cls, query: str, max_results: int = 20) -> List[VideoCandidate]:
-        if not query or not query.strip():
-            return []
-        token = await cls._get_token()
-        if not token:
-            return []
-        try:
-            async with shared_http_client() as client:
-                resp = await client.get(
-                    cls.SEARCH_URL,
-                    params={
-                        "q": query,
-                        "type": "link",
-                        "limit": min(max_results, 25),
-                        "sort": "relevance",
-                        "restrict_sr": "false",
-                    },
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "User-Agent": REDDIT_USER_AGENT,
-                    },
-                    timeout=cls.SEARCH_TIMEOUT,
-                )
-            if resp.status_code != 200:
-                logger.warning(f"Reddit search HTTP {resp.status_code}")
-                return []
-            payload = resp.json()
-            children = payload.get("data", {}).get("children", []) or []
-            logger.info(f"👽 Reddit found {len(children)} posts for '{query}'")
-            candidates = [c for c in (cls._parse_post(ch.get("data") or {}) for ch in children) if c is not None]
-            return candidates
-        except Exception as e:
-            logger.error(f"Reddit search error: {e}")
-            return []
-
-    @staticmethod
-    def _parse_post(raw):
-        """Parse un post Reddit en VideoCandidate. Skip si ni image ni vidéo."""
-        try:
-            post_id = raw.get("id")
-            if not post_id:
-                return None
-            # Skip self-posts (text-only)
-            if raw.get("is_self"):
-                return None
-            thumbnail = raw.get("thumbnail") or ""
-            if not thumbnail or thumbnail in ("self", "default", "nsfw", "spoiler", ""):
-                # Try preview image
-                preview = (raw.get("preview") or {}).get("images") or []
-                if preview:
-                    src = (preview[0].get("source") or {}).get("url") or ""
-                    thumbnail = src.replace("&amp;", "&")
-            if not thumbnail:
-                return None  # No visual content → skip
-            created_utc = raw.get("created_utc", 0) or 0
-            try:
-                published_at = datetime.fromtimestamp(int(created_utc)) if created_utc else datetime.now()
-            except (ValueError, OSError, OverflowError):
-                published_at = datetime.now()
-            # Duration for Reddit videos
-            duration = 0
-            media = raw.get("secure_media") or raw.get("media") or {}
-            if media:
-                reddit_video = media.get("reddit_video") or {}
-                duration = int(reddit_video.get("duration") or 0)
-            return VideoCandidate(
-                video_id=str(post_id),
-                title=(raw.get("title") or "")[:200] or "Reddit post",
-                channel=f"r/{raw.get('subreddit') or 'reddit'}",
-                channel_id=str(raw.get("subreddit") or ""),
-                description=(raw.get("selftext") or "")[:500],
-                thumbnail_url=thumbnail,
-                duration=duration,
-                view_count=int(raw.get("score") or 0),  # Reddit n'a pas de view_count → score
-                like_count=int(raw.get("ups") or 0),
-                published_at=published_at,
-            )
-        except Exception as e:
-            logger.error(f"Error parsing Reddit post: {e}")
-            return None
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
