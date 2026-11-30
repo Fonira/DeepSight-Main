@@ -81,6 +81,7 @@ from billing.voice_quota import (
     consume_voice_minutes,
 )
 from voice.webhook import WebhookSignatureError, transcript_to_text, verify_elevenlabs_signature
+from voice.tool_tokens import KIND_DEBATE, KIND_SUMMARY, make_tool_token, verify_tool_token
 from voice.tools import search_in_transcript, get_analysis_section, get_sources, get_flashcards
 from voice.web_tools import web_search, deep_research, check_fact
 from voice.agent_types import get_agent_config, list_agent_types
@@ -702,18 +703,12 @@ async def _check_monthly_web_quota(db: AsyncSession, user_id: int) -> tuple[bool
         return True, 0, -1
 
 
-async def verify_tool_request(request: Request, db: AsyncSession) -> tuple[Summary, dict]:
-    """Verify an ElevenLabs tool webhook request.
+async def _read_tool_call(request: Request, id_field: str) -> tuple[str, dict, str]:
+    """Return (Bearer token, JSON body, resource id) of an ElevenLabs tool call.
 
-    Checks:
-    1. Authorization header is present with a Bearer token.
-    2. The request body contains a summary_id.
-    3. The Bearer token matches the summary_id (ElevenLabs sends summary_id as token).
-    4. The summary exists in the database.
-
-    Returns (Summary, parsed_body) or raises HTTPException 401/404.
+    Raises 401 when the token or the id is missing, 400 when the body is not
+    a JSON object.
     """
-    # 1. Extract Authorization header
     auth_header = request.headers.get("Authorization", "")
     if not auth_header.startswith("Bearer "):
         raise HTTPException(
@@ -727,20 +722,46 @@ async def verify_tool_request(request: Request, db: AsyncSession) -> tuple[Summa
             detail={"code": "missing_auth", "message": "Empty Bearer token."},
         )
 
-    # 2. Parse body and extract summary_id
-    body = await request.json()
-    summary_id = body.get("summary_id") or body.get("parameters", {}).get("summary_id")
-    if not summary_id:
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail={"code": "missing_summary_id", "message": "No summary_id in request body."},
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "invalid_body", "message": "Request body must be a JSON object."},
         )
 
-    # 3. Token must match summary_id
-    if str(summary_id) != str(token):
+    params = body.get("parameters")
+    resource_id = body.get(id_field) or (params.get(id_field) if isinstance(params, dict) else None)
+    if not resource_id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail={"code": "token_mismatch", "message": "Bearer token does not match summary_id."},
+            detail={"code": f"missing_{id_field}", "message": f"No {id_field} in request body."},
+        )
+    return token, body, str(resource_id).strip()
+
+
+async def verify_tool_request(request: Request, db: AsyncSession) -> tuple[Summary, dict]:
+    """Verify an ElevenLabs tool webhook request.
+
+    Checks:
+    1. Authorization header is present with a Bearer token.
+    2. The request body contains a summary_id.
+    3. The Bearer token is the signed tool token issued for that summary_id
+       when the agent was created (see voice/tool_tokens.py). The summary_id
+       alone is a guessable integer and is no longer accepted.
+    4. The summary exists in the database.
+
+    Returns (Summary, parsed_body) or raises HTTPException 401/404.
+    """
+    token, body, summary_id = await _read_tool_call(request, "summary_id")
+
+    # 3. Token must be signed for this summary_id
+    if not verify_tool_token(token, KIND_SUMMARY, summary_id):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "token_mismatch", "message": "Invalid tool token for this summary_id."},
         )
 
     # 4. Summary must exist in DB
@@ -758,33 +779,14 @@ async def verify_tool_request(request: Request, db: AsyncSession) -> tuple[Summa
 async def verify_debate_tool_request(request: Request, db: AsyncSession) -> tuple[DebateAnalysis, dict]:
     """Verify an ElevenLabs webhook request targeting a DebateAnalysis.
 
-    Same contract as verify_tool_request but for debate_id tokens.
+    Same contract as verify_tool_request but for signed debate tokens.
     """
-    auth_header = request.headers.get("Authorization", "")
-    if not auth_header.startswith("Bearer "):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail={"code": "missing_auth", "message": "Missing or invalid Authorization header."},
-        )
-    token = auth_header.removeprefix("Bearer ").strip()
-    if not token:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail={"code": "missing_auth", "message": "Empty Bearer token."},
-        )
+    token, body, debate_id = await _read_tool_call(request, "debate_id")
 
-    body = await request.json()
-    debate_id = body.get("debate_id") or body.get("parameters", {}).get("debate_id")
-    if not debate_id:
+    if not verify_tool_token(token, KIND_DEBATE, debate_id):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail={"code": "missing_debate_id", "message": "No debate_id in request body."},
-        )
-
-    if str(debate_id) != str(token):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail={"code": "token_mismatch", "message": "Bearer token does not match debate_id."},
+            detail={"code": "token_mismatch", "message": "Invalid tool token for this debate_id."},
         )
 
     result = await db.execute(select(DebateAnalysis).where(DebateAnalysis.id == int(debate_id)))
@@ -1821,6 +1823,7 @@ async def create_voice_session(
             tools_config = ElevenLabsClient.build_debate_tools_config(
                 webhook_base_url=webhook_base_url,
                 api_token=str(debate.id),
+                auth_token=make_tool_token(KIND_DEBATE, debate.id),
             )
         elif agent_config.agent_type == "companion":
             from voice.elevenlabs import build_companion_tools_config
@@ -1844,9 +1847,12 @@ async def create_voice_session(
             # tool call (web_search, search_in_transcript, etc.) sends
             # summary_id="0", which verify_tool_request rejects with 404, and
             # the agent has to tell the user "web search is not available".
+            tool_summary_id = request.summary_id or voice_session.summary_id or 0
             tools_config = ElevenLabsClient.build_tools_config(
                 webhook_base_url=webhook_base_url,
-                api_token=str(request.summary_id or voice_session.summary_id or 0),
+                api_token=str(tool_summary_id),
+                # Signed token: the summary id alone is guessable.
+                auth_token=make_tool_token(KIND_SUMMARY, tool_summary_id),
             )
         # Filter tools to only those allowed for this agent type
         if agent_config.tools:

@@ -523,14 +523,18 @@ class ElevenLabsClient:
         )
 
     @staticmethod
-    def build_tools_config(webhook_base_url: str, api_token: str) -> list[dict]:
+    def build_tools_config(webhook_base_url: str, api_token: str, auth_token: str | None = None) -> list[dict]:
         """Return the ElevenLabs server-tool definitions (webhook format).
 
-        IMPORTANT: summary_id is injected as a `constant_value` (server-side, not
-        provided by the LLM). This is required because the agent has no way to know
-        the summary_id from its context, and the backend rejects mismatching tokens.
+        IMPORTANT: summary_id (``api_token``) is injected as a `constant_value`
+        (server-side, not provided by the LLM). This is required because the
+        agent has no way to know the summary_id from its context.
+
+        ``auth_token`` is the Bearer token sent with every tool call: the signed
+        token from ``voice.tool_tokens.make_tool_token`` (the backend rejects a
+        bare summary_id). Defaults to ``api_token`` for diagnostics and tests.
         """
-        auth_headers = {"Authorization": f"Bearer {api_token}"}
+        auth_headers = {"Authorization": f"Bearer {auth_token or api_token}"}
 
         # ElevenLabs schema rule: when constant_value is set, no other field
         # (description, dynamic_variable, is_system_provided) can be set.
@@ -687,13 +691,14 @@ class ElevenLabsClient:
         ]
 
     @staticmethod
-    def build_debate_tools_config(webhook_base_url: str, api_token: str) -> list[dict]:
+    def build_debate_tools_config(webhook_base_url: str, api_token: str, auth_token: str | None = None) -> list[dict]:
         """Return the ElevenLabs webhook-tool definitions for the debate_moderator agent.
 
-        IMPORTANT: debate_id is injected as a `constant_value` (server-side). The LLM
-        does not provide it — the backend would reject mismatching tokens otherwise.
+        IMPORTANT: debate_id (``api_token``) is injected as a `constant_value`
+        (server-side). The LLM does not provide it. ``auth_token`` is the signed
+        Bearer token (see ``build_tools_config``).
         """
-        auth_headers = {"Authorization": f"Bearer {api_token}"}
+        auth_headers = {"Authorization": f"Bearer {auth_token or api_token}"}
 
         # ElevenLabs schema rule: constant_value cannot coexist with description/etc.
         debate_id_const = {"type": "string", "constant_value": str(api_token)}
