@@ -406,7 +406,41 @@ async def check_trial_eligibility(
             trial_plan=plan,
         )
 
+    # 🛡️ Un essai par boîte e-mail : les alias (nom+1@…, points Gmail) d'un
+    # compte qui a déjà eu un essai ou un abonnement n'y ont pas droit.
+    if await _inbox_already_had_subscription(session, current_user):
+        return TrialEligibilityResponse(
+            eligible=False,
+            reason="Un essai a déjà été utilisé avec cette adresse e-mail",
+            trial_days=0,
+            trial_plan=plan,
+        )
+
     return TrialEligibilityResponse(eligible=True, trial_days=7, trial_plan=plan)
+
+
+async def _inbox_already_had_subscription(session: AsyncSession, user: User) -> bool:
+    """Vrai si un autre compte de la même boîte e-mail a eu un essai ou un abonnement."""
+    from auth.email_policy import find_accounts_sharing_inbox
+
+    sibling_ids = await find_accounts_sharing_inbox(session, user.email or "", exclude_user_id=user.id)
+    if not sibling_ids:
+        return False
+    subscribed = await session.execute(
+        select(User.id)
+        .where(User.id.in_(sibling_ids))
+        .where((User.stripe_subscription_id.isnot(None)) | (User.plan != "free"))
+        .limit(1)
+    )
+    if subscribed.scalar_one_or_none() is not None:
+        return True
+    paid = await session.execute(
+        select(CreditTransaction.id)
+        .where(CreditTransaction.user_id.in_(sibling_ids))
+        .where(CreditTransaction.transaction_type.in_(["purchase", "trial", "upgrade"]))
+        .limit(1)
+    )
+    return paid.scalar_one_or_none() is not None
 
 
 @router.post("/start-trial")

@@ -77,6 +77,7 @@ from voice.url_validator import parse_video_url
 from voice.transcript_fetcher import fetch_for_video_url
 from voice.analysis_runner import run_for_video, final_digest_for_video
 from billing.voice_quota import (
+    FREE_TRIAL_MINUTES,
     check_voice_quota as check_voice_quota_streaming,
     consume_voice_minutes,
 )
@@ -1068,6 +1069,49 @@ async def _run_main_analysis_for_video(
         )
 
 
+# L'essai gratuit (3 min) n'est décompté qu'à la réception du webhook de fin
+# d'appel : sans verrou, un compte pouvait ouvrir plusieurs appels d'essai en
+# parallèle avant que le premier soit compté. Un seul essai à la fois, le
+# temps de l'appel plus une marge pour le webhook.
+VOICE_TRIAL_SLOT_SECONDS = int(FREE_TRIAL_MINUTES * 60) + 30
+
+
+async def _claim_voice_trial_slot(redis, user_id: int) -> None:
+    """Refuse (429) un second appel d'essai tant que le premier peut être en cours."""
+    key = f"voice:trial_inflight:{user_id}"
+    try:
+        claimed = await redis.set(key, "1", nx=True, ex=VOICE_TRIAL_SLOT_SECONDS)
+    except Exception as exc:  # noqa: BLE001 — Redis absent : on ne bloque pas l'essai
+        logger.warning("Voice trial slot unavailable (Redis): %s", exc)
+        return
+    if claimed:
+        return
+    retry_after = VOICE_TRIAL_SLOT_SECONDS
+    try:
+        ttl = await redis.ttl(key)
+        if isinstance(ttl, int) and ttl > 0:
+            retry_after = ttl
+    except Exception:  # noqa: BLE001
+        pass
+    raise HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail={
+            "code": "voice_trial_in_progress",
+            "message": "Ton essai vocal est déjà en cours. Réessaie dans quelques minutes.",
+            "retry_after": retry_after,
+        },
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
+async def _release_voice_trial_slot(redis, user_id: int) -> None:
+    """Libère le verrou d'essai quand la session n'a pas pu être créée."""
+    try:
+        await redis.delete(f"voice:trial_inflight:{user_id}")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Voice trial slot release failed (Redis): %s", exc)
+
+
 def _call_duration_cap_seconds(quota_info: dict, plan_limits: dict, *, is_streaming: bool) -> int:
     """Longest call the agent may hold, passed to ElevenLabs as max_duration_seconds.
 
@@ -1381,6 +1425,13 @@ async def create_voice_session(
                     "video_id": request.video_id,
                 },
             )
+
+    # Essai gratuit : un seul appel à la fois. Pris après toutes les
+    # validations, libéré si ElevenLabs refuse la session (plus bas).
+    trial_slot_claimed = False
+    if streaming_quota is not None and streaming_quota.is_trial:
+        await _claim_voice_trial_slot(redis, current_user.id)
+        trial_slot_claimed = True
 
     # Create voice session in DB
     voice_session = VoiceSession(
@@ -2026,6 +2077,8 @@ async def create_voice_session(
         logger.error("ElevenLabs refused the voice session: %s", exc)
         voice_session.status = "error"
         await db.commit()
+        if trial_slot_claimed:
+            await _release_voice_trial_slot(redis, current_user.id)
         detail: dict = {
             "code": "voice_service_unavailable" if exc.is_config_error else "voice_service_error",
             "message": (
@@ -2047,6 +2100,8 @@ async def create_voice_session(
         logger.error("ElevenLabs config error: %s", exc)
         voice_session.status = "error"
         await db.commit()
+        if trial_slot_claimed:
+            await _release_voice_trial_slot(redis, current_user.id)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={
@@ -2058,6 +2113,8 @@ async def create_voice_session(
         logger.error("ElevenLabs API error: %s", exc, exc_info=True)
         voice_session.status = "error"
         await db.commit()
+        if trial_slot_claimed:
+            await _release_voice_trial_slot(redis, current_user.id)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={

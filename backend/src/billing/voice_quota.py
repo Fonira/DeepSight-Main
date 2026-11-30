@@ -121,6 +121,28 @@ async def _get_or_create_quota(user_id: int, plan: str, db: AsyncSession) -> Voi
     return quota
 
 
+async def _inbox_used_voice_trial(user: User, db: AsyncSession) -> bool:
+    """Vrai si un autre compte de la même boîte e-mail (alias +tag, points
+    Gmail) a déjà utilisé l'essai vocal gratuit. Fail-open sur erreur."""
+    try:
+        from auth.email_policy import find_accounts_sharing_inbox
+
+        email = user.email if isinstance(user.email, str) else ""
+        sibling_ids = await find_accounts_sharing_inbox(db, email, exclude_user_id=user.id)
+        if not sibling_ids:
+            return False
+        result = await db.execute(
+            select(VoiceQuotaStreaming.user_id)
+            .where(VoiceQuotaStreaming.user_id.in_(sibling_ids))
+            .where(VoiceQuotaStreaming.lifetime_trial_used.is_(True))
+            .limit(1)
+        )
+        return result.scalar_one_or_none() is not None
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Voice trial inbox check failed for user_id=%s: %s", getattr(user, "id", None), exc)
+        return False
+
+
 async def check_voice_quota(user: User, db: AsyncSession) -> QuotaCheck:
     """Check whether ``user`` can start a Quick Voice Call session.
 
@@ -137,7 +159,7 @@ async def check_voice_quota(user: User, db: AsyncSession) -> QuotaCheck:
     quota = await _get_or_create_quota(user.id, plan, db)
 
     if plan == "free":
-        if quota.lifetime_trial_used:
+        if quota.lifetime_trial_used or await _inbox_used_voice_trial(user, db):
             return QuotaCheck(
                 allowed=False,
                 reason="trial_used",

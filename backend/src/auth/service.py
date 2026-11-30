@@ -265,6 +265,29 @@ async def create_user(
     if existing:
         return False, None, "❌ Email déjà utilisé"
 
+    # 🛡️ Anti-abus (inscription par mot de passe) : pas d'adresse jetable, et
+    # un seul compte par boîte e-mail (nom+1@…, points Gmail). Sans cela, une
+    # boîte suffit pour enchaîner essais gratuits et quotas.
+    if google_id is None and not email_verified:
+        from auth.email_policy import (
+            DISPOSABLE_EMAIL_MESSAGE,
+            INBOX_ALREADY_USED_MESSAGE,
+            find_accounts_sharing_inbox,
+            is_disposable_email,
+        )
+
+        if is_disposable_email(email):
+            return False, None, DISPOSABLE_EMAIL_MESSAGE
+        try:
+            inbox_taken = bool(await find_accounts_sharing_inbox(session, email))
+        except Exception as exc:  # noqa: BLE001 — contrôle anti-abus : ne bloque pas l'inscription
+            import logging
+
+            logging.getLogger(__name__).warning("Inbox alias check failed for registration: %s", exc)
+            inbox_taken = False
+        if inbox_taken:
+            return False, None, INBOX_ALREADY_USED_MESSAGE
+
     # Vérifier si le username existe
     existing = await get_user_by_username(session, username)
     if existing:
