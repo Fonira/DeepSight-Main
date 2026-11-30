@@ -24,6 +24,7 @@ vi.mock("../../hooks/useAuth", () => ({
 }));
 
 import { useAuth } from "../../hooks/useAuth";
+import { authApi } from "../../services/api";
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 🧹 SETUP & TEARDOWN
@@ -396,6 +397,40 @@ describe("Login Page - Google OAuth", () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 // 🔗 NAVIGATION & REDIRECTS
 // ═══════════════════════════════════════════════════════════════════════════════
+
+describe("Login Page - Facebook Login", () => {
+  it("hides the Facebook button when VITE_FACEBOOK_APP_ID is not set", () => {
+    renderWithProviders(<Login />);
+    expect(
+      screen.queryByRole("button", { name: /Continuer avec Facebook/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("starts Facebook Login when the button is clicked", async () => {
+    vi.stubEnv("VITE_FACEBOOK_APP_ID", "1234567890");
+    const startFacebook = vi
+      .spyOn(authApi, "loginWithFacebook")
+      .mockImplementation(() => {});
+    const user = userEvent.setup();
+
+    renderWithProviders(<Login />);
+    await user.click(
+      screen.getByRole("button", { name: /Continuer avec Facebook/i }),
+    );
+
+    expect(startFacebook).toHaveBeenCalledTimes(1);
+    startFacebook.mockRestore();
+  });
+
+  it("explains why an existing email cannot sign in with Facebook", () => {
+    renderWithProviders(<Login />, {
+      routerProps: { initialEntries: ["/login?error=account_exists"] },
+    });
+    expect(
+      screen.getByText(/Un compte DeepSight existe déjà avec cette adresse/i),
+    ).toBeInTheDocument();
+  });
+});
 
 describe("Login Page - OAuth not configured", () => {
   it("hides the Google button when VITE_GOOGLE_CLIENT_ID is empty", () => {

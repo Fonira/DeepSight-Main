@@ -16,7 +16,7 @@ import { useAnalytics } from "../hooks/useAnalytics";
 import { useTranslation } from "../hooks/useTranslation";
 import { SEO } from "../components/SEO";
 import DoodleBackground from "../components/DoodleBackground";
-import { applyStaySignedIn } from "../services/api";
+import { applyStaySignedIn, authApi } from "../services/api";
 
 import {
   Mail,
@@ -55,6 +55,16 @@ const GoogleIcon: React.FC<{ className?: string }> = ({ className }) => (
 const AppleIcon: React.FC<{ className?: string }> = ({ className }) => (
   <svg className={className} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
     <path d="M17.05 12.04c-.03-2.93 2.4-4.34 2.51-4.4-1.37-2-3.5-2.28-4.25-2.31-1.81-.18-3.53 1.06-4.45 1.06-.92 0-2.34-1.04-3.85-1.01-1.98.03-3.81 1.15-4.83 2.91-2.06 3.58-.53 8.87 1.48 11.78.98 1.43 2.15 3.02 3.68 2.96 1.48-.06 2.04-.96 3.83-.96 1.79 0 2.29.96 3.86.93 1.59-.03 2.6-1.45 3.57-2.88 1.13-1.66 1.59-3.27 1.62-3.35-.04-.02-3.11-1.19-3.17-4.73zM14.13 3.6c.82-.99 1.36-2.37 1.21-3.74-1.17.05-2.59.78-3.43 1.77-.75.87-1.41 2.27-1.23 3.62 1.31.1 2.63-.66 3.45-1.65z" />
+  </svg>
+);
+
+// === Facebook Icon ===
+const FacebookIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
+    <path
+      fill="#1877F2"
+      d="M24 12.07C24 5.4 18.63 0 12 0S0 5.4 0 12.07C0 18.1 4.39 23.1 10.13 24v-8.44H7.08v-3.49h3.04V9.41c0-3.02 1.8-4.7 4.54-4.7 1.31 0 2.68.24 2.68.24v2.97h-1.5c-1.5 0-1.96.93-1.96 1.89v2.26h3.33l-.53 3.49h-2.8V24C19.61 23.1 24 18.1 24 12.07z"
+    />
   </svg>
 );
 
@@ -113,7 +123,9 @@ export const Login: React.FC = () => {
   // (sinon un clic renvoie sur /login?error=oauth_disabled).
   const googleOAuthEnabled = Boolean(import.meta.env.VITE_GOOGLE_CLIENT_ID);
   const appleOAuthEnabled = Boolean(import.meta.env.VITE_APPLE_CLIENT_ID);
-  const oauthAvailable = googleOAuthEnabled || appleOAuthEnabled;
+  const facebookOAuthEnabled = Boolean(import.meta.env.VITE_FACEBOOK_APP_ID);
+  const oauthAvailable =
+    googleOAuthEnabled || appleOAuthEnabled || facebookOAuthEnabled;
 
   // Support ?tab=register from landing page CTA
   useEffect(() => {
@@ -134,8 +146,24 @@ export const Login: React.FC = () => {
         access_denied: language === "fr" ? "Accès refusé." : "Access denied.",
         token_exchange_failed:
           language === "fr"
-            ? "Échec de l'authentification Google."
-            : "Google authentication failed.",
+            ? "Échec de l'authentification. Réessayez."
+            : "Authentication failed. Please try again.",
+        invalid_state:
+          language === "fr"
+            ? "La connexion a expiré ou a été lancée ailleurs. Réessayez depuis cette page."
+            : "The sign-in expired or was started elsewhere. Please try again from this page.",
+        account_exists:
+          language === "fr"
+            ? "Un compte DeepSight existe déjà avec cette adresse e-mail. Connectez-vous avec votre mot de passe ou avec Google."
+            : "A DeepSight account already uses this email. Sign in with your password or with Google.",
+        facebook_email_required:
+          language === "fr"
+            ? "Facebook n'a pas partagé votre adresse e-mail : autorisez l'accès à l'e-mail ou créez un compte avec votre adresse."
+            : "Facebook did not share your email: allow email access or sign up with your address.",
+        disposable_email:
+          language === "fr"
+            ? "Les adresses e-mail jetables ne sont pas acceptées."
+            : "Disposable email addresses are not accepted.",
         userinfo_failed:
           language === "fr"
             ? "Impossible de récupérer vos informations."
@@ -146,8 +174,8 @@ export const Login: React.FC = () => {
           language === "fr" ? "Paramètres manquants." : "Missing parameters.",
         oauth_disabled:
           language === "fr"
-            ? "La connexion avec Google n'est pas disponible pour le moment."
-            : "Google sign-in is not available right now.",
+            ? "Cette méthode de connexion n'est pas disponible pour le moment."
+            : "This sign-in method is not available right now.",
         private_mode:
           language === "fr"
             ? "DeepSight est temporairement en accès privé (maintenance)."
@@ -290,6 +318,14 @@ export const Login: React.FC = () => {
       setError(msg || t.errors.generic);
       setLoading(false);
     }
+  };
+
+  const handleFacebookLogin = () => {
+    setError(null);
+    setLoading(true);
+    // Redirection hors-page : même règle "Rester connecté" que Google.
+    applyStaySignedIn(staySignedIn);
+    authApi.loginWithFacebook();
   };
 
   const handleAppleLogin = async () => {
@@ -521,6 +557,18 @@ export const Login: React.FC = () => {
                 >
                   <GoogleIcon className="w-4.5 h-4.5" />
                   {t.auth.loginWithGoogle}
+                </motion.button>
+              )}
+
+              {facebookOAuthEnabled && (
+                <motion.button
+                  onClick={handleFacebookLogin}
+                  disabled={loading}
+                  className={`${googleOAuthEnabled ? "mt-2.5 " : ""}w-full flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-md border border-border-default bg-bg-secondary text-text-primary text-sm font-medium hover:bg-bg-hover hover:border-border-strong transition-all disabled:opacity-40`}
+                  whileTap={{ scale: 0.98 }}
+                >
+                  <FacebookIcon className="w-4.5 h-4.5" />
+                  {t.auth.loginWithFacebook}
                 </motion.button>
               )}
 
