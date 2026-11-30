@@ -126,6 +126,18 @@ async def demo_analyze(request: DemoAnalyzeRequest, raw_request: Request):
             },
         )
 
+    # 🛡️ Plafond journalier global (attaque répartie sur beaucoup d'IP)
+    from core.anonymous_budget import CAP_REACHED_MESSAGE, DEMO_ANALYSIS, consume_anonymous_budget
+
+    if client_ip not in _WHITELIST_IPS and not await consume_anonymous_budget(DEMO_ANALYSIS):
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "status": "error",
+                "error": {"code": "DEMO_DAILY_CAP", "message": CAP_REACHED_MESSAGE},
+            },
+        )
+
     # 2. Import video utilities (same as guest endpoint)
     from transcripts import extract_video_id, get_video_info, get_transcript_with_timestamps
     from transcripts.tiktok import extract_tiktok_video_id, get_tiktok_video_info, get_tiktok_transcript

@@ -720,6 +720,12 @@ async def analyze_video_guest(
             status_code=429, detail="Vous avez utilisé vos 3 analyses gratuites. Créez un compte pour continuer !"
         )
 
+    # 🛡️ Plafond journalier global (attaque répartie sur beaucoup d'IP)
+    from core.anonymous_budget import CAP_REACHED_MESSAGE, GUEST_ANALYSIS, consume_anonymous_budget
+
+    if not await consume_anonymous_budget(GUEST_ANALYSIS):
+        raise HTTPException(status_code=429, detail=CAP_REACHED_MESSAGE)
+
     # 2. Détecter plateforme et valider URL
     url = request.url.strip()
     platform = detect_platform(url)
