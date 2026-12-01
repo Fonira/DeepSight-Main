@@ -34,6 +34,7 @@ from transcripts.audio_utils import (
 )
 from core.config import get_supadata_key, get_mistral_key, is_public_data_only
 from core.http_client import get_proxied_client, record_proxied_response, smart_request
+from transcripts.supadata_metadata import supadata_media_duration, supadata_thumbnail_url
 from utils.tiktok_url import TikTokUrl, parse_tiktok_url
 
 logger = logging.getLogger(__name__)
@@ -219,7 +220,8 @@ async def get_tiktok_video_info(url: str) -> Optional[Dict[str, Any]]:
                 if resp.status_code == 200:
                     data = resp.json()
                     vid = data.get("id", extract_tiktok_video_id(url) or "unknown")
-                    duration = data.get("duration", 0) or 0
+                    # Format unifié Supadata : durée sous media.duration.
+                    duration = int(supadata_media_duration(data) or 0)
                     # 📊 Support both new unified format (author/stats objects)
                     # and legacy flat format (likeCount, viewCount, etc.)
                     author = data.get("author", {})
@@ -259,7 +261,7 @@ async def get_tiktok_video_info(url: str) -> Optional[Dict[str, Any]]:
                         "video_id": str(vid),
                         "title": (data.get("title", "") or "")[:500],
                         "channel": channel_str,
-                        "thumbnail_url": data.get("thumbnail", "") or "",
+                        "thumbnail_url": supadata_thumbnail_url(data),
                         "duration": duration,
                         "upload_date": data.get("uploadDate") or data.get("createdAt"),
                         "description": (data.get("description", "") or "")[:2000],

@@ -65,6 +65,7 @@ from core.config import (
 )
 from core.http_client import shared_http_client, get_proxied_client, record_proxied_response, smart_request
 from core.logging import logger
+from transcripts.supadata_metadata import supadata_media_duration, supadata_thumbnail_url
 
 # 💾 Cache pour les transcripts (TTL 24h)
 try:
@@ -500,7 +501,8 @@ async def get_video_info(video_id: str) -> Optional[Dict[str, Any]]:
                 )
                 if resp.status_code == 200:
                     data = resp.json()
-                    duration = data.get("duration", 0) or 0
+                    # Format unifié Supadata : durée sous media.duration.
+                    duration = int(supadata_media_duration(data) or 0)
                     if duration > 0:
                         print(f"  ✅ [SUPADATA] Metadata OK - Duration: {duration}s", flush=True)
                         # 📊 Support both new unified format (author/stats objects)
@@ -524,9 +526,8 @@ async def get_video_info(video_id: str) -> Optional[Dict[str, Any]]:
                             "video_id": video_id,
                             "title": data.get("title", "Unknown"),
                             "channel": channel_name,
-                            "thumbnail_url": data.get(
-                                "thumbnail", f"https://img.youtube.com/vi/{video_id}/maxresdefault.jpg"
-                            ),
+                            "thumbnail_url": supadata_thumbnail_url(data)
+                            or f"https://img.youtube.com/vi/{video_id}/maxresdefault.jpg",
                             "duration": duration,
                             "upload_date": data.get("uploadDate") or data.get("createdAt"),
                             "description": (data.get("description", "") or "")[:2000],

@@ -34,6 +34,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from core.config import get_supadata_key
+from transcripts.supadata_metadata import supadata_media_duration
 
 logger = logging.getLogger(__name__)
 
@@ -172,20 +173,7 @@ def extract_timeout_s(duration_s: float) -> float:
 
 def duration_from_metadata(data: Any) -> Optional[float]:
     """Durée (s) d'une réponse GET /v1/metadata : `media.duration`, sinon `duration`."""
-    if not isinstance(data, dict):
-        return None
-    media = data.get("media")
-    candidates = [media.get("duration") if isinstance(media, dict) else None, data.get("duration")]
-    for value in candidates:
-        if isinstance(value, bool):
-            continue
-        try:
-            seconds = float(value)
-        except (TypeError, ValueError):
-            continue
-        if seconds > 0 and math.isfinite(seconds):
-            return seconds
-    return None
+    return supadata_media_duration(data)
 
 
 async def fetch_duration_via_metadata(url: str, *, log_tag: str = "VISUAL_SUPADATA") -> Optional[float]:
