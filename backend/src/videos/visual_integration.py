@@ -188,7 +188,12 @@ async def can_consume(db: AsyncSession, user: User) -> Tuple[bool, str]:
 
     Retourne (allowed, reason). reason ∈ STATUS_*.
     Ne mute pas le quota — c'est increment_quota() qui le fait après succès.
+    L'admin passe toujours, comme pour la limite d'analyses (plan_limits) et
+    l'éligibilité visuelle de l'API publique.
     """
+    if getattr(user, "is_admin", False) is True:
+        return True, STATUS_OK
+
     plan = _normalize_plan(getattr(user, "plan", None))
     quota = get_quota_for_plan(plan)
 

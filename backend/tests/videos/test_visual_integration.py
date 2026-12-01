@@ -221,6 +221,19 @@ class TestCanConsume:
         assert reason == STATUS_PLAN_NOT_ALLOWED
 
     @pytest.mark.asyncio
+    async def test_admin_allowed_whatever_the_plan(self):
+        """L'admin passe même en Free et sans regarder le quota (comme la limite d'analyses)."""
+        from videos.visual_integration import STATUS_OK, can_consume
+
+        db = AsyncMock()
+        user = _make_user("free")
+        user.is_admin = True
+        allowed, reason = await can_consume(db, user)
+        assert allowed is True
+        assert reason == STATUS_OK
+        db.execute.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_expert_unlimited_no_db_check(self):
         from videos.visual_integration import STATUS_OK, can_consume
 
