@@ -36,6 +36,19 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 # Force l'import du vrai module (cf conftest.py — fix module shadowing)
 _api_public_router = importlib.import_module("api_public.router")
+_REAL_CLAIM_VISUAL_BACKFILL = _api_public_router._claim_visual_backfill
+
+
+@pytest.fixture(autouse=True)
+def visual_layer_on_and_backfill_free():
+    """Par défaut : couche visuelle active et aucune ré-analyse visuelle cette semaine.
+
+    Les tests du garde-fou (2026-12-01) surchargent l'un ou l'autre.
+    """
+    with patch.object(_api_public_router, "is_visual_analysis_enabled", new=MagicMock(return_value=True)), patch.object(
+        _api_public_router, "_claim_visual_backfill", new=AsyncMock(return_value=True)
+    ):
+        yield
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -417,3 +430,88 @@ class TestAnalyzeCacheBypassVisualMissing:
         ]
         assert bypass_calls
         assert "plan=pro" in str(bypass_calls[0].args[0])
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 🧪 TESTS — Garde-fou anti-boucle (2026-12-01)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+async def _post_analyze(client_factory, user, cached_summary, *, layer_on=True, claim=True):
+    """POST /api/v1/analyze avec un summary en cache sans couche visuelle."""
+    with patch.object(
+        _api_public_router, "get_summary_by_video_id", new=AsyncMock(return_value=cached_summary)
+    ), patch.object(
+        _api_public_router, "_analyze_video_background_v6", new=AsyncMock(return_value=None)
+    ), patch.object(
+        _api_public_router, "set_task_status", new=MagicMock()
+    ), patch.object(
+        _api_public_router, "detect_platform", new=MagicMock(return_value="youtube")
+    ), patch.object(
+        _api_public_router, "extract_video_id", new=MagicMock(return_value="abc12345678")
+    ), patch.object(
+        _api_public_router, "is_visual_analysis_enabled", new=MagicMock(return_value=layer_on)
+    ), patch.object(
+        _api_public_router, "_claim_visual_backfill", new=AsyncMock(return_value=claim)
+    ) as mock_claim, patch("asyncio.ensure_future") as mock_ensure_future:
+        mock_ensure_future.side_effect = lambda coro: coro.close() or MagicMock()
+        client = await client_factory(user)
+        async with client as c:
+            resp = await c.post(
+                "/api/v1/analyze",
+                headers={"X-API-Key": "ds_live_test"},
+                json={
+                    "url": "https://www.youtube.com/watch?v=abc12345678",
+                    "mode": "standard",
+                    "include_visual_analysis": True,
+                },
+            )
+    return resp, mock_ensure_future, mock_claim
+
+
+@pytest.mark.unit
+class TestVisualBackfillLoopGuard:
+    @pytest.mark.asyncio
+    async def test_cache_hit_when_visual_layer_disabled(self, client_factory, mock_session, expert_user):
+        """Couche coupée sur le serveur : la ré-analyse ne pourrait pas la remplir."""
+        resp, ensure_future, claim = await _post_analyze(
+            client_factory, expert_user, make_mock_summary(id=301, visual_analysis=None), layer_on=False
+        )
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["task_id"] == "cached_301"
+        assert not ensure_future.called
+        claim.assert_not_called()  # aucune tentative consommée
+
+    @pytest.mark.asyncio
+    async def test_cache_hit_when_backfill_already_tried(self, client_factory, mock_session, expert_user):
+        """Déjà relancée cette semaine : on rend le cache au lieu d'une nouvelle analyse."""
+        resp, ensure_future, _ = await _post_analyze(
+            client_factory, expert_user, make_mock_summary(id=302, visual_analysis=None), claim=False
+        )
+
+        assert resp.json()["task_id"] == "cached_302"
+        assert not ensure_future.called
+
+
+class TestClaimVisualBackfill:
+    @pytest.mark.asyncio
+    async def test_once_per_user_and_video(self):
+        from core.cache import cache_service
+
+        for key in ("api_v1:visual_backfill:7:vidA", "api_v1:visual_backfill:7:vidB"):
+            await cache_service.delete(key)
+
+        assert await _REAL_CLAIM_VISUAL_BACKFILL(7, "vidA") is True
+        assert await _REAL_CLAIM_VISUAL_BACKFILL(7, "vidA") is False
+        assert await _REAL_CLAIM_VISUAL_BACKFILL(7, "vidB") is True
+
+    @pytest.mark.asyncio
+    async def test_cache_failure_means_no_backfill(self, monkeypatch):
+        from core.cache import cache_service
+
+        async def broken_get(key):
+            raise RuntimeError("redis down")
+
+        monkeypatch.setattr(cache_service, "get", broken_get)
+        assert await _REAL_CLAIM_VISUAL_BACKFILL(8, "vidC") is False
