@@ -1,6 +1,6 @@
 # Partage TikTok/YouTube et recherche TikTok : note RGPD
 
-_30 novembre 2026, branche `feat/social-share-search`_
+_30 novembre 2026, branche `feat/social-share-search` ; mise à jour le 1er décembre 2026 (vidéos sans sous-titres, branche `feat/voxtral-stt`)_
 
 ## Ce que fait la fonctionnalité
 
@@ -31,10 +31,12 @@ _30 novembre 2026, branche `feat/social-share-search`_
 - **Cache de recherche.** Il dure 10 minutes dans Redis, ce qui correspond au stockage transitoire autorisé par Brave. Rien n'est stocké en base.
 - **Droit d'opposition.** La variable `SOCIAL_SEARCH_OPTOUT` (pseudos TikTok séparés par des virgules) retire ces comptes des résultats.
 - **Abus.** `/api/videos/analyze/hybrid`, la route du partage mobile, applique désormais la limite quotidienne d'analyses, comme `/api/videos/analyze`. La recherche reste soumise à la limite par compte de la famille « search ».
+- **Vidéos sans sous-titres (1er décembre 2026).** Exception décidée à la règle « pas de scraping » (`PUBLIC_DATA_ONLY`). Supadata ne cherche plus que les sous-titres existants. Faute de sous-titres, le serveur récupère la piste audio avec yt-dlp : sans proxy, sans cookies, et seulement jusqu'au plafond du plan (20, 40 ou 60 min). Voxtral (Mistral, UE) la transcrit. Pour TikTok, qui ne sert pas l'audio séparément, le serveur récupère le plus petit fichier vidéo et n'en garde que le son. Tout vit dans un dossier temporaire, supprimé à la fin de la transcription ; seul le texte est conservé (cache de transcription). Interrupteur : `VOXTRAL_STT_ENABLED=false`.
 
 ## Risques résiduels
 
 - **Supadata et TikTok.** Pour TikTok, la transcription est récupérée par Supadata, qui accède à TikTok pour notre compte. Côté RGPD, c'est un sous-traitant (DPA à vérifier). Côté CGU de TikTok, c'est une zone grise portée d'abord par Supadata. Seule alternative propre : ne pas analyser TikTok.
+- **Audio récupéré par DeepSight.** Pour les vidéos sans sous-titres, c'est DeepSight lui-même qui récupère l'audio sur YouTube ou TikTok. La zone grise des CGU n'est donc plus portée par Supadata seul. Côté RGPD, la voix du créateur part chez Mistral, sous-traitant déjà utilisé pour l'analyse (UE). `VOXTRAL_STT_ENABLED=false` rétablit l'ancien fonctionnement : génération par Supadata.
 - **Transferts hors UE.** Brave (requête de recherche, sans donnée de compte) et Supadata (URL de la vidéo) sont aux États-Unis. Il faut vérifier le mécanisme de transfert de chacun : Data Privacy Framework ou clauses contractuelles types.
 - **Données sensibles (art. 9).** Une vidéo peut en contenir, par exemple sur la santé ou les opinions. Le traitement ne vise pas les personnes : ne pas ajouter de fonction qui profile un créateur ou agrège ses vidéos.
 - **Fraîcheur.** Les résultats TikTok dépendent de l'index de Brave : ils sont moins frais et moins complets que la recherche dans l'app TikTok.
@@ -44,6 +46,7 @@ _30 novembre 2026, branche `feat/social-share-search`_
 1. **Pages légales.** La branche `relaunch/rgpd-minimal`, non fusionnée, les modifie déjà : y intégrer les points suivants.
    - Supadata : « Récupération de transcriptions YouTube **et TikTok** ».
    - Brave Search : ajouter « recherche de vidéos TikTok ».
+   - Mistral : ajouter « transcription de l'audio des vidéos sans sous-titres (Voxtral) ».
    - Politique de confidentialité : liens partagés nettoyés ; créateurs de vidéos (catégories de données, base légale, opposition via l'adresse de contact RGPD).
 2. **Registre des traitements** : ajouter « Analyse de vidéos partagées depuis TikTok/YouTube » et « Recherche de vidéos TikTok ».
 3. **Procédure d'opposition** : à réception d'une demande, ajouter le pseudo avec `set-env.sh SOCIAL_SEARCH_OPTOUT`, puis redémarrer l'API. Délai légal : 1 mois.
