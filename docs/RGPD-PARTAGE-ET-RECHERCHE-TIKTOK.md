@@ -6,7 +6,7 @@ _30 novembre 2026, branche `feat/social-share-search`_
 
 1. **Partage vers l'analyse (mobile).** Dans TikTok ou YouTube : Partager → (TikTok : « Plus ») → DeepSight. L'app nettoie le lien et lance l'analyse complète, sans écran intermédiaire. Si la vidéo a déjà été analysée dans les 7 jours, c'est gratuit (cache).
 2. **Recherche TikTok (mobile).** La requête part vers l'API Brave Search avec `site:tiktok.com`. On n'affiche que des pages vidéo publiques : titre, extrait, @pseudo, durée, vues, et la miniature servie par le proxy d'images de Brave.
-3. **Reddit : retiré.** Depuis fin 2025, l'API Reddit exige l'approbation de Reddit, et un accord écrit pour un usage commercial. L'onglet a été supprimé. Le backend répond `unavailable` aux anciennes versions de l'app.
+3. **Reddit : supprimé.** Depuis fin 2025, l'API Reddit exige l'approbation de Reddit, et un accord écrit pour un usage commercial. L'onglet a été supprimé de l'app et, depuis le 1er décembre 2026, l'API refuse `platform=reddit` (422).
 
 ## Verdict
 
@@ -15,7 +15,7 @@ _30 novembre 2026, branche `feat/social-share-search`_
 | Partage → analyse YouTube/TikTok | Compatible (même base que l'analyse YouTube existante) | YouTube : OK via Supadata. TikTok : zone grise, voir les risques résiduels |
 | Recherche TikTok via Brave | Compatible : résultats éphémères, aucune donnée de compte envoyée | Aucun appel à TikTok. Usage d'une API sous contrat |
 | Recherche TikTok via tikwm (ancien code) | Non : scraper tiers sans contrat qui recevait les requêtes | Non conforme aux CGU TikTok. **Supprimé** |
-| Recherche Reddit | Possible techniquement | Non, faute d'accord avec Reddit. **Retirée** |
+| Recherche Reddit | Possible techniquement | Non, faute d'accord avec Reddit. **Supprimée** |
 
 ## Base légale
 

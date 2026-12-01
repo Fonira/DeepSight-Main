@@ -6,7 +6,7 @@ Couvre :
 - la détection d'URL de POST /api/videos/analyze/hybrid ;
 - la limite quotidienne appliquée à /analyze/hybrid ;
 - la recherche TikTok via l'API Brave (jamais tiktok.com ni tikwm) ;
-- la recherche Reddit retirée (réponse « unavailable » pour les vieilles apps).
+- Reddit supprimé : l'API refuse platform=reddit (422).
 """
 
 import os
@@ -421,11 +421,20 @@ async def _discover(platform, query="quenelle", sort_by="quality"):
 
 
 @pytest.mark.asyncio
-async def test_reddit_search_is_retired():
-    response = await _discover("reddit")
-    assert response["unavailable"] is True
-    assert response["videos"] == []
-    assert "Reddit" in response["message"]
+async def test_reddit_platform_is_rejected():
+    """Reddit est supprimé : la requête est refusée avant toute recherche."""
+    from fastapi import FastAPI
+
+    from auth.dependencies import get_current_user
+
+    app = FastAPI()
+    app.include_router(_router_module().router)
+    app.dependency_overrides[get_current_user] = _fake_user
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        rejected = await client.post("/discover/search", params={"query": "quenelle", "platform": "reddit"})
+    assert rejected.status_code == 422
+    assert rejected.json()["detail"][0]["loc"] == ["query", "platform"]
 
 
 @pytest.mark.asyncio

@@ -4786,9 +4786,7 @@ async def discover_search_videos(
     languages: str = Query("fr,en", max_length=40, description="Langues séparées par virgule"),
     limit: int = Query(15, ge=1, le=50, description="Nombre max de résultats"),
     sort_by: str = Query("quality", description="Tri: quality, views, date, academic"),
-    # « reddit » reste accepté pour les anciennes versions de l'app : la recherche
-    # Reddit est retirée (accès API soumis à l'accord de Reddit).
-    platform: str = Query("youtube", regex="^(youtube|tiktok|reddit)$", description="youtube | tiktok"),
+    platform: str = Query("youtube", pattern="^(youtube|tiktok)$", description="youtube | tiktok"),
     current_user: User = Depends(get_current_user),
 ):
     """
@@ -4806,16 +4804,6 @@ async def discover_search_videos(
     )
 
     try:
-        if platform == "reddit":
-            return {
-                "videos": [],
-                "total": 0,
-                "query": query,
-                "platform": "reddit",
-                "unavailable": True,
-                "message": "La recherche Reddit n'est plus proposée. Partage plutôt la vidéo depuis Reddit vers DeepSight.",
-            }
-
         if platform == "tiktok":
             if not TikTokSearcher.is_available():
                 return {
