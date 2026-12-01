@@ -55,6 +55,7 @@ import {
   Monitor,
 } from "lucide-react";
 import { DeepSightSpinnerMicro } from "../components/ui";
+import { TwoFactorSettings } from "../components/account/TwoFactorSettings";
 import { Link, useNavigate } from "react-router-dom";
 import DoodleBackground from "../components/DoodleBackground";
 import { SEO } from "../components/SEO";
@@ -1339,6 +1340,8 @@ export const MyAccount: React.FC = () => {
                     <Lock className="w-4 h-4" />
                   </div>
                 </div>
+
+                <TwoFactorSettings language={language} />
 
                 <Link
                   to="/settings/devices"

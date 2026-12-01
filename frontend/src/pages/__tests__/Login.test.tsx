@@ -24,7 +24,7 @@ vi.mock("../../hooks/useAuth", () => ({
 }));
 
 import { useAuth } from "../../hooks/useAuth";
-import { authApi } from "../../services/api";
+import { ApiError, authApi } from "../../services/api";
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 🧹 SETUP & TEARDOWN
@@ -633,5 +633,107 @@ describe("Login Page - Edge Cases", () => {
     expect(
       screen.queryByRole("button", { name: /Se connecter/ }),
     ).not.toBeInTheDocument();
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔐 DOUBLE AUTHENTIFICATION + MODE PRIVÉ
+// ═══════════════════════════════════════════════════════════════════════════════
+
+describe("Login Page - Two-factor authentication", () => {
+  it("asks for the code when the password step answers mfa_required", async () => {
+    const user = userEvent.setup();
+    const mockLogin = vi.fn().mockRejectedValue(
+      new ApiError("Code requis", 403, {
+        detail: {
+          code: "mfa_required",
+          message: "Code requis",
+          mfa_token: "mfa-token-123",
+        },
+      }),
+    );
+    const refreshUser = vi.fn().mockResolvedValue(undefined);
+    mockUseAuth.mockReturnValue({
+      ...defaultAuthState,
+      login: mockLogin,
+      refreshUser,
+    });
+    const verify = vi
+      .spyOn(authApi, "verifyTwoFactor")
+      .mockResolvedValue({ access_token: "a", refresh_token: "r" });
+
+    renderWithProviders(<Login />);
+    await user.type(
+      screen.getByPlaceholderText("you@example.com"),
+      "boss@example.com",
+    );
+    await user.type(screen.getByPlaceholderText("••••••••"), "password123");
+    await user.click(screen.getByRole("button", { name: /Se connecter/ }));
+
+    const codeInput = await screen.findByLabelText("Code de vérification");
+    expect(screen.getByText("Double authentification")).toBeInTheDocument();
+    // Une étape, pas un échec : aucun message d'erreur
+    expect(screen.queryByText("Code requis")).not.toBeInTheDocument();
+
+    await user.type(codeInput, "123456");
+    await user.click(screen.getByRole("button", { name: /Vérifier/ }));
+
+    await waitFor(() => {
+      expect(verify).toHaveBeenCalledWith("mfa-token-123", "123456");
+      expect(refreshUser).toHaveBeenCalledWith(true);
+    });
+  });
+
+  it("starts at the code step when coming back from Google with ?mfa_token", async () => {
+    renderWithProviders(<Login />, {
+      routerProps: { initialEntries: ["/login?mfa_token=oauth-mfa"] },
+    });
+    expect(
+      await screen.findByLabelText("Code de vérification"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Continuer avec Google/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows the wrong-code message and stays on the code step", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(authApi, "verifyTwoFactor").mockRejectedValue(
+      new ApiError("Code incorrect", 400, {
+        detail: { code: "2fa_invalid_code", message: "Code incorrect" },
+      }),
+    );
+
+    renderWithProviders(<Login />, {
+      routerProps: { initialEntries: ["/login?mfa_token=oauth-mfa"] },
+    });
+    await user.type(
+      await screen.findByLabelText("Code de vérification"),
+      "000000",
+    );
+    await user.click(screen.getByRole("button", { name: /Vérifier/ }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /Code incorrect/,
+    );
+    expect(screen.getByLabelText("Code de vérification")).toHaveValue("");
+  });
+});
+
+describe("Login Page - Private mode", () => {
+  it("closes sign-up when the API is private", async () => {
+    vi.spyOn(authApi, "getAccessMode").mockResolvedValue({
+      private_mode: true,
+      registration_open: false,
+    });
+
+    const { container } = renderWithProviders(<Login />, {
+      routerProps: { initialEntries: ["/login?tab=register"] },
+    });
+
+    expect(
+      await screen.findByText(/Les inscriptions ouvriront au lancement/),
+    ).toBeInTheDocument();
+    expect(container.querySelector('button[type="submit"]')).toBeDisabled();
   });
 });

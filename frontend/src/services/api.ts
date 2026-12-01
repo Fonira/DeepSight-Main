@@ -147,6 +147,46 @@ export interface TokenResponse {
   user?: User;
 }
 
+/** GET /api/auth/access — mode privé (inscription fermée). */
+export interface AccessMode {
+  private_mode: boolean;
+  registration_open: boolean;
+}
+
+/** Double authentification (TOTP) — /api/auth/2fa/*. */
+export interface TwoFactorStatus {
+  enabled: boolean;
+  recovery_codes_remaining: number;
+}
+
+export interface TwoFactorSetup {
+  secret: string;
+  otpauth_uri: string;
+  setup_token: string;
+  expires_in: number;
+}
+
+export interface TwoFactorEnableResult {
+  enabled: boolean;
+  recovery_codes: string[];
+  access_token: string;
+  refresh_token: string;
+}
+
+/**
+ * Le premier facteur (mot de passe, Google…) répond 403 `mfa_required` avec un
+ * `mfa_token` quand le compte a la 2FA : renvoie ce jeton, sinon null.
+ */
+export function getMfaToken(error: unknown): string | null {
+  if (!(error instanceof ApiError) || error.status !== 403) return null;
+  const detail = error.data?.detail;
+  if (typeof detail !== "object" || detail === null) return null;
+  const { code, mfa_token: mfaToken } = detail as Record<string, unknown>;
+  return code === "mfa_required" && typeof mfaToken === "string" && mfaToken
+    ? mfaToken
+    : null;
+}
+
 // ? Quick Chat � Response type
 // ?? Upgrade Quick Chat ? Full Analysis
 export interface UpgradeQuickChatResponse {
@@ -1018,6 +1058,22 @@ export const authApi = {
     return response;
   },
 
+  /** 2e étape de connexion : mfa_token (reçu à la 1re étape) + code 2FA. */
+  async verifyTwoFactor(mfaToken: string, code: string): Promise<TokenResponse> {
+    const response = await request<TokenResponse>("/api/auth/2fa/verify", {
+      method: "POST",
+      body: { mfa_token: mfaToken, code },
+      skipAuth: true,
+    });
+    setTokens(response.access_token, response.refresh_token);
+    return response;
+  },
+
+  /** Mode privé : l'inscription est fermée tant que `registration_open` est faux. */
+  async getAccessMode(): Promise<AccessMode> {
+    return request<AccessMode>("/api/auth/access", { skipAuth: true });
+  },
+
   async resendVerification(
     email: string,
   ): Promise<{ success: boolean; message: string }> {
@@ -1280,6 +1336,40 @@ export const authApi = {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+  },
+};
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔐 DOUBLE AUTHENTIFICATION (TOTP)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+export const twoFactorApi = {
+  async getStatus(): Promise<TwoFactorStatus> {
+    return request<TwoFactorStatus>("/api/auth/2fa/status");
+  },
+
+  async setup(): Promise<TwoFactorSetup> {
+    return request<TwoFactorSetup>("/api/auth/2fa/setup", { method: "POST" });
+  },
+
+  /**
+   * Active la 2FA. Le serveur ferme toutes les sessions ouvertes avant et
+   * renvoie de nouveaux jetons pour cet appareil : on les stocke aussitôt.
+   */
+  async enable(setupToken: string, code: string): Promise<TwoFactorEnableResult> {
+    const result = await request<TwoFactorEnableResult>("/api/auth/2fa/enable", {
+      method: "POST",
+      body: { setup_token: setupToken, code },
+    });
+    setTokens(result.access_token, result.refresh_token);
+    return result;
+  },
+
+  async disable(code: string): Promise<TwoFactorStatus> {
+    return request<TwoFactorStatus>("/api/auth/2fa/disable", {
+      method: "POST",
+      body: { code },
+    });
   },
 };
 

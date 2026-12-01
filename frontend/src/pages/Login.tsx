@@ -16,7 +16,8 @@ import { useAnalytics } from "../hooks/useAnalytics";
 import { useTranslation } from "../hooks/useTranslation";
 import { SEO } from "../components/SEO";
 import DoodleBackground from "../components/DoodleBackground";
-import { applyStaySignedIn, authApi } from "../services/api";
+import { applyStaySignedIn, authApi, getMfaToken } from "../services/api";
+import { TwoFactorChallenge } from "../components/auth/TwoFactorChallenge";
 
 import {
   Mail,
@@ -96,6 +97,7 @@ export const Login: React.FC = () => {
     loginWithApple,
     register,
     verifyEmail,
+    refreshUser,
     isAuthenticated,
     isLoading: authLoading,
   } = useAuth();
@@ -113,6 +115,13 @@ export const Login: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  // Double authentification : jeton de la 1re étape (mot de passe, ou retour
+  // Google/Facebook via ?mfa_token=) en attente du code.
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
+  // Mode privé : inscription fermée (null = inconnu, formulaire laissé actif).
+  const [registrationOpen, setRegistrationOpen] = useState<boolean | null>(
+    null,
+  );
   // Auth V2 Step 3 — Toggle "Rester connecté" au login. Coché par défaut
   // (30j refresh sliding côté backend). Si décoché → hard cap 24h côté
   // client appliqué via applyStaySignedIn(false) → localStorage
@@ -126,6 +135,35 @@ export const Login: React.FC = () => {
   const facebookOAuthEnabled = Boolean(import.meta.env.VITE_FACEBOOK_APP_ID);
   const oauthAvailable =
     googleOAuthEnabled || appleOAuthEnabled || facebookOAuthEnabled;
+
+  // Retour Google/Facebook sur un compte avec 2FA : /login?mfa_token=…
+  // (paramètre retiré de l'URL et de l'historique dès sa lecture).
+  const [oauthTwoFactor, setOauthTwoFactor] = useState(false);
+  useEffect(() => {
+    const pending = searchParams.get("mfa_token");
+    if (pending) {
+      setMfaToken(pending);
+      setOauthTwoFactor(true);
+      navigate(location.pathname, { replace: true });
+    }
+  }, [searchParams, navigate, location.pathname]);
+
+  useEffect(() => {
+    let cancelled = false;
+    authApi
+      .getAccessMode()
+      .then((mode) => {
+        if (!cancelled) setRegistrationOpen(mode.registration_open);
+      })
+      .catch(() => {
+        /* inconnu : le serveur refusera l'inscription si elle est fermée */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const registrationClosed = isRegister && registrationOpen === false;
 
   // Support ?tab=register from landing page CTA
   useEffect(() => {
@@ -266,11 +304,25 @@ export const Login: React.FC = () => {
         }
       }
     } catch (err: unknown) {
+      const pending = getMfaToken(err);
+      if (pending) {
+        setMfaToken(pending);
+        return;
+      }
       const e = err as { message?: string; detail?: string } | null;
       setError(e?.message || e?.detail || t.errors.generic);
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleTwoFactorVerified = async () => {
+    // Même règle « Rester connecté » qu'une connexion par mot de passe ; pour
+    // Google/Facebook, le choix a été posé avant la redirection.
+    if (!oauthTwoFactor) applyStaySignedIn(staySignedIn);
+    setMfaToken(null);
+    setOauthTwoFactor(false);
+    await refreshUser(true);
   };
 
   const handleVerifyCode = async (e: React.FormEvent) => {
@@ -546,7 +598,7 @@ export const Login: React.FC = () => {
 
           {/* Google + Apple OAuth — masqués tant que leur client ID n'est pas
               configuré (sinon clic → redirection « oauth_disabled »). */}
-          {!showVerification && oauthAvailable && (
+          {!showVerification && !mfaToken && oauthAvailable && (
             <>
               {googleOAuthEnabled && (
                 <motion.button
@@ -632,7 +684,26 @@ export const Login: React.FC = () => {
 
           {/* Verification Form */}
           <AnimatePresence mode="wait">
-            {showVerification ? (
+            {mfaToken ? (
+              <motion.div
+                key="mfa"
+                initial={{ opacity: 0, x: 20 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -20 }}
+              >
+                <TwoFactorChallenge
+                  mfaToken={mfaToken}
+                  language={language}
+                  onVerified={handleTwoFactorVerified}
+                  onCancel={() => {
+                    setMfaToken(null);
+                    setOauthTwoFactor(false);
+                    setPassword("");
+                    setError(null);
+                  }}
+                />
+              </motion.div>
+            ) : showVerification ? (
               <motion.div
                 key="verify"
                 initial={{ opacity: 0, x: 20 }}
@@ -803,10 +874,25 @@ export const Login: React.FC = () => {
                     )}
                   </AnimatePresence>
 
+                  {/* Mode privé : inscriptions fermées avant le lancement */}
+                  {registrationClosed && (
+                    <div
+                      role="status"
+                      className="p-3 rounded-md bg-bg-secondary border border-border-subtle flex items-start gap-2.5"
+                    >
+                      <Info className="w-4 h-4 text-accent-primary flex-shrink-0 mt-0.5" />
+                      <p className="text-sm text-text-secondary">
+                        {language === "fr"
+                          ? "Les inscriptions ouvriront au lancement : DeepSight est pour l'instant en accès privé."
+                          : "Sign-ups open at launch: DeepSight is private for now."}
+                      </p>
+                    </div>
+                  )}
+
                   {/* Submit */}
                   <motion.button
                     type="submit"
-                    disabled={loading}
+                    disabled={loading || registrationClosed}
                     className="w-full btn btn-primary py-2.5 mt-1"
                     whileTap={{ scale: 0.98 }}
                   >
