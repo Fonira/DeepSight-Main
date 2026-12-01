@@ -5,6 +5,7 @@
 import {
   ApiError,
   apiErrorFromResponse,
+  mfaTokenFromError,
   parseApiErrorPayload,
   parseRetryAfterMs,
   RATE_LIMITED_CODE,
@@ -184,5 +185,32 @@ describe("apiErrorFromResponse", () => {
     const err = await apiErrorFromResponse(fakeResponse(502, undefined));
     expect(err.message).toBe("Request failed");
     expect(err.status).toBe(502);
+  });
+});
+
+describe("mfaTokenFromError", () => {
+  it("lit le mfa_token d'une 403 mfa_required (compte avec 2FA)", async () => {
+    const err = await apiErrorFromResponse(
+      fakeResponse(403, {
+        detail: {
+          code: "mfa_required",
+          message: "Saisissez le code à 6 chiffres.",
+          mfa_token: "mfa-abc",
+          expires_in: 300,
+        },
+      }),
+    );
+    expect(mfaTokenFromError(err)).toBe("mfa-abc");
+    // Le message reste lisible pour une ancienne version de l'app
+    expect(err.message).toBe("Saisissez le code à 6 chiffres.");
+  });
+
+  it("ignore les autres erreurs", async () => {
+    const privateMode = await apiErrorFromResponse(
+      fakeResponse(403, { detail: { code: "private_mode", message: "Privé" } }),
+    );
+    expect(mfaTokenFromError(privateMode)).toBeNull();
+    expect(mfaTokenFromError(new Error("boom"))).toBeNull();
+    expect(mfaTokenFromError(new ApiError("x", 403, "mfa_required"))).toBeNull();
   });
 });

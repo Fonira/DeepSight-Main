@@ -342,6 +342,24 @@ export const authApi = {
     return response;
   },
 
+  /** 2e étape de connexion : mfa_token (reçu à la 1re étape) + code 2FA. */
+  async verifyTwoFactor(
+    mfaToken: string,
+    code: string,
+  ): Promise<{ access_token: string; refresh_token: string; user: User }> {
+    const response = await request<{
+      access_token: string;
+      refresh_token: string;
+      user: User;
+    }>("/api/auth/2fa/verify", {
+      method: "POST",
+      body: { mfa_token: mfaToken, code },
+      requiresAuth: false,
+    });
+    await tokenStorage.setTokens(response.access_token, response.refresh_token);
+    return response;
+  },
+
   // Google OAuth mobile: exchange Google id_token (JWT) for session tokens
   async googleTokenLogin(
     googleIdToken: string,

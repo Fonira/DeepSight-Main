@@ -27,6 +27,7 @@ import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize, textStyles } from "@/theme/typography";
 import { palette } from "@/theme/colors";
 import { DoodleBackground } from "@/components/ui/DoodleBackground";
+import { TwoFactorStep } from "@/components/auth/TwoFactorStep";
 import {
   APPLE_AUTH_ENABLED,
   GOOGLE_AUTH_ENABLED,
@@ -40,8 +41,14 @@ WebBrowser.maybeCompleteAuthSession();
 export default function LoginScreen() {
   const router = useRouter();
   const { colors, isDark } = useTheme();
-  const { login: contextLogin, loginWithGoogleToken, loginWithApple } =
-    useAuth();
+  const {
+    login: contextLogin,
+    loginWithGoogleToken,
+    loginWithApple,
+    pendingMfaToken,
+    completeTwoFactor,
+    cancelTwoFactor,
+  } = useAuth();
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -295,130 +302,141 @@ export default function LoginScreen() {
             </Text>
           </View>
 
-          {/* Form */}
-          <View style={styles.form}>
-            <Input
-              label="Email"
-              placeholder="votre@email.com"
-              value={email}
-              onChangeText={setEmail}
-              error={errors.email}
-              leftIcon="mail-outline"
-              keyboardType="email-address"
-              autoCapitalize="none"
-              autoComplete="email"
-              returnKeyType="next"
-              onSubmitEditing={() => passwordRef.current?.focus()}
+          {/* Double authentification : saisie du code après le mot de passe */}
+          {pendingMfaToken ? (
+            <TwoFactorStep
+              onSubmit={completeTwoFactor}
+              onCancel={() => {
+                cancelTwoFactor();
+                setPassword("");
+              }}
             />
+          ) : (
+            /* Form */
+            <View style={styles.form}>
+              <Input
+                label="Email"
+                placeholder="votre@email.com"
+                value={email}
+                onChangeText={setEmail}
+                error={errors.email}
+                leftIcon="mail-outline"
+                keyboardType="email-address"
+                autoCapitalize="none"
+                autoComplete="email"
+                returnKeyType="next"
+                onSubmitEditing={() => passwordRef.current?.focus()}
+              />
 
-            <Input
-              ref={passwordRef}
-              label="Mot de passe"
-              placeholder="Votre mot de passe"
-              value={password}
-              onChangeText={setPassword}
-              error={errors.password}
-              leftIcon="lock-closed-outline"
-              secureTextEntry
-              autoComplete="password"
-              returnKeyType="done"
-              onSubmitEditing={handleLogin}
-            />
+              <Input
+                ref={passwordRef}
+                label="Mot de passe"
+                placeholder="Votre mot de passe"
+                value={password}
+                onChangeText={setPassword}
+                error={errors.password}
+                leftIcon="lock-closed-outline"
+                secureTextEntry
+                autoComplete="password"
+                returnKeyType="done"
+                onSubmitEditing={handleLogin}
+              />
 
-            {/* Forgot password */}
-            <Pressable
-              onPress={() => router.push("/(auth)/forgot-password")}
-              style={styles.forgotLink}
-              hitSlop={8}
-            >
-              <Text style={[styles.forgotText, { color: palette.indigo }]}>
-                Mot de passe oublié ?
-              </Text>
-            </Pressable>
-
-            {/* Login button */}
-            <Button
-              title="Se connecter"
-              variant="primary"
-              size="lg"
-              fullWidth
-              loading={loading}
-              disabled={loading || googleLoading}
-              onPress={handleLogin}
-            />
-
-            {/* Separator — seulement si au moins une connexion sociale est proposée */}
-            {(showGoogleButton || showAppleButton) && (
-              <View style={styles.separator}>
-                <View
-                  style={[
-                    styles.separatorLine,
-                    { backgroundColor: colors.border },
-                  ]}
-                />
-                <Text
-                  style={[styles.separatorText, { color: colors.textMuted }]}
-                >
-                  ou
+              {/* Forgot password */}
+              <Pressable
+                onPress={() => router.push("/(auth)/forgot-password")}
+                style={styles.forgotLink}
+                hitSlop={8}
+              >
+                <Text style={[styles.forgotText, { color: palette.indigo }]}>
+                  Mot de passe oublié ?
                 </Text>
-                <View
-                  style={[
-                    styles.separatorLine,
-                    { backgroundColor: colors.border },
-                  ]}
-                />
-              </View>
-            )}
+              </Pressable>
 
-            {/* Google button — masqué tant que Google OAuth n'est pas configuré côté serveur */}
-            {showGoogleButton && (
+              {/* Login button */}
               <Button
-                title="Continuer avec Google"
-                variant="secondary"
+                title="Se connecter"
+                variant="primary"
                 size="lg"
                 fullWidth
-                loading={googleLoading}
-                disabled={loading || googleLoading || appleLoading}
-                onPress={handleGooglePress}
-                icon={
-                  <Ionicons
-                    name="logo-google"
-                    size={20}
-                    color={colors.textPrimary}
-                  />
-                }
+                loading={loading}
+                disabled={loading || googleLoading}
+                onPress={handleLogin}
               />
-            )}
 
-            {/* Apple button — iOS only (Apple Authentication SDK indispo Android),
-                masqué tant que Sign in with Apple n'est pas activé côté serveur */}
-            {showAppleButton && (
-              <View style={styles.appleButtonWrap} pointerEvents="box-none">
-                <AppleAuthentication.AppleAuthenticationButton
-                  buttonType={
-                    AppleAuthentication.AppleAuthenticationButtonType.SIGN_IN
-                  }
-                  buttonStyle={
-                    isDark
-                      ? AppleAuthentication.AppleAuthenticationButtonStyle.WHITE
-                      : AppleAuthentication.AppleAuthenticationButtonStyle.BLACK
-                  }
-                  cornerRadius={borderRadius.md}
-                  style={styles.appleButton}
-                  onPress={handleApplePress}
-                />
-                {appleLoading && (
+              {/* Separator — seulement si au moins une connexion sociale est proposée */}
+              {(showGoogleButton || showAppleButton) && (
+                <View style={styles.separator}>
                   <View
                     style={[
-                      styles.appleButtonOverlay,
-                      { backgroundColor: colors.bgPrimary + "AA" },
+                      styles.separatorLine,
+                      { backgroundColor: colors.border },
                     ]}
-                    pointerEvents="auto"
                   />
-                )}
-              </View>
-            )}
-          </View>
+                  <Text
+                    style={[styles.separatorText, { color: colors.textMuted }]}
+                  >
+                    ou
+                  </Text>
+                  <View
+                    style={[
+                      styles.separatorLine,
+                      { backgroundColor: colors.border },
+                    ]}
+                  />
+                </View>
+              )}
+
+              {/* Google button — masqué tant que Google OAuth n'est pas configuré côté serveur */}
+              {showGoogleButton && (
+                <Button
+                  title="Continuer avec Google"
+                  variant="secondary"
+                  size="lg"
+                  fullWidth
+                  loading={googleLoading}
+                  disabled={loading || googleLoading || appleLoading}
+                  onPress={handleGooglePress}
+                  icon={
+                    <Ionicons
+                      name="logo-google"
+                      size={20}
+                      color={colors.textPrimary}
+                    />
+                  }
+                />
+              )}
+
+              {/* Apple button — iOS only (Apple Authentication SDK indispo Android),
+                  masqué tant que Sign in with Apple n'est pas activé côté serveur */}
+              {showAppleButton && (
+                <View style={styles.appleButtonWrap} pointerEvents="box-none">
+                  <AppleAuthentication.AppleAuthenticationButton
+                    buttonType={
+                      AppleAuthentication.AppleAuthenticationButtonType.SIGN_IN
+                    }
+                    buttonStyle={
+                      isDark
+                        ? AppleAuthentication.AppleAuthenticationButtonStyle.WHITE
+                        : AppleAuthentication.AppleAuthenticationButtonStyle.BLACK
+                    }
+                    cornerRadius={borderRadius.md}
+                    style={styles.appleButton}
+                    onPress={handleApplePress}
+                  />
+                  {appleLoading && (
+                    <View
+                      style={[
+                        styles.appleButtonOverlay,
+                        { backgroundColor: colors.bgPrimary + "AA" },
+                      ]}
+                      pointerEvents="auto"
+                    />
+                  )}
+                </View>
+              )}
+            </View>
+          )}
 
           {/* Register link */}
           <View style={styles.footer}>

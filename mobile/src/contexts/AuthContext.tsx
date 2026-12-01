@@ -10,6 +10,7 @@ import React, {
 import { Platform } from "react-native";
 import Constants from "expo-constants";
 import { authApi, notificationsApi, ApiError } from "../services/api";
+import { mfaTokenFromError } from "../services/apiErrors";
 import { tokenStorage, userStorage } from "../utils/storage";
 import {
   initializeNotifications,
@@ -56,6 +57,13 @@ interface AuthContextType {
   isLoading: boolean;
   error: string | null;
   pendingVerificationEmail: string | null; // Email awaiting verification
+  /**
+   * Double authentification : jeton de la 1re étape en attente du code.
+   * Non null → l'écran de connexion affiche la saisie du code.
+   */
+  pendingMfaToken: string | null;
+  completeTwoFactor: (code: string) => Promise<void>;
+  cancelTwoFactor: () => void;
   login: (email: string, password: string) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
   loginWithGoogleToken: (accessToken: string) => Promise<void>;
@@ -96,6 +104,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState<
     string | null
   >(null);
+  const [pendingMfaToken, setPendingMfaToken] = useState<string | null>(null);
   const pushTokenRef = useRef<string | null>(null);
 
   const isAuthenticated = user !== null;
@@ -139,6 +148,11 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
         // Register push token (non-blocking)
         registerPushToken();
       } catch (err) {
+        const mfaToken = mfaTokenFromError(err);
+        if (mfaToken) {
+          setPendingMfaToken(mfaToken);
+          return;
+        }
         if (__DEV__) {
           console.error("Google token exchange failed:", err);
         }
@@ -180,6 +194,11 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
         analytics.track("login", { method: "apple" });
         registerPushToken();
       } catch (err) {
+        const mfaToken = mfaTokenFromError(err);
+        if (mfaToken) {
+          setPendingMfaToken(mfaToken);
+          return;
+        }
         if (__DEV__) {
           console.error("Apple token exchange failed:", err);
         }
@@ -303,6 +322,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
       // Register push token (non-blocking)
       registerPushToken();
     } catch (err) {
+      // Compte avec double authentification : étape 2 (code), pas une erreur
+      const mfaToken = mfaTokenFromError(err);
+      if (mfaToken) {
+        setPendingMfaToken(mfaToken);
+        return;
+      }
       if (__DEV__) {
         console.error("[Auth] Login failed:", err);
       }
@@ -321,6 +346,42 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
     } finally {
       setIsLoading(false);
     }
+  }, []);
+
+  // 2e étape de connexion (double authentification). Lève l'ApiError en cas
+  // de code faux / expiré : l'écran l'affiche et laisse ressaisir.
+  const completeTwoFactor = useCallback(
+    async (code: string) => {
+      if (!pendingMfaToken) {
+        throw new Error("Aucune vérification en cours. Reconnectez-vous.");
+      }
+      try {
+        const response = await authApi.verifyTwoFactor(pendingMfaToken, code);
+        setPendingMfaToken(null);
+        setUser(response.user);
+        try {
+          await userStorage.setUser(response.user);
+        } catch (storageError) {
+          if (__DEV__) {
+            console.warn("[Auth] Failed to save user to storage:", storageError);
+          }
+        }
+        analytics.identify(String(response.user.id), response.user.plan);
+        analytics.track("login", { method: "two_factor" });
+        registerPushToken();
+      } catch (err) {
+        // Vérification expirée : retour au formulaire de connexion
+        if (err instanceof ApiError && err.code === "mfa_expired") {
+          setPendingMfaToken(null);
+        }
+        throw err;
+      }
+    },
+    [pendingMfaToken, registerPushToken],
+  );
+
+  const cancelTwoFactor = useCallback(() => {
+    setPendingMfaToken(null);
   }, []);
 
   const loginWithGoogle = useCallback(async () => {
@@ -546,6 +607,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
         isLoading,
         error,
         pendingVerificationEmail,
+        pendingMfaToken,
+        completeTwoFactor,
+        cancelTwoFactor,
         login,
         loginWithGoogle,
         loginWithGoogleToken,

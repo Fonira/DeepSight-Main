@@ -164,6 +164,19 @@ export function parseApiErrorPayload(
   };
 }
 
+/**
+ * Double authentification : le premier facteur (mot de passe, Google, Apple)
+ * répond 403 `{"detail": {"code": "mfa_required", "mfa_token": …}}`.
+ * Renvoie ce `mfa_token`, ou null pour toute autre erreur.
+ */
+export function mfaTokenFromError(error: unknown): string | null {
+  if (!(error instanceof ApiError) || error.status !== 403) return null;
+  if (error.code !== "mfa_required") return null;
+  const detail = error.data?.detail;
+  const token = isRecord(detail) ? detail.mfa_token : undefined;
+  return typeof token === "string" && token ? token : null;
+}
+
 /** Lit une réponse HTTP en échec et construit l'ApiError correspondante. */
 export async function apiErrorFromResponse(
   response: Response,
