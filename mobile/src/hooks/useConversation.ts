@@ -17,27 +17,19 @@ import {
 } from "../components/voice/useVoiceChat";
 import { useStreamingVideoContext } from "../components/voice/useStreamingVideoContext";
 import { useResolvedSummaryId } from "./useResolvedSummaryId";
-import type { ChatMessage } from "../types";
+import {
+  buildConversationFeed,
+  POST_CALL_HISTORY_RELOAD_MS,
+  type UnifiedMessage,
+} from "./conversationFeed";
+
+export type { UnifiedMessage } from "./conversationFeed";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
 // ─────────────────────────────────────────────────────────────────────────────
 
 export type VoiceMode = "off" | "live" | "ended" | "quota_exceeded";
-
-/**
- * UnifiedMessage — message normalisé pour le fil unifié chat + voice.
- * Aligné avec le schéma backend `ChatHistoryItem` : `source: "text"|"voice"`.
- */
-export interface UnifiedMessage {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  source: "text" | "voice";
-  timestamp: number;
-  voiceSpeaker?: "user" | "agent" | null;
-  voiceSessionId?: string | null;
-}
 
 interface ConversationInput {
   /** ID d'une analyse existante. */
@@ -48,31 +40,6 @@ interface ConversationInput {
   initialMode: "chat" | "call";
   /** Callback erreur (ex: pour afficher un toast). */
   onError?: (msg: string, code?: VoiceErrorCode) => void;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
-/** Map un ChatMessage backend vers le UnifiedMessage UI. */
-function toUnified(m: ChatMessage): UnifiedMessage {
-  // timestamp peut être ISO string ; getTime() = NaN si invalide → fallback 0
-  let ts = 0;
-  try {
-    const parsed = new Date(m.timestamp).getTime();
-    if (!Number.isNaN(parsed)) ts = parsed;
-  } catch {
-    /* fallback 0 */
-  }
-  return {
-    id: m.id,
-    role: m.role,
-    content: m.content,
-    source: m.source ?? "text",
-    timestamp: ts,
-    voiceSpeaker: m.voice_speaker ?? null,
-    voiceSessionId: m.voice_session_id ?? null,
-  };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -118,17 +85,13 @@ export function useConversation(input: ConversationInput) {
   );
 
   // ─── 5. Fil unifié + filtre "audio user invisible" ───────────────────────
-  // Règle UX DeepSight permanente : transcripts voice user JAMAIS affichés
-  // dans le fil. Backend les persiste, UI les filtre.
-  const messages = useMemo<UnifiedMessage[]>(() => {
-    return chat.messages
-      .filter((m) => {
-        if (m.source === "voice" && m.voice_speaker === "user") return false;
-        return true;
-      })
-      .map(toUnified)
-      .sort((a, b) => a.timestamp - b.timestamp);
-  }, [chat.messages]);
+  // Historique backend + répliques de l'agent en direct pendant l'appel
+  // (cf. buildConversationFeed). Règle UX DeepSight permanente : transcripts
+  // voice user JAMAIS affichés dans le fil. Backend les persiste, UI les filtre.
+  const messages = useMemo<UnifiedMessage[]>(
+    () => buildConversationFeed(chat.messages, voice.messages),
+    [chat.messages, voice.messages],
+  );
 
   // ─── 6. Auto-start si initialMode='call' (mount only) ────────────────────
   const autoStartedRef = useRef(false);
@@ -141,9 +104,18 @@ export function useConversation(input: ConversationInput) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []); // mount only
 
+  // Refs vers la dernière version de loadHistory / summaryId : le timer
+  // post-appel (§7) ne doit pas appeler une closure périmée.
+  const loadHistoryRef = useRef(chat.loadHistory);
+  loadHistoryRef.current = chat.loadHistory;
+  const resolvedSummaryIdRef = useRef(resolvedSummaryId);
+  resolvedSummaryIdRef.current = resolvedSummaryId;
+
   // ─── 7. Sync voiceMode depuis voice.status ───────────────────────────────
   // Maintient un voiceMode UI dérivé du status SDK (idle/listening/etc.).
-  // La transition 'live' → 'ended' (3s toast) → 'off' est gérée ici.
+  // La transition 'live' → 'ended' (3s toast) → 'off' est gérée ici, avec
+  // une relecture de l'historique : les répliques de l'agent persistées
+  // pendant l'appel remplacent leurs bulles « live ».
   const previousVoiceModeRef = useRef<VoiceMode>("off");
   useEffect(() => {
     const prev = previousVoiceModeRef.current;
@@ -171,12 +143,20 @@ export function useConversation(input: ConversationInput) {
         setVoiceMode("ended");
         setEndedToastVisible(true);
         previousVoiceModeRef.current = "ended";
+        const reloadTimer = setTimeout(() => {
+          if (resolvedSummaryIdRef.current) {
+            loadHistoryRef.current();
+          }
+        }, POST_CALL_HISTORY_RELOAD_MS);
         const timer = setTimeout(() => {
           setVoiceMode("off");
           setEndedToastVisible(false);
           previousVoiceModeRef.current = "off";
         }, 3000);
-        return () => clearTimeout(timer);
+        return () => {
+          clearTimeout(reloadTimer);
+          clearTimeout(timer);
+        };
       } else if (prev !== "off" && prev !== "ended") {
         setVoiceMode("off");
         previousVoiceModeRef.current = "off";

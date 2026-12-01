@@ -61,9 +61,13 @@ type VoiceChatStatus =
   /** Service vocal non configuré côté serveur (503 voice_service_unavailable). */
   | "unavailable";
 
-interface VoiceChatMessage {
+export interface VoiceChatMessage {
   text: string;
   source: "user" | "ai";
+  /** Réception côté app (ms epoch) : place la réplique dans le fil du chat. */
+  timestamp: number;
+  /** Session vocale au moment de la réplique : sert à la retrouver une fois persistée. */
+  voiceSessionId: string | null;
 }
 
 interface SessionResponse {
@@ -466,7 +470,12 @@ export function useVoiceChat(
       if (isMountedRef.current) {
         setMessages((prev) => [
           ...prev,
-          { text: message.message, source: message.source },
+          {
+            text: message.message,
+            source: message.source,
+            timestamp: Date.now(),
+            voiceSessionId: sessionIdRef.current,
+          },
         ]);
       }
 

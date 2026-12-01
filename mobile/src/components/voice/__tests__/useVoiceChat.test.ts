@@ -505,9 +505,13 @@ describe("useVoiceChat", () => {
     });
 
     expect(result.current.messages).toHaveLength(1);
+    // timestamp + session : le fil du chat place la réplique et la retrouve
+    // une fois persistée (cf. hooks/conversationFeed).
     expect(result.current.messages[0]).toEqual({
       text: "Bonjour !",
       source: "ai",
+      timestamp: expect.any(Number),
+      voiceSessionId: "sess_123",
     });
   });
 
