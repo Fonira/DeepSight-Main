@@ -2,16 +2,18 @@
 ╔════════════════════════════════════════════════════════════════════════════════════╗
 ║  🔌 VISUAL INTEGRATION — Hook Phase 2 dans le flow /api/videos/analyze            ║
 ╠════════════════════════════════════════════════════════════════════════════════════╣
-║  Orchestre l'enrichissement visuel multimodal (Phase 2) :                         ║
+║  Orchestre l'enrichissement visuel (refonte 2026-12-01, zéro scraping) :          ║
 ║  1. Plan gating : Pro/Expert seulement (Free → upsell, jamais incrémenté)         ║
 ║  2. Quota mensuel : Pro=30, Expert=illimité (table visual_analysis_quota)         ║
-║  3. Extraction frames selon plateforme :                                          ║
-║     • YouTube → Pivot 5 storyboards (i.ytimg.com, no download)                    ║
-║     • TikTok  → download via tikwm fallback + ffmpeg frames (extract_frames_from_local)║
-║  4. Mistral Vision (analyze_frames, agnostic)                                     ║
+║  3. Source principale : Supadata Extract (visual_supadata) — Supadata regarde la  ║
+║     vidéo et relève le texte à l'écran + l'image, 1 relevé / 30 s (Économe)       ║
+║  4. Repli : vignette + images publiques YouTube / couverture TikTok, lues par     ║
+║     Mistral OCR (visual_thumbnails_ocr)                                           ║
 ║  5. Format visual context pour injection dans le prompt Mistral analysis          ║
 ║                                                                                    ║
-║  Source de vérité quotas : core.plan_limits (DRY) ; ce module ne hardcode pas.    ║
+║  L'ancien chemin (storyboards, téléchargement TikTok, Pixtral) n'est plus appelé  ║
+║  par l'analyse : il scrape, donc il est coupé par PUBLIC_DATA_ONLY en prod. Ses   ║
+║  helpers TikTok restent ici, ainsi que le POC admin (visual_router).              ║
 ║  Spec : 01-Projects/DeepSight/Sessions/2026-05-06-visual-analysis-phase-2-spec.md ║
 ╚════════════════════════════════════════════════════════════════════════════════════╝
 """
@@ -37,8 +39,9 @@ from db.database import User, VisualAnalysisQuota
 from transcripts.audio_utils import _yt_dlp_extra_args, executor as audio_executor
 
 from .frame_extractor import FrameExtractionResult, extract_frames_from_local
-from .visual_analyzer import analyze_frames
-from .youtube_storyboard import extract_storyboard_frames, normalize_video_id
+from .visual_supadata import fetch_duration_via_metadata, is_supadata_visual_enabled, run_supadata_extract
+from .visual_thumbnails_ocr import run_thumbnails_ocr
+from .youtube_storyboard import normalize_video_id
 
 logger = logging.getLogger(__name__)
 
@@ -223,31 +226,35 @@ async def maybe_enrich_with_visual(
     transcript_excerpt: str = "",
     flag_enabled: bool = True,
     duration_hint: Optional[float] = None,
+    lang: str = "fr",
 ) -> Dict[str, Any]:
     """
-    Pipeline Phase 2 appelé depuis videos/router.py quand
+    Couche visuelle appelée depuis videos/router.py quand
     AnalyzeVideoRequest.include_visual_analysis=True.
 
     Renvoie toujours un dict avec au minimum `status` et `elapsed_s`.
-    Si status=ok, contient également `analysis` (dict serialisé), `frame_count`,
-    `model_used`. Le caller injecte `analysis.summary_visual` et `key_moments`
-    dans le prompt Mistral analysis principal.
+    Si status=ok, contient également `analysis` (dict au format de l'onglet
+    Visuel + `screen_text`, `source`), `frame_count`, `model_used`. Le caller
+    injecte le bloc de `format_visual_context_for_prompt` dans le prompt
+    Mistral analysis principal.
 
-    `duration_hint` (optionnel) : durée vidéo en secondes connue côté caller
-    (depuis video_info.get("duration")). Permet la sélection du mode "ultra"
-    pour les vidéos longues quand `settings.VISUAL_ULTRA_ENABLED=True`. Si
-    non fournie, ultra n'est pas envisagé (back-compat).
+    Sources, dans l'ordre :
+    1. Supadata Extract (`visual_supadata.run_supadata_extract`) si la durée
+       est connue, sous le plafond du plan et que la réserve de crédits
+       Supadata des transcripts est préservée ;
+    2. sinon, ou si le job échoue : OCR Mistral sur la vignette et les images
+       publiques (`visual_thumbnails_ocr.run_thumbnails_ocr`).
+
+    `duration_hint` : durée vidéo en secondes connue côté caller
+    (`video_info.get("duration")`). Si absente, on la demande à Supadata
+    (GET /v1/metadata, 1 crédit) : on ne paie jamais un Extract sans durée.
+    `transcript_excerpt` n'est plus utilisé (gardé pour la compatibilité des
+    callers).
 
     NE PAS RAISER : cette fonction est best-effort. En cas d'échec, l'analyse
     de base se fait quand même sans la couche visuelle (graceful degradation).
 
     Aucun commit DB n'est fait ici — le caller commit en fin de flow.
-
-    `duration_hint` (Option C, sprint 2026-05-12) : durée vidéo connue côté
-    caller (`video_info.get("duration")` issu de Supadata metadata HTTP).
-    Propagée à `extract_storyboard_frames` comme 5ème fallback ; évite le
-    skip silencieux observé prod sur les vidéos où yt-dlp + fragments +
-    Supadata get_video_info + transcript timestamps échouent en cascade.
     """
     t0 = time.time()
     log_tag = f"VISUAL_INT user={user.id}"
@@ -278,10 +285,7 @@ async def maybe_enrich_with_visual(
         )
         return {"status": reason, "elapsed_s": round(time.time() - t0, 2)}
 
-    # ── 2. Sélection mode selon plan (+ durée si fournie pour ultra) ──
-    mode = _select_mode_for_plan(getattr(user, "plan", None), duration_s=duration_hint)
-
-    # ── 3. Détection plateforme + extraction frames adaptée ──
+    # ── 2. Détection plateforme ──
     platform = _detect_visual_platform(url)
 
     if platform == "youtube":
@@ -296,26 +300,12 @@ async def maybe_enrich_with_visual(
                 "status": STATUS_NOT_SUPPORTED,
                 "elapsed_s": round(time.time() - t0, 2),
             }
-        # transcript_excerpt provient déjà du caller (videos/router.py)
-        # et contient les timestamps Supadata `[mm:ss]` — utilisé en
-        # fallback ultime dans extract_storyboard_frames si yt-dlp +
-        # sb fragments + Supadata get_video_info échouent à donner duration.
-        # duration_hint (Option C) est le 5ème fallback : durée connue
-        # upstream depuis Supadata metadata HTTP, fiable, JAMAIS prioritaire.
-        extraction = await extract_storyboard_frames(
-            video_id,
-            mode=mode,
-            transcript_hint=transcript_excerpt or None,
-            duration_hint=duration_hint,
-            log_tag=log_tag,
-        )
-        identifier_for_logs = video_id
+        # URL canonique : Supadata accepte watch/shorts/youtu.be, mais une
+        # seule forme évite les surprises (et les paramètres de playlist).
+        source_url = f"https://www.youtube.com/watch?v={video_id}"
     elif platform == "tiktok":
-        # TikTok : download via tikwm fallback (IP Hetzner ban yt-dlp direct)
-        # → extract_frames_from_local → cleanup
         video_id = _extract_tiktok_id_or_fallback(url)
-        extraction = await _extract_tiktok_visual_frames(url, video_id, mode=mode, log_tag=log_tag)
-        identifier_for_logs = video_id
+        source_url = url
     else:
         logger.warning(
             "[%s] Skip: reason=not_supported platform=unknown url=%s",
@@ -327,99 +317,87 @@ async def maybe_enrich_with_visual(
             "elapsed_s": round(time.time() - t0, 2),
         }
 
-    if extraction is None:
-        logger.warning(
-            "[%s] Skip: reason=extract_failed platform=%s mode=%s video_id=%s",
-            log_tag,
-            platform,
-            mode,
-            identifier_for_logs,
-        )
-        return {
-            "status": STATUS_EXTRACT_FAILED,
-            "video_id": identifier_for_logs,
-            "platform": platform,
-            "visual_mode": mode,
-            "elapsed_s": round(time.time() - t0, 2),
-        }
+    # ── 3. Durée : amont, sinon Supadata /v1/metadata (le coût Extract en dépend) ──
+    duration_s: Optional[float] = float(duration_hint) if duration_hint and duration_hint > 0 else None
+    if duration_s is None and is_supadata_visual_enabled():
+        duration_s = await fetch_duration_via_metadata(source_url, log_tag=log_tag)
 
-    # ── 4. Mistral Vision (commun à toutes plateformes) ──
-    max_frames_cap = MAX_FRAMES_CAP_BY_MODE.get(mode, MAX_FRAMES_CAP_BY_MODE["default"])
-    frames_attempted = extraction.frame_count
-    vision_error: Optional[str] = None
-    try:
-        analysis = await analyze_frames(
-            extraction.frame_paths,
-            extraction.frame_timestamps,
-            transcript_excerpt=transcript_excerpt,
-            max_frames_cap=max_frames_cap,
+    # ── 4. Source principale : Supadata Extract ──
+    plan = getattr(user, "plan", None)
+    analysis, supadata_reason, supadata_credits = await run_supadata_extract(
+        source_url,
+        duration_s=duration_s,
+        plan=plan,
+        lang=lang,
+        log_tag=log_tag,
+    )
+
+    # ── 5. Repli : vignette + images publiques lues par Mistral OCR ──
+    fallback_reason: Optional[str] = None
+    if analysis is None:
+        logger.warning(
+            "[%s] Supadata Extract skipped: reason=%s credits=%d → fallback thumbnails OCR",
+            log_tag,
+            supadata_reason,
+            supadata_credits,
+        )
+        analysis, fallback_reason = await run_thumbnails_ocr(
+            source_url,
+            platform=platform,
+            video_id=video_id,
+            duration_s=duration_s,
+            lang=lang,
             log_tag=log_tag,
         )
-    except Exception as _ve:
-        # Propagation explicite : visual_analyzer ne raise pas en théorie
-        # (return None) mais on capture quand même par sécurité.
-        vision_error = str(_ve)[:300]
-        analysis = None
-        logger.warning(
-            "[%s] Mistral Vision raised: %s (frames_attempted=%d cap=%d)",
-            log_tag,
-            vision_error,
-            frames_attempted,
-            max_frames_cap,
-        )
-    finally:
-        extraction.cleanup()
 
     if analysis is None:
         logger.warning(
-            "[%s] Skip: reason=vision_failed platform=%s mode=%s video_id=%s frames_attempted=%d cap=%d error=%s",
+            "[%s] Skip: reason=extract_failed platform=%s video_id=%s supadata=%s fallback=%s",
             log_tag,
             platform,
-            mode,
-            identifier_for_logs,
-            frames_attempted,
-            max_frames_cap,
-            vision_error or "all_batches_failed",
+            video_id,
+            supadata_reason,
+            fallback_reason,
         )
         return {
-            "status": STATUS_VISION_FAILED,
-            "video_id": identifier_for_logs,
+            "status": STATUS_EXTRACT_FAILED,
+            "video_id": video_id,
             "platform": platform,
-            "visual_mode": mode,
-            "frame_count": extraction.frame_count,
-            "frames_attempted": frames_attempted,
-            "error": vision_error or "all_batches_failed",
+            "supadata_reason": supadata_reason,
+            "fallback_reason": fallback_reason,
+            "supadata_credits": supadata_credits,
             "elapsed_s": round(time.time() - t0, 2),
         }
 
-    # ── 5. Quota incrément (succès uniquement) ──
+    # ── 6. Quota incrément (succès uniquement) ──
     new_count = await increment_quota(db, user.id)
 
+    source = analysis.get("source", "")
     elapsed = round(time.time() - t0, 2)
-    credits_consumed = VISUAL_CREDITS_COST_BY_MODE.get(mode, VISUAL_CREDITS_COST_BY_MODE["default"])
     logger.info(
-        "[%s] OK in %.1fs (platform=%s mode=%s frames=%d model=%s quota_count=%d credits=%d)",
+        "[%s] OK in %.1fs (platform=%s source=%s frames=%d supadata=%s credits=%d quota_count=%d)",
         log_tag,
         elapsed,
         platform,
-        mode,
-        extraction.frame_count,
-        analysis.model_used,
+        source,
+        analysis.get("frames_analyzed", 0),
+        supadata_reason,
+        supadata_credits,
         new_count,
-        credits_consumed,
     )
 
     return {
         "status": STATUS_OK,
-        "video_id": identifier_for_logs,
+        "video_id": video_id,
         "platform": platform,
-        "visual_mode": mode,
-        "frame_count": extraction.frame_count,
-        "duration_s": round(extraction.duration_s, 2),
-        "model_used": analysis.model_used,
-        "frames_downsampled": analysis.frames_downsampled,
-        "analysis": analysis.to_dict(),
-        "credits_consumed": credits_consumed,
+        "visual_mode": source,
+        "frame_count": analysis.get("frames_analyzed", 0),
+        "duration_s": round(duration_s, 2) if duration_s else None,
+        "model_used": analysis.get("model_used", ""),
+        "frames_downsampled": analysis.get("frames_downsampled", False),
+        "analysis": analysis,
+        "supadata_reason": supadata_reason,
+        "supadata_credits": supadata_credits,
         "quota_count_after": new_count,
         "elapsed_s": elapsed,
     }
@@ -830,6 +808,7 @@ async def enrich_and_capture_visual(
     flag_enabled: bool,
     log_tag: str,
     duration_hint: Optional[float] = None,
+    lang: str = "fr",
 ) -> Tuple[str, Optional[Dict[str, Any]]]:
     """
     Helper unifié appelé par V1, V2, V2.1 pour appliquer le hook visual.
@@ -837,21 +816,19 @@ async def enrich_and_capture_visual(
     Flow :
     1. Check flag VISUAL_ANALYSIS_ENABLED
     2. Fetch user (pour quota check)
-    3. Run maybe_enrich_with_visual (extraction storyboards + Mistral Vision)
+    3. Run maybe_enrich_with_visual (Supadata Extract, repli vignettes + OCR Mistral)
     4. Si OK : append visual block à web_context + capture le dict
     5. Si KO : log + retourne web_context inchangé, visual_analysis_data=None
 
-    `duration_hint` : durée vidéo en secondes (depuis video_info.get("duration")).
-    Permet la sélection ultra pour vidéos longues si VISUAL_ULTRA_ENABLED=True.
+    `duration_hint` : durée vidéo en secondes (depuis video_info.get("duration")) ;
+    elle fixe le coût Supadata et le nombre de relevés. `lang` : langue de la
+    synthèse, utilisée pour les descriptions visuelles.
 
     Renvoie (updated_web_context, visual_analysis_data).
     Le caller persist `visual_analysis_data` sur Summary.visual_analysis
     après save_summary().
 
     Best-effort — toute exception est attrapée et loggée (graceful degradation).
-
-    `duration_hint` (Option C) propagé depuis `video_info["duration"]` côté
-    router pour servir de 5ème fallback dans `extract_storyboard_frames`.
     """
     if not flag_enabled:
         return web_context, None
@@ -869,6 +846,7 @@ async def enrich_and_capture_visual(
             transcript_excerpt=(transcript_excerpt or "")[:8000],
             flag_enabled=True,
             duration_hint=duration_hint,
+            lang=lang,
         )
         if _visual.get("status") != STATUS_OK:
             logger.info(f"👁️ [{log_tag}] visual skipped: status={_visual.get('status')}")
@@ -897,6 +875,50 @@ async def enrich_and_capture_visual(
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+# Plafond du bloc « relevés horodatés » dans le prompt (~1 500 tokens).
+MAX_SCREEN_TEXT_PROMPT_CHARS = 6000
+
+_SOURCE_NOTES: Dict[str, str] = {
+    "supadata_extract": (
+        "la vidéo a été regardée image par image ; ces relevés décrivent ce qui est MONTRÉ "
+        "à l'écran, en complément de la transcription."
+    ),
+    "thumbnails_ocr": (
+        "texte lu (OCR) sur la vignette et sur quelques images publiques de la vidéo, "
+        "positions approximatives ; couverture visuelle partielle."
+    ),
+}
+
+
+def _format_clock(seconds: float) -> str:
+    total = max(0, int(seconds))
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours:d}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
+
+
+def _format_screen_entry(entry: Dict[str, Any]) -> str:
+    """Un relevé → `  • [01:30] « texte » — visuel` (position ≈ pour le repli vignettes)."""
+    text = str(entry.get("text") or "").strip()
+    visual = str(entry.get("visual") or "").strip()
+    if not text and not visual:
+        return ""
+
+    ts = entry.get("timestamp_s")
+    approx = bool(entry.get("approx"))
+    if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+        when = f"≈ {_format_clock(ts)}" if approx else _format_clock(ts)
+    elif entry.get("position_pct") is not None:
+        when = f"≈ {entry['position_pct']} % de la vidéo"
+    else:
+        when = "?"
+
+    body = f"« {text} »" if text else ""
+    if visual:
+        body = f"{body} — {visual}" if body else visual
+    return f"  • [{when}] {body}"
+
+
 def format_visual_context_for_prompt(visual_result: Dict[str, Any]) -> str:
     """
     Transforme un résultat de maybe_enrich_with_visual (status=ok) en bloc texte
@@ -913,12 +935,33 @@ def format_visual_context_for_prompt(visual_result: Dict[str, Any]) -> str:
     parts: list[str] = []
     parts.append("--- COUCHE VISUELLE (analyse multimodale) ---")
 
+    source_note = _SOURCE_NOTES.get(analysis.get("source") or "")
+    if source_note:
+        parts.append(f"Source : {source_note}")
+
     if analysis.get("visual_hook"):
         parts.append(f"Hook visuel : {analysis['visual_hook']}")
     if analysis.get("visual_structure"):
         parts.append(f"Structure dominante : {analysis['visual_structure']}")
     if analysis.get("summary_visual"):
         parts.append(f"Résumé visuel : {analysis['summary_visual']}")
+
+    screen_text = [e for e in (analysis.get("screen_text") or []) if isinstance(e, dict)]
+    if screen_text:
+        parts.append("Texte et images à l'écran (relevés horodatés) :")
+        used = 0
+        for entry in screen_text:
+            line = _format_screen_entry(entry)
+            if not line:
+                continue
+            if used + len(line) > MAX_SCREEN_TEXT_PROMPT_CHARS:
+                parts.append("  • … (relevés suivants omis)")
+                break
+            parts.append(line)
+            used += len(line)
+
+    if analysis.get("thumbnail_text"):
+        parts.append(f"Texte de la vignette : {analysis['thumbnail_text']}")
 
     moments = analysis.get("key_moments") or []
     if moments:
@@ -929,7 +972,8 @@ def format_visual_context_for_prompt(visual_result: Dict[str, Any]) -> str:
             mtype = m.get("type", "")
             parts.append(f"  • [{ts:.1f}s][{mtype}] {desc}")
 
-    if analysis.get("visible_text"):
+    # Analyses sans relevé horodaté (ancien format Pixtral) : texte brut.
+    if analysis.get("visible_text") and not screen_text and not analysis.get("thumbnail_text"):
         parts.append(f"Texte visible à l'écran : {analysis['visible_text']}")
 
     parts.append("--- FIN COUCHE VISUELLE ---")

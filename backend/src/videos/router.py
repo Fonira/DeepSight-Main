@@ -1513,23 +1513,20 @@ async def _analyze_video_background_v2(
             # 👁️ Phase 2 visual hook (V2) — enrich full_context + capture pour persist post-save
             _visual_analysis_data: Optional[Dict[str, Any]] = None
             if options.get("include_visual_analysis", True) and platform in ("youtube", "tiktok"):
+                from core.config import is_visual_analysis_enabled
+
                 from .visual_integration import enrich_and_capture_visual
 
-                _visual_flag_on = os.getenv("VISUAL_ANALYSIS_ENABLED", "false").strip().lower() in {
-                    "1",
-                    "true",
-                    "yes",
-                    "on",
-                }
                 full_context, _visual_analysis_data = await enrich_and_capture_visual(
                     db=session,
                     user_id=user_id,
                     url=url,
                     transcript_excerpt=transcript_to_analyze or "",
                     web_context=full_context or "",
-                    flag_enabled=_visual_flag_on,
+                    flag_enabled=is_visual_analysis_enabled(),
                     log_tag=f"VISUAL_V2 user={user_id}",
                     duration_hint=float(video_duration) if video_duration else None,
+                    lang=lang,
                 )
 
             if needs_chunk:
@@ -2450,23 +2447,20 @@ async def _analyze_video_background_v2_1(
             # 👁️ Phase 2 visual hook (V2.1) — enrich full_context + capture pour persist post-save
             _visual_analysis_data: Optional[Dict[str, Any]] = None
             if options.get("include_visual_analysis", True) and platform in ("youtube", "tiktok"):
+                from core.config import is_visual_analysis_enabled
+
                 from .visual_integration import enrich_and_capture_visual
 
-                _visual_flag_on = os.getenv("VISUAL_ANALYSIS_ENABLED", "false").strip().lower() in {
-                    "1",
-                    "true",
-                    "yes",
-                    "on",
-                }
                 full_context, _visual_analysis_data = await enrich_and_capture_visual(
                     db=session,
                     user_id=user_id,
                     url=url,
                     transcript_excerpt=transcript_to_analyze or "",
                     web_context=full_context or "",
-                    flag_enabled=_visual_flag_on,
+                    flag_enabled=is_visual_analysis_enabled(),
                     log_tag=f"VISUAL_V2.1 user={user_id}",
                     duration_hint=float(video_duration) if video_duration else None,
+                    lang=lang,
                 )
 
             if needs_chunk:
@@ -3315,7 +3309,7 @@ async def _analyze_video_background_v6(
             _long_video_result3 = None
 
             # ═══════════════════════════════════════════════════════════════════
-            # 🆕 PHASE 2 — VISUAL ANALYSIS ENRICHMENT (frames + Mistral Vision)
+            # 🆕 PHASE 2 — VISUAL ANALYSIS ENRICHMENT (Supadata Extract, repli vignettes + OCR Mistral)
             # Best-effort : si échec, on continue sans la couche visuelle.
             # ═══════════════════════════════════════════════════════════════════
             _visual_analysis_data: Optional[Dict[str, Any]] = None
@@ -3327,15 +3321,10 @@ async def _analyze_video_background_v6(
                         maybe_enrich_with_visual,
                     )
                     from sqlalchemy import select as _sel
+                    from core.config import is_visual_analysis_enabled
                     from db.database import User as _UserModel
 
-                    _visual_flag_on = os.getenv("VISUAL_ANALYSIS_ENABLED", "false").strip().lower() in {
-                        "1",
-                        "true",
-                        "yes",
-                        "on",
-                    }
-                    if _visual_flag_on:
+                    if is_visual_analysis_enabled():
                         _task_store[task_id]["progress"] = 50
                         _task_store[task_id]["message"] = "👁️ Analyse visuelle en cours..."
                         _user_q = await session.execute(_sel(_UserModel).where(_UserModel.id == user_id))
@@ -3348,6 +3337,7 @@ async def _analyze_video_background_v6(
                                 transcript_excerpt=(transcript_to_analyze or "")[:8000],
                                 flag_enabled=True,
                                 duration_hint=float(video_duration) if video_duration else None,
+                                lang=lang,
                             )
                             if _visual.get("status") == STATUS_OK:
                                 _visual_block = format_visual_context_for_prompt(_visual)

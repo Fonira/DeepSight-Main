@@ -38,3 +38,25 @@ def test_visual_analysis_available_follows_server_flag(monkeypatch, env_value, e
         monkeypatch.setenv("VISUAL_ANALYSIS_ENABLED", env_value)
 
     assert _user().model_dump()["visual_analysis_available"] is expected
+
+
+class _FakeSettings:
+    def __init__(self, *, is_production: bool):
+        self.is_production = is_production
+
+
+@pytest.mark.parametrize(
+    ("env_value", "is_production", "expected"),
+    [(None, True, True), (None, False, False), ("false", True, False), ("true", False, True)],
+)
+def test_visual_layer_on_by_default_in_production(monkeypatch, env_value, is_production, expected):
+    """Depuis 2026-12-01 la couche ne scrape plus : active par défaut en prod, coupable par l'env."""
+    from core import config
+
+    monkeypatch.setattr(config, "_settings", _FakeSettings(is_production=is_production))
+    if env_value is None:
+        monkeypatch.delenv("VISUAL_ANALYSIS_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("VISUAL_ANALYSIS_ENABLED", env_value)
+
+    assert config.is_visual_analysis_enabled() is expected

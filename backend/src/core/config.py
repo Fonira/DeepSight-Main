@@ -1090,11 +1090,17 @@ def is_mistral_agent_available() -> bool:
 
 
 def is_visual_analysis_enabled() -> bool:
-    """Couche visuelle (frames + Mistral Vision) activée sur ce serveur.
+    """Couche visuelle (Supadata Extract, repli vignettes + OCR Mistral) activée sur ce serveur.
 
-    Lu à chaque appel, comme le pipeline d'analyse (VISUAL_ANALYSIS_ENABLED).
+    Résolution, lue à chaque appel : variable d'env VISUAL_ANALYSIS_ENABLED si
+    elle est définie (kill switch : `false`), sinon activée en production
+    seulement. Depuis 2026-12-01 la couche ne scrape plus, donc elle peut
+    tourner par défaut sous PUBLIC_DATA_ONLY.
     """
-    return os.getenv("VISUAL_ANALYSIS_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+    raw = os.getenv("VISUAL_ANALYSIS_ENABLED")
+    if raw is not None and raw.strip():
+        return raw.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(getattr(_settings, "is_production", False))
 
 
 def is_semantic_search_v1_enabled() -> bool:

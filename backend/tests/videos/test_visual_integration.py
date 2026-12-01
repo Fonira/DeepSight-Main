@@ -4,7 +4,8 @@ Tests pour videos/visual_integration.py — Phase 2 backend integration.
 Couvre :
 - Helpers purs : _current_period, get_quota_for_plan, format_visual_context_for_prompt
 - can_consume : Free refusé, Expert OK illimité, Pro avec/sans quota dépassé
-- maybe_enrich_with_visual : flag off, not_youtube, plan_not_allowed, happy path
+- maybe_enrich_with_visual : flag off, not_supported, plan_not_allowed, Supadata Extract,
+  repli vignettes + OCR Mistral, durée via /v1/metadata (refonte 2026-12-01)
 - Mode ultra opt-in (Sprint C 2026-05-11) : grille adaptative + select_mode
 - Logs WARNING explicites sur tous les silent skips (Sprint C 2026-05-11)
 """
@@ -117,6 +118,61 @@ class TestFormatVisualContextForPrompt:
         assert "m7" in out
         assert "m8" not in out
 
+    def test_screen_text_timeline_supadata(self):
+        from videos.visual_integration import STATUS_OK, format_visual_context_for_prompt
+
+        result = {
+            "status": STATUS_OK,
+            "analysis": {
+                "source": "supadata_extract",
+                "summary_visual": "Slides commentées",
+                "screen_text": [
+                    {"timestamp_s": 0, "text": "Plan du cours", "visual": "Slide de titre"},
+                    {"timestamp_s": 95.0, "text": "", "visual": "Démonstration dans le terminal"},
+                    {"timestamp_s": 3725, "text": "Merci", "visual": ""},
+                ],
+                "visible_text": "Plan du cours | Merci",
+            },
+        }
+        out = format_visual_context_for_prompt(result)
+        assert "regardée image par image" in out
+        assert "Texte et images à l'écran (relevés horodatés) :" in out
+        assert "  • [00:00] « Plan du cours » — Slide de titre" in out
+        assert "  • [01:35] Démonstration dans le terminal" in out
+        assert "  • [1:02:05] « Merci »" in out
+        # Le texte brut n'est pas répété quand les relevés horodatés sont là.
+        assert "Texte visible à l'écran" not in out
+
+    def test_thumbnails_fallback_block(self):
+        from videos.visual_integration import STATUS_OK, format_visual_context_for_prompt
+
+        result = {
+            "status": STATUS_OK,
+            "analysis": {
+                "source": "thumbnails_ocr",
+                "thumbnail_text": "TITRE CHOC",
+                "screen_text": [
+                    {"timestamp_s": 100.0, "position_pct": 25, "text": "Slide 1", "visual": "", "approx": True},
+                    {"timestamp_s": None, "position_pct": 50, "text": "Slide 2", "visual": "", "approx": True},
+                ],
+                "visible_text": "TITRE CHOC | Slide 1 | Slide 2",
+            },
+        }
+        out = format_visual_context_for_prompt(result)
+        assert "couverture visuelle partielle" in out
+        assert "  • [≈ 01:40] « Slide 1 »" in out
+        assert "  • [≈ 50 % de la vidéo] « Slide 2 »" in out
+        assert "Texte de la vignette : TITRE CHOC" in out
+        assert "Texte visible à l'écran" not in out
+
+    def test_screen_text_block_is_bounded(self):
+        from videos import visual_integration as vi
+
+        entries = [{"timestamp_s": float(i), "text": "x" * 500, "visual": ""} for i in range(100)]
+        out = vi.format_visual_context_for_prompt({"status": vi.STATUS_OK, "analysis": {"screen_text": entries}})
+        assert "(relevés suivants omis)" in out
+        assert len(out) < vi.MAX_SCREEN_TEXT_PROMPT_CHARS + 1000
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # 🚦 can_consume — plan gating + quota
@@ -207,6 +263,65 @@ class TestCanConsume:
         assert reason == STATUS_OK
 
 
+# Résultats types des deux sources de la couche visuelle.
+SUPADATA_ANALYSIS = {
+    "visual_hook": "Titre plein écran",
+    "visual_structure": "slides",
+    "key_moments": [],
+    "visible_text": "Plan du cours | 1. Définitions",
+    "visual_seo_indicators": {},
+    "summary_visual": "Slides commentées",
+    "model_used": "supadata-extract",
+    "frames_analyzed": 2,
+    "frames_downsampled": False,
+    "screen_text": [
+        {"timestamp_s": 0.0, "text": "Plan du cours", "visual": "Slide de titre"},
+        {"timestamp_s": 30.0, "text": "1. Définitions", "visual": "Slide à puces"},
+    ],
+    "source": "supadata_extract",
+}
+
+THUMBS_ANALYSIS = {
+    "visual_hook": "",
+    "visual_structure": "",
+    "key_moments": [],
+    "visible_text": "TITRE CHOC",
+    "visual_seo_indicators": {},
+    "summary_visual": "Analyse visuelle partielle",
+    "model_used": "mistral-ocr-latest",
+    "frames_analyzed": 4,
+    "frames_downsampled": False,
+    "screen_text": [],
+    "thumbnail_text": "TITRE CHOC",
+    "source": "thumbnails_ocr",
+}
+
+
+def _patch_sources(monkeypatch, *, supadata=(None, "too_long", 0), thumbs=(None, "no_text"), metadata_duration=None):
+    """Remplace Supadata Extract, le repli vignettes et /v1/metadata ; renvoie les appels reçus."""
+    from videos import visual_integration as vi
+
+    calls = {"supadata": [], "thumbs": [], "metadata": []}
+
+    async def fake_supadata(url, **kwargs):
+        calls["supadata"].append({"url": url, **kwargs})
+        return supadata
+
+    async def fake_thumbs(url, **kwargs):
+        calls["thumbs"].append({"url": url, **kwargs})
+        return thumbs
+
+    async def fake_metadata(url, **kwargs):
+        calls["metadata"].append(url)
+        return metadata_duration
+
+    monkeypatch.setattr(vi, "run_supadata_extract", fake_supadata)
+    monkeypatch.setattr(vi, "run_thumbnails_ocr", fake_thumbs)
+    monkeypatch.setattr(vi, "fetch_duration_via_metadata", fake_metadata)
+    monkeypatch.setattr(vi, "is_supadata_visual_enabled", lambda: True)
+    return calls
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # 🔌 maybe_enrich_with_visual — failure & happy paths
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -270,91 +385,156 @@ class TestMaybeEnrichWithVisual:
 
     @pytest.mark.asyncio
     async def test_extract_failed(self, monkeypatch):
+        """Supadata inutilisable et aucun texte sur les vignettes → EXTRACT_FAILED."""
         from videos import visual_integration as vi
         from videos.visual_integration import STATUS_EXTRACT_FAILED
 
-        db = AsyncMock()
-        user = _make_user("expert")
-
-        async def fake_extract(*args, **kwargs):
-            return None
-
-        monkeypatch.setattr(vi, "extract_storyboard_frames", fake_extract)
+        _patch_sources(monkeypatch, supadata=(None, "too_long", 0), thumbs=(None, "no_text"))
 
         result = await vi.maybe_enrich_with_visual(
-            db, user, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+            AsyncMock(),
+            _make_user("expert"),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            duration_hint=7200.0,
         )
+
         assert result["status"] == STATUS_EXTRACT_FAILED
         assert result["video_id"] == "dQw4w9WgXcQ"
+        assert result["supadata_reason"] == "too_long"
+        assert result["fallback_reason"] == "no_text"
 
     @pytest.mark.asyncio
-    async def test_happy_path(self, monkeypatch):
-        """Expert plan → mode='expert', credits=3, max_frames_cap=64."""
+    async def test_happy_path_supadata(self, monkeypatch):
+        """Supadata Extract OK → STATUS_OK, pas de repli, quota incrémenté."""
         from videos import visual_integration as vi
         from videos.visual_integration import STATUS_OK
-        from videos.frame_extractor import FrameExtractionResult
-        from videos.visual_analyzer import VisualAnalysis
 
-        db = _make_db_with_no_quota_row()
-        user = _make_user("expert")
-
-        fake_extraction = FrameExtractionResult(
-            workdir="/tmp/fake",
-            frame_paths=["/tmp/fake/f1.jpg", "/tmp/fake/f2.jpg"],
-            frame_timestamps=[1.0, 2.0],
-            duration_s=120.0,
-            fps_used=0.5,
-            frame_count=2,
-            width=320,
-            long_video_warning=False,
-        )
-
-        extract_kwargs = {}
-
-        async def fake_extract(*args, **kwargs):
-            extract_kwargs.update(kwargs)
-            return fake_extraction
-
-        fake_extraction.cleanup = MagicMock()
-
-        analyze_kwargs = {}
-
-        async def fake_analyze(*args, **kwargs):
-            analyze_kwargs.update(kwargs)
-            return VisualAnalysis(
-                visual_hook="hook visuel test",
-                visual_structure="talking_head",
-                key_moments=[{"timestamp_s": 1.0, "description": "x", "type": "hook"}],
-                visible_text="text",
-                summary_visual="résumé test",
-                model_used="pixtral-large-2411",
-                frames_analyzed=2,
-                frames_downsampled=False,
-            )
-
-        monkeypatch.setattr(vi, "extract_storyboard_frames", fake_extract)
-        monkeypatch.setattr(vi, "analyze_frames", fake_analyze)
+        calls = _patch_sources(monkeypatch, supadata=(SUPADATA_ANALYSIS, "ok", 50))
 
         result = await vi.maybe_enrich_with_visual(
-            db,
-            user,
+            _make_db_with_no_quota_row(),
+            _make_user("expert"),
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            transcript_excerpt="Hello world",
+            duration_hint=600.0,
         )
 
         assert result["status"] == STATUS_OK
         assert result["video_id"] == "dQw4w9WgXcQ"
         assert result["platform"] == "youtube"
-        assert result["visual_mode"] == "expert"
+        assert result["visual_mode"] == "supadata_extract"
         assert result["frame_count"] == 2
-        assert result["model_used"] == "pixtral-large-2411"
-        assert result["credits_consumed"] == 3
-        assert result["analysis"]["visual_structure"] == "talking_head"
+        assert result["model_used"] == "supadata-extract"
+        assert result["duration_s"] == 600.0
+        assert result["supadata_credits"] == 50
+        assert result["quota_count_after"] == 1
+        assert result["analysis"] is SUPADATA_ANALYSIS
         assert "elapsed_s" in result
-        # Mode 'expert' propagé à l'extraction storyboard et au cap analyzer
-        assert extract_kwargs.get("mode") == "expert"
-        assert analyze_kwargs.get("max_frames_cap") == 64
-        fake_extraction.cleanup.assert_called_once()
+        supadata_call = calls["supadata"][0]
+        assert supadata_call["url"] == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        assert supadata_call["duration_s"] == 600.0
+        assert supadata_call["plan"] == "expert"
+        assert supadata_call["lang"] == "fr"
+        assert calls["thumbs"] == []
+        assert calls["metadata"] == []  # durée connue : pas d'appel /v1/metadata
+
+    @pytest.mark.asyncio
+    async def test_fallback_to_thumbnails_ocr(self, monkeypatch):
+        """Supadata refusé (réserve de crédits) → vignettes + OCR Mistral."""
+        from videos import visual_integration as vi
+        from videos.visual_integration import STATUS_OK
+
+        calls = _patch_sources(monkeypatch, supadata=(None, "credit_reserve", 0), thumbs=(THUMBS_ANALYSIS, "ok"))
+
+        result = await vi.maybe_enrich_with_visual(
+            _make_db_with_no_quota_row(),
+            _make_user("pro"),
+            "https://youtu.be/dQw4w9WgXcQ",
+            duration_hint=300.0,
+            lang="en",
+        )
+
+        assert result["status"] == STATUS_OK
+        assert result["visual_mode"] == "thumbnails_ocr"
+        assert result["supadata_reason"] == "credit_reserve"
+        assert result["model_used"] == "mistral-ocr-latest"
+        thumbs_call = calls["thumbs"][0]
+        assert thumbs_call["url"] == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        assert thumbs_call["platform"] == "youtube"
+        assert thumbs_call["video_id"] == "dQw4w9WgXcQ"
+        assert thumbs_call["duration_s"] == 300.0
+        assert thumbs_call["lang"] == "en"
+
+    @pytest.mark.asyncio
+    async def test_shorts_url_is_canonicalized(self, monkeypatch):
+        from videos import visual_integration as vi
+
+        calls = _patch_sources(monkeypatch, supadata=(SUPADATA_ANALYSIS, "ok", 5))
+
+        await vi.maybe_enrich_with_visual(
+            _make_db_with_no_quota_row(),
+            _make_user("expert"),
+            "https://www.youtube.com/shorts/dQw4w9WgXcQ?feature=share",
+            duration_hint=40.0,
+        )
+
+        assert calls["supadata"][0]["url"] == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+
+    @pytest.mark.asyncio
+    async def test_duration_fetched_when_hint_missing(self, monkeypatch):
+        """Sans durée amont → GET /v1/metadata, puis la durée part à Supadata."""
+        from videos import visual_integration as vi
+
+        calls = _patch_sources(monkeypatch, supadata=(SUPADATA_ANALYSIS, "ok", 30), metadata_duration=321.0)
+
+        result = await vi.maybe_enrich_with_visual(
+            _make_db_with_no_quota_row(), _make_user("expert"), "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        )
+
+        assert calls["metadata"] == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"]
+        assert calls["supadata"][0]["duration_s"] == 321.0
+        assert result["duration_s"] == 321.0
+
+    @pytest.mark.asyncio
+    async def test_unknown_duration_passes_none(self, monkeypatch):
+        """Durée introuvable → Supadata reçoit None (il refuse) et le repli tourne quand même."""
+        from videos import visual_integration as vi
+
+        calls = _patch_sources(
+            monkeypatch,
+            supadata=(None, "unknown_duration", 0),
+            thumbs=(THUMBS_ANALYSIS, "ok"),
+            metadata_duration=None,
+        )
+
+        result = await vi.maybe_enrich_with_visual(
+            _make_db_with_no_quota_row(),
+            _make_user("expert"),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            duration_hint=0,
+        )
+
+        assert calls["supadata"][0]["duration_s"] is None
+        assert calls["thumbs"][0]["duration_s"] is None
+        assert result["visual_mode"] == "thumbnails_ocr"
+        assert result["duration_s"] is None
+
+    @pytest.mark.asyncio
+    async def test_metadata_skipped_when_supadata_disabled(self, monkeypatch):
+        from videos import visual_integration as vi
+
+        calls = _patch_sources(
+            monkeypatch,
+            supadata=(None, "disabled", 0),
+            thumbs=(THUMBS_ANALYSIS, "ok"),
+            metadata_duration=99.0,
+        )
+        monkeypatch.setattr(vi, "is_supadata_visual_enabled", lambda: False)
+
+        await vi.maybe_enrich_with_visual(
+            _make_db_with_no_quota_row(), _make_user("expert"), "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        )
+
+        assert calls["metadata"] == []
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -403,108 +583,56 @@ class TestDetectVisualPlatform:
 # 🎵 maybe_enrich_with_visual — branche TikTok
 # ═══════════════════════════════════════════════════════════════════════════════
 
+TIKTOK_URL = "https://www.tiktok.com/@khaby.lame/video/7459716872551976210"
+
 
 class TestMaybeEnrichWithVisualTiktok:
     @pytest.mark.asyncio
     async def test_tiktok_extract_failed(self, monkeypatch):
-        """Si _extract_tiktok_visual_frames retourne None (download/ffmpeg KO) → EXTRACT_FAILED."""
+        """Supadata échoue et pas de couverture lisible → EXTRACT_FAILED, crédits tracés."""
         from videos import visual_integration as vi
         from videos.visual_integration import STATUS_EXTRACT_FAILED
 
-        db = AsyncMock()
-        user = _make_user("expert")
+        _patch_sources(monkeypatch, supadata=(None, "job_failed:invalid-request", 5), thumbs=(None, "no_images"))
 
-        async def fake_tiktok_extract(*args, **kwargs):
-            return None
+        result = await vi.maybe_enrich_with_visual(AsyncMock(), _make_user("expert"), TIKTOK_URL, duration_hint=30.0)
 
-        monkeypatch.setattr(vi, "_extract_tiktok_visual_frames", fake_tiktok_extract)
-
-        result = await vi.maybe_enrich_with_visual(
-            db, user, "https://www.tiktok.com/@khaby.lame/video/7459716872551976210"
-        )
         assert result["status"] == STATUS_EXTRACT_FAILED
         assert result["platform"] == "tiktok"
+        assert result["video_id"] == "7459716872551976210"
+        assert result["supadata_credits"] == 5
 
     @pytest.mark.asyncio
     async def test_tiktok_happy_path(self, monkeypatch):
-        """TikTok download + frame extraction OK → analyse Mistral → STATUS_OK avec platform=tiktok."""
+        """TikTok : l'URL d'origine part telle quelle à Supadata."""
         from videos import visual_integration as vi
         from videos.visual_integration import STATUS_OK
-        from videos.frame_extractor import FrameExtractionResult
-        from videos.visual_analyzer import VisualAnalysis
 
-        db = _make_db_with_no_quota_row()
-        user = _make_user("expert")
-
-        fake_extraction = FrameExtractionResult(
-            workdir="/tmp/fake_tk",
-            frame_paths=["/tmp/fake_tk/f1.jpg", "/tmp/fake_tk/f2.jpg", "/tmp/fake_tk/f3.jpg"],
-            frame_timestamps=[0.5, 5.0, 12.0],
-            duration_s=15.0,
-            fps_used=0.2,
-            frame_count=3,
-            width=512,
-            long_video_warning=False,
-        )
-        fake_extraction.cleanup = MagicMock()
-
-        async def fake_tiktok_extract(*args, **kwargs):
-            return fake_extraction
-
-        async def fake_analyze(*args, **kwargs):
-            return VisualAnalysis(
-                visual_hook="Plan TikTok punchy",
-                visual_structure="vertical_pov",
-                key_moments=[{"timestamp_s": 0.5, "description": "Reveal", "type": "hook"}],
-                visible_text="learnfromkhaby",
-                summary_visual="Vidéo verticale comique sans dialogue",
-                model_used="pixtral-large-2411",
-                frames_analyzed=3,
-                frames_downsampled=False,
-            )
-
-        monkeypatch.setattr(vi, "_extract_tiktok_visual_frames", fake_tiktok_extract)
-        monkeypatch.setattr(vi, "analyze_frames", fake_analyze)
+        calls = _patch_sources(monkeypatch, supadata=(SUPADATA_ANALYSIS, "ok", 5))
 
         result = await vi.maybe_enrich_with_visual(
-            db,
-            user,
-            "https://www.tiktok.com/@khaby.lame/video/7459716872551976210",
-            transcript_excerpt="(comédie silencieuse)",
+            _make_db_with_no_quota_row(), _make_user("expert"), TIKTOK_URL, duration_hint=15.0
         )
 
         assert result["status"] == STATUS_OK
         assert result["platform"] == "tiktok"
-        assert result["frame_count"] == 3
-        assert result["model_used"] == "pixtral-large-2411"
-        assert result["analysis"]["visual_structure"] == "vertical_pov"
-        fake_extraction.cleanup.assert_called_once()
+        assert result["visual_mode"] == "supadata_extract"
+        assert calls["supadata"][0]["url"] == TIKTOK_URL
 
     @pytest.mark.asyncio
-    async def test_tiktok_extract_uses_id_from_url(self, monkeypatch):
-        """Vérifie que l'extraction reçoit bien l'ID vidéo TikTok depuis l'URL."""
+    async def test_tiktok_fallback_uses_platform_and_id(self, monkeypatch):
         from videos import visual_integration as vi
 
-        db = AsyncMock()
-        user = _make_user("expert")
-
-        captured = {}
-
-        async def fake_tiktok_extract(url, video_id, *, mode="default", log_tag=""):
-            captured["url"] = url
-            captured["video_id"] = video_id
-            captured["mode"] = mode
-            return None  # Trigger EXTRACT_FAILED, peu importe ici
-
-        monkeypatch.setattr(vi, "_extract_tiktok_visual_frames", fake_tiktok_extract)
+        calls = _patch_sources(monkeypatch, supadata=(None, "too_long", 0), thumbs=(THUMBS_ANALYSIS, "ok"))
 
         await vi.maybe_enrich_with_visual(
-            db, user, "https://www.tiktok.com/@khaby.lame/video/7459716872551976210"
+            _make_db_with_no_quota_row(), _make_user("pro"), TIKTOK_URL, duration_hint=1500.0
         )
 
-        assert captured["url"] == "https://www.tiktok.com/@khaby.lame/video/7459716872551976210"
-        assert captured["video_id"] == "7459716872551976210"
-        assert captured["mode"] == "expert"  # User Expert → mode expert propagé
+        thumbs_call = calls["thumbs"][0]
+        assert thumbs_call["url"] == TIKTOK_URL
+        assert thumbs_call["platform"] == "tiktok"
+        assert thumbs_call["video_id"] == "7459716872551976210"
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -541,96 +669,19 @@ class TestVisualModeByPlan:
         assert VISUAL_CREDITS_COST == VISUAL_CREDITS_COST_BY_MODE["default"]
 
     @pytest.mark.asyncio
-    async def test_pro_uses_default_mode_and_low_cap(self, monkeypatch):
-        """Pro plan → mode='default', credits=2, max_frames_cap=24."""
+    @pytest.mark.parametrize("plan", ["pro", "starter", "expert"])
+    async def test_user_plan_passed_to_supadata(self, monkeypatch, plan):
+        """Le plan part tel quel : visual_supadata en déduit les plafonds (durée, relevés)."""
         from videos import visual_integration as vi
-        from videos.visual_integration import STATUS_OK
-        from videos.frame_extractor import FrameExtractionResult
-        from videos.visual_analyzer import VisualAnalysis
 
-        db = _make_db_with_no_quota_row()
-        user = _make_user("pro")
+        calls = _patch_sources(monkeypatch, supadata=(SUPADATA_ANALYSIS, "ok", 5))
+        db = _make_db_with_quota(count_value=10)  # sous le quota Pro de 30
 
-        fake_extraction = FrameExtractionResult(
-            workdir="/tmp/fake_pro",
-            frame_paths=["/tmp/fake_pro/f1.jpg"],
-            frame_timestamps=[0.5],
-            duration_s=60.0,
-            fps_used=0.2,
-            frame_count=1,
-            width=320,
-            long_video_warning=False,
-        )
-        fake_extraction.cleanup = MagicMock()
-
-        extract_kwargs = {}
-        analyze_kwargs = {}
-
-        async def fake_extract(*args, **kwargs):
-            extract_kwargs.update(kwargs)
-            return fake_extraction
-
-        async def fake_analyze(*args, **kwargs):
-            analyze_kwargs.update(kwargs)
-            return VisualAnalysis(
-                visual_hook="pro hook",
-                visual_structure="talking_head",
-                model_used="pixtral-large-2411",
-                frames_analyzed=1,
-            )
-
-        monkeypatch.setattr(vi, "extract_storyboard_frames", fake_extract)
-        monkeypatch.setattr(vi, "analyze_frames", fake_analyze)
-
-        result = await vi.maybe_enrich_with_visual(
-            db, user, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        await vi.maybe_enrich_with_visual(
+            db, _make_user(plan), "https://www.youtube.com/watch?v=dQw4w9WgXcQ", duration_hint=60.0
         )
 
-        assert result["status"] == STATUS_OK
-        assert result["visual_mode"] == "default"
-        assert result["credits_consumed"] == 2
-        assert extract_kwargs.get("mode") == "default"
-        assert analyze_kwargs.get("max_frames_cap") == 24
-
-    @pytest.mark.asyncio
-    async def test_legacy_starter_uses_default_mode(self, monkeypatch):
-        """Plan legacy 'starter' (pré-pricing v2) → mode='default'."""
-        from videos import visual_integration as vi
-        from videos.visual_integration import STATUS_OK
-        from videos.frame_extractor import FrameExtractionResult
-        from videos.visual_analyzer import VisualAnalysis
-
-        db = _make_db_with_quota(count_value=10)  # sous quota 30
-        user = _make_user("starter")
-
-        fake_extraction = FrameExtractionResult(
-            workdir="/tmp/fake_starter",
-            frame_paths=["/tmp/fake_starter/f1.jpg"],
-            frame_timestamps=[0.5],
-            duration_s=30.0,
-            fps_used=0.2,
-            frame_count=1,
-            width=320,
-            long_video_warning=False,
-        )
-        fake_extraction.cleanup = MagicMock()
-
-        async def fake_extract(*args, **kwargs):
-            return fake_extraction
-
-        async def fake_analyze(*args, **kwargs):
-            return VisualAnalysis(model_used="pixtral-large-2411", frames_analyzed=1)
-
-        monkeypatch.setattr(vi, "extract_storyboard_frames", fake_extract)
-        monkeypatch.setattr(vi, "analyze_frames", fake_analyze)
-
-        result = await vi.maybe_enrich_with_visual(
-            db, user, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-        )
-
-        assert result["status"] == STATUS_OK
-        assert result["visual_mode"] == "default"
-        assert result["credits_consumed"] == 2
+        assert calls["supadata"][0]["plan"] == plan
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -752,111 +803,6 @@ class TestSelectModeForPlanUltra:
         assert ULTRA_MIN_DURATION_S == 7200.0
 
 
-class TestMaybeEnrichUltraPath:
-    """Bout-en-bout du flow avec mode ultra activé."""
-
-    @pytest.mark.asyncio
-    async def test_ultra_propagates_to_extraction_and_analyzer(self, monkeypatch):
-        """Plan Expert + vidéo 3h + flag ON + duration_hint → mode='ultra', cap=96, credits=4."""
-        monkeypatch.setattr("core.config.VISUAL_ULTRA_ENABLED", True, raising=False)
-        from videos import visual_integration as vi
-        from videos.visual_integration import STATUS_OK
-        from videos.frame_extractor import FrameExtractionResult
-        from videos.visual_analyzer import VisualAnalysis
-
-        db = _make_db_with_no_quota_row()
-        user = _make_user("expert")
-
-        fake_extraction = FrameExtractionResult(
-            workdir="/tmp/fake_ultra",
-            frame_paths=[f"/tmp/fake_ultra/f{i}.jpg" for i in range(10)],
-            frame_timestamps=[float(i * 1080) for i in range(10)],
-            duration_s=10800.0,
-            fps_used=0.001,
-            frame_count=10,
-            width=320,
-            long_video_warning=True,
-        )
-        fake_extraction.cleanup = MagicMock()
-
-        extract_kwargs = {}
-        analyze_kwargs = {}
-
-        async def fake_extract(*args, **kwargs):
-            extract_kwargs.update(kwargs)
-            return fake_extraction
-
-        async def fake_analyze(*args, **kwargs):
-            analyze_kwargs.update(kwargs)
-            return VisualAnalysis(
-                visual_hook="ultra hook",
-                visual_structure="long_lecture",
-                model_used="pixtral-large-2411",
-                frames_analyzed=10,
-            )
-
-        monkeypatch.setattr(vi, "extract_storyboard_frames", fake_extract)
-        monkeypatch.setattr(vi, "analyze_frames", fake_analyze)
-
-        result = await vi.maybe_enrich_with_visual(
-            db,
-            user,
-            "https://www.youtube.com/watch?v=longvideoid1",
-            duration_hint=10800.0,
-        )
-
-        assert result["status"] == STATUS_OK
-        assert result["visual_mode"] == "ultra"
-        assert result["credits_consumed"] == 4
-        assert extract_kwargs.get("mode") == "ultra"
-        assert analyze_kwargs.get("max_frames_cap") == 96
-
-    @pytest.mark.asyncio
-    async def test_no_duration_hint_falls_back_to_expert(self, monkeypatch):
-        """Pas de duration_hint → expert (pas ultra) même si flag ON."""
-        monkeypatch.setattr("core.config.VISUAL_ULTRA_ENABLED", True, raising=False)
-        from videos import visual_integration as vi
-        from videos.visual_integration import STATUS_OK
-        from videos.frame_extractor import FrameExtractionResult
-        from videos.visual_analyzer import VisualAnalysis
-
-        db = _make_db_with_no_quota_row()
-        user = _make_user("expert")
-
-        fake_extraction = FrameExtractionResult(
-            workdir="/tmp/fake_no_hint",
-            frame_paths=["/tmp/fake_no_hint/f1.jpg"],
-            frame_timestamps=[0.0],
-            duration_s=10800.0,
-            fps_used=0.001,
-            frame_count=1,
-            width=320,
-            long_video_warning=True,
-        )
-        fake_extraction.cleanup = MagicMock()
-
-        extract_kwargs = {}
-
-        async def fake_extract(*args, **kwargs):
-            extract_kwargs.update(kwargs)
-            return fake_extraction
-
-        async def fake_analyze(*args, **kwargs):
-            return VisualAnalysis(model_used="pixtral-large-2411", frames_analyzed=1)
-
-        monkeypatch.setattr(vi, "extract_storyboard_frames", fake_extract)
-        monkeypatch.setattr(vi, "analyze_frames", fake_analyze)
-
-        result = await vi.maybe_enrich_with_visual(
-            db, user, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-        )
-
-        assert result["status"] == STATUS_OK
-        assert result["visual_mode"] == "expert"
-        assert result["credits_consumed"] == 3
-        assert extract_kwargs.get("mode") == "expert"
-
-
 # ═══════════════════════════════════════════════════════════════════════════════
 # 📢 Logs WARNING explicites sur tous les silent skips (Sprint C 2026-05-11)
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -931,112 +877,40 @@ class TestSilentSkipsLogWarning:
         from videos import visual_integration as vi
         from videos.visual_integration import STATUS_EXTRACT_FAILED
 
-        db = AsyncMock()
-        user = _make_user("expert")
-
-        async def fake_extract(*args, **kwargs):
-            return None
-
-        monkeypatch.setattr(vi, "extract_storyboard_frames", fake_extract)
+        _patch_sources(monkeypatch, supadata=(None, "balance_unavailable", 0), thumbs=(None, "download_failed"))
 
         with caplog.at_level(logging.WARNING, logger="videos.visual_integration"):
             result = await vi.maybe_enrich_with_visual(
-                db, user, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+                AsyncMock(),
+                _make_user("expert"),
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                duration_hint=60.0,
             )
         assert result["status"] == STATUS_EXTRACT_FAILED
+        warnings = [rec.message for rec in caplog.records if rec.levelno == logging.WARNING]
         assert any(
-            "reason=extract_failed" in rec.message
-            for rec in caplog.records
-            if rec.levelno == logging.WARNING
+            "reason=extract_failed" in m and "supadata=balance_unavailable" in m and "fallback=download_failed" in m
+            for m in warnings
         )
 
     @pytest.mark.asyncio
-    async def test_vision_failed_includes_error_field_and_logs(
-        self, caplog, monkeypatch
-    ):
-        """analyze_frames retourne None → STATUS_VISION_FAILED + dict contient
-        'frames_attempted' et 'error' + WARNING explicite."""
+    async def test_supadata_skip_logs_reason_before_fallback(self, caplog, monkeypatch):
+        """Chaque repli vers les vignettes est tracé avec la raison Supadata."""
         from videos import visual_integration as vi
-        from videos.visual_integration import STATUS_VISION_FAILED
-        from videos.frame_extractor import FrameExtractionResult
+        from videos.visual_integration import STATUS_OK
 
-        db = _make_db_with_no_quota_row()
-        user = _make_user("expert")
-
-        fake_extraction = FrameExtractionResult(
-            workdir="/tmp/fake_vf",
-            frame_paths=["/tmp/fake_vf/f1.jpg", "/tmp/fake_vf/f2.jpg"],
-            frame_timestamps=[1.0, 2.0],
-            duration_s=120.0,
-            fps_used=0.5,
-            frame_count=2,
-            width=320,
-            long_video_warning=False,
-        )
-        fake_extraction.cleanup = MagicMock()
-
-        async def fake_extract(*args, **kwargs):
-            return fake_extraction
-
-        async def fake_analyze(*args, **kwargs):
-            return None
-
-        monkeypatch.setattr(vi, "extract_storyboard_frames", fake_extract)
-        monkeypatch.setattr(vi, "analyze_frames", fake_analyze)
+        _patch_sources(monkeypatch, supadata=(None, "credit_reserve", 0), thumbs=(THUMBS_ANALYSIS, "ok"))
 
         with caplog.at_level(logging.WARNING, logger="videos.visual_integration"):
             result = await vi.maybe_enrich_with_visual(
-                db, user, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+                _make_db_with_no_quota_row(),
+                _make_user("expert"),
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                duration_hint=60.0,
             )
-
-        assert result["status"] == STATUS_VISION_FAILED
-        assert result["frames_attempted"] == 2
-        assert result["error"] == "all_batches_failed"
+        assert result["status"] == STATUS_OK
         assert any(
-            "reason=vision_failed" in rec.message
+            "Supadata Extract skipped: reason=credit_reserve" in rec.message
             for rec in caplog.records
             if rec.levelno == logging.WARNING
         )
-
-    @pytest.mark.asyncio
-    async def test_vision_raised_exception_includes_error_message(
-        self, caplog, monkeypatch
-    ):
-        """analyze_frames lève une exception → capturée + propagée dans le dict."""
-        from videos import visual_integration as vi
-        from videos.visual_integration import STATUS_VISION_FAILED
-        from videos.frame_extractor import FrameExtractionResult
-
-        db = _make_db_with_no_quota_row()
-        user = _make_user("expert")
-
-        fake_extraction = FrameExtractionResult(
-            workdir="/tmp/fake_ex",
-            frame_paths=["/tmp/fake_ex/f1.jpg"],
-            frame_timestamps=[0.5],
-            duration_s=10.0,
-            fps_used=0.1,
-            frame_count=1,
-            width=320,
-            long_video_warning=False,
-        )
-        fake_extraction.cleanup = MagicMock()
-
-        async def fake_extract(*args, **kwargs):
-            return fake_extraction
-
-        async def fake_analyze(*args, **kwargs):
-            raise RuntimeError("Mistral 503 retry exhausted")
-
-        monkeypatch.setattr(vi, "extract_storyboard_frames", fake_extract)
-        monkeypatch.setattr(vi, "analyze_frames", fake_analyze)
-
-        with caplog.at_level(logging.WARNING, logger="videos.visual_integration"):
-            result = await vi.maybe_enrich_with_visual(
-                db, user, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-            )
-
-        assert result["status"] == STATUS_VISION_FAILED
-        assert "Mistral 503" in result.get("error", "")
-        assert result["frames_attempted"] == 1
-        fake_extraction.cleanup.assert_called_once()
