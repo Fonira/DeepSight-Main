@@ -23,6 +23,15 @@ import {
 import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize } from "@/theme/typography";
 
+/** Mot à taper pour supprimer un compte Google / Apple / Facebook (sans mot de passe choisi). */
+const DELETE_CONFIRMATION_WORD = "SUPPRIMER";
+
+const PROVIDER_LABELS: Record<string, string> = {
+  google: "Google",
+  apple: "Apple",
+  facebook: "Facebook",
+};
+
 export const AccountSection: React.FC = () => {
   const { colors } = useTheme();
   const { user, logout, refreshUser } = useAuth();
@@ -49,7 +58,15 @@ export const AccountSection: React.FC = () => {
 
   // Delete account
   const [deletePassword, setDeletePassword] = useState("");
+  const [deleteConfirmation, setDeleteConfirmation] = useState("");
   const [deleteLoading, setDeleteLoading] = useState(false);
+
+  // Compte relié à Google / Apple / Facebook : pas de mot de passe choisi,
+  // la suppression se confirme en tapant SUPPRIMER.
+  const linkedProviders = (user?.auth_providers ?? []).filter(
+    (provider) => provider in PROVIDER_LABELS,
+  );
+  const isSocialAccount = linkedProviders.length > 0;
 
   const openSheet = (type: "profile" | "password" | "delete") => {
     setActiveSheet(type);
@@ -65,6 +82,9 @@ export const AccountSection: React.FC = () => {
       setPasswordError("");
     } else {
       setDeletePassword("");
+      setDeleteConfirmation("");
+      // Rafraîchit `auth_providers` (comptes connectés avant cette version).
+      refreshUser(true).catch(() => undefined);
     }
     sheetRef.current?.snapToIndex(0);
   };
@@ -135,13 +155,26 @@ export const AccountSection: React.FC = () => {
   };
 
   const handleConfirmDelete = async () => {
-    if (!deletePassword) {
+    const confirmedByWord =
+      deleteConfirmation.trim().toUpperCase() === DELETE_CONFIRMATION_WORD;
+    if (isSocialAccount && !confirmedByWord) {
+      Alert.alert(
+        "Erreur",
+        `Tape ${DELETE_CONFIRMATION_WORD} pour confirmer la suppression.`,
+      );
+      return;
+    }
+    if (!isSocialAccount && !deletePassword) {
       Alert.alert("Erreur", "Le mot de passe est requis pour confirmer.");
       return;
     }
     setDeleteLoading(true);
     try {
-      await authApi.deleteAccount(deletePassword);
+      if (isSocialAccount) {
+        await authApi.deleteAccount(undefined, DELETE_CONFIRMATION_WORD);
+      } else {
+        await authApi.deleteAccount(deletePassword);
+      }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       sheetRef.current?.close();
       await logout();
@@ -345,20 +378,53 @@ export const AccountSection: React.FC = () => {
               <Text style={[styles.sheetTitle, { color: colors.accentError }]}>
                 Supprimer le compte
               </Text>
-              <Text
-                style={[styles.deleteWarning, { color: colors.textSecondary }]}
-              >
-                Confirme en saisissant ton mot de passe. Cette action est
-                irréversible.
-              </Text>
-              <TextInput
-                style={inputStyle}
-                value={deletePassword}
-                onChangeText={setDeletePassword}
-                placeholder="Ton mot de passe"
-                placeholderTextColor={colors.textMuted}
-                secureTextEntry
-              />
+              {isSocialAccount ? (
+                <>
+                  <Text
+                    style={[
+                      styles.deleteWarning,
+                      { color: colors.textSecondary },
+                    ]}
+                  >
+                    Ton compte est relié à{" "}
+                    {linkedProviders
+                      .map((provider) => PROVIDER_LABELS[provider])
+                      .join(" / ")}
+                    . Tape {DELETE_CONFIRMATION_WORD} pour confirmer. Cette
+                    action est irréversible.
+                  </Text>
+                  <TextInput
+                    style={inputStyle}
+                    value={deleteConfirmation}
+                    onChangeText={setDeleteConfirmation}
+                    placeholder={DELETE_CONFIRMATION_WORD}
+                    placeholderTextColor={colors.textMuted}
+                    autoCapitalize="characters"
+                    autoCorrect={false}
+                    accessibilityLabel={`Tape ${DELETE_CONFIRMATION_WORD} pour confirmer`}
+                  />
+                </>
+              ) : (
+                <>
+                  <Text
+                    style={[
+                      styles.deleteWarning,
+                      { color: colors.textSecondary },
+                    ]}
+                  >
+                    Confirme en saisissant ton mot de passe. Cette action est
+                    irréversible.
+                  </Text>
+                  <TextInput
+                    style={inputStyle}
+                    value={deletePassword}
+                    onChangeText={setDeletePassword}
+                    placeholder="Ton mot de passe"
+                    placeholderTextColor={colors.textMuted}
+                    secureTextEntry
+                  />
+                </>
+              )}
               <Button
                 title="Supprimer définitivement"
                 variant="danger"

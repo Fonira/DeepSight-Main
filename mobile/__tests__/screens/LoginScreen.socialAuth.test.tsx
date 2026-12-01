@@ -1,22 +1,14 @@
 /**
- * LoginScreen — sans EXPO_PUBLIC_GOOGLE_AUTH_ENABLED / EXPO_PUBLIC_APPLE_AUTH_ENABLED,
- * les boutons Google et Apple sont masqués (Google OAuth n'est pas configuré sur
- * l'API relancée : le tap finissait en 401 silencieux). Config réelle, non mockée.
+ * LoginScreen — les boutons Apple / Google / Facebook suivent la configuration
+ * du serveur (GET /api/auth/providers), sans variable de build. Sans connexion
+ * sociale active (ou API injoignable), seul le formulaire e-mail reste.
  */
 import React from "react";
-import { render } from "@testing-library/react-native";
+import { render, waitFor } from "@testing-library/react-native";
 
 jest.mock("expo-router", () => ({
   __esModule: true,
   useRouter: () => ({ push: jest.fn(), replace: jest.fn(), back: jest.fn() }),
-}));
-
-jest.mock("expo-auth-session/providers/google", () => ({
-  useIdTokenAuthRequest: () => [null, null, jest.fn()],
-}));
-
-jest.mock("expo-web-browser", () => ({
-  maybeCompleteAuthSession: jest.fn(),
 }));
 
 jest.mock("@expo/vector-icons", () => ({ Ionicons: "Ionicons" }));
@@ -28,7 +20,7 @@ jest.mock("@/components/ui/DoodleBackground", () => ({
 jest.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({
     login: jest.fn(),
-    loginWithGoogleToken: jest.fn(),
+    loginWithOAuth: jest.fn(),
     loginWithApple: jest.fn(),
   }),
 }));
@@ -40,19 +32,50 @@ jest.mock("@/contexts/ThemeContext", () => ({
   }),
 }));
 
+const mockGetAuthProviders = jest.fn();
+jest.mock("@/services/api", () => ({
+  ApiError: class ApiError extends Error {},
+  authApi: { getAuthProviders: () => mockGetAuthProviders() },
+}));
+
 import LoginScreen from "../../app/(auth)/login";
-import { APPLE_AUTH_ENABLED, GOOGLE_AUTH_ENABLED } from "../../src/constants/config";
 
-describe("LoginScreen — connexions sociales désactivées par défaut", () => {
-  it("les flags sont faux sans variable EXPO_PUBLIC_*_AUTH_ENABLED", () => {
-    expect(GOOGLE_AUTH_ENABLED).toBe(false);
-    expect(APPLE_AUTH_ENABLED).toBe(false);
-  });
+afterEach(() => jest.clearAllMocks());
 
-  it("ni bouton Google ni séparateur « ou »", () => {
+describe("LoginScreen — connexions sociales", () => {
+  it("n'affiche ni bouton social ni « ou » quand le serveur n'en propose aucun", async () => {
+    mockGetAuthProviders.mockResolvedValue({
+      google: false,
+      facebook: false,
+      apple: false,
+    });
     const screen = render(<LoginScreen />);
+    await waitFor(() => expect(mockGetAuthProviders).toHaveBeenCalled());
+
     expect(screen.getByText("Se connecter")).toBeTruthy();
     expect(screen.queryByText("Continuer avec Google")).toBeNull();
     expect(screen.queryByText("ou")).toBeNull();
+  });
+
+  it("garde le formulaire e-mail seul si l'API est injoignable", async () => {
+    mockGetAuthProviders.mockRejectedValue(new Error("offline"));
+    const screen = render(<LoginScreen />);
+    await waitFor(() => expect(mockGetAuthProviders).toHaveBeenCalled());
+
+    expect(screen.getByText("Se connecter")).toBeTruthy();
+    expect(screen.queryByText("Continuer avec Facebook")).toBeNull();
+  });
+
+  it("affiche Google et Facebook quand le serveur les propose", async () => {
+    mockGetAuthProviders.mockResolvedValue({
+      google: true,
+      facebook: true,
+      apple: true,
+    });
+    const screen = render(<LoginScreen />);
+
+    expect(await screen.findByText("Continuer avec Google")).toBeTruthy();
+    expect(screen.getByText("Continuer avec Facebook")).toBeTruthy();
+    expect(screen.getByText("ou")).toBeTruthy();
   });
 });

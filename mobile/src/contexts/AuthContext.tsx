@@ -17,6 +17,11 @@ import {
 } from "../services/notifications";
 import { analytics } from "../services/analytics";
 import {
+  OAUTH_PROVIDER_LABELS,
+  runOAuthSession,
+  type OAuthProvider,
+} from "../services/oauth";
+import {
   GOOGLE_CLIENT_ID,
   GOOGLE_IOS_CLIENT_ID,
   GOOGLE_ANDROID_CLIENT_ID,
@@ -64,6 +69,11 @@ interface AuthContextType {
     email?: string | null;
     fullName?: string | null;
   }) => Promise<void>;
+  /**
+   * Google / Facebook via le flux OAuth du serveur (navigateur sécurisé + PKCE).
+   * Retourne false si l'utilisateur ferme la fenêtre, lève une erreur sinon.
+   */
+  loginWithOAuth: (provider: OAuthProvider) => Promise<boolean>;
   register: (
     username: string,
     email: string,
@@ -187,6 +197,53 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
           err instanceof ApiError
             ? err.message
             : "Échec de la connexion Apple",
+        );
+        throw err;
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [registerPushToken],
+  );
+
+  // Google / Facebook — navigateur d'authentification puis échange du login
+  // code. Le chargement global ne démarre qu'au retour du navigateur.
+  const loginWithOAuth = useCallback(
+    async (provider: OAuthProvider): Promise<boolean> => {
+      setError(null);
+      let session: Awaited<ReturnType<typeof runOAuthSession>>;
+      try {
+        session = await runOAuthSession(provider);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : `Échec de la connexion ${OAUTH_PROVIDER_LABELS[provider]}`,
+        );
+        throw err;
+      }
+      if (!session) return false;
+
+      setIsLoading(true);
+      try {
+        const response = await authApi.oauthExchange(
+          session.loginCode,
+          session.codeVerifier,
+        );
+        setUser(response.user);
+        await userStorage.setUser(response.user);
+        analytics.identify(String(response.user.id), response.user.plan);
+        analytics.track("login", { method: provider });
+        registerPushToken();
+        return true;
+      } catch (err) {
+        if (__DEV__) {
+          console.error(`${provider} login code exchange failed:`, err);
+        }
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : `Échec de la connexion ${OAUTH_PROVIDER_LABELS[provider]}`,
         );
         throw err;
       } finally {
@@ -550,6 +607,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
         loginWithGoogle,
         loginWithGoogleToken,
         loginWithApple,
+        loginWithOAuth,
         register,
         verifyEmail,
         logout,

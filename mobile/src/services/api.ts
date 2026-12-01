@@ -31,6 +31,14 @@ import type {
   MessageResponse,
 } from "../types/auth";
 
+/** GET /api/auth/providers — connexions sociales activées côté serveur. */
+export interface AuthProviders {
+  google: boolean;
+  facebook: boolean;
+  /** Sign in with Apple natif (iPhone). */
+  apple: boolean;
+}
+
 // Request configuration
 interface RequestConfig {
   method?: "GET" | "POST" | "PUT" | "DELETE" | "PATCH";
@@ -362,9 +370,35 @@ export const authApi = {
     return response;
   },
 
+  // Connexions sociales que le serveur sait traiter (boutons à afficher).
+  async getAuthProviders(): Promise<AuthProviders> {
+    return request<AuthProviders>("/api/auth/providers", {
+      requiresAuth: false,
+    });
+  },
+
+  // Google / Facebook : échange du login code reçu sur deepsight://oauth-callback
+  // + verifier PKCE contre nos jetons (services/oauth.ts).
+  async oauthExchange(
+    loginCode: string,
+    codeVerifier: string,
+  ): Promise<{ access_token: string; refresh_token: string; user: User }> {
+    const response = await request<{
+      access_token: string;
+      refresh_token: string;
+      user: User;
+    }>("/api/auth/oauth/exchange", {
+      method: "POST",
+      body: { login_code: loginCode, code_verifier: codeVerifier },
+      requiresAuth: false,
+    });
+    await tokenStorage.setTokens(response.access_token, response.refresh_token);
+    return response;
+  },
+
   // Sign in with Apple (iOS only via expo-apple-authentication).
-  // Apple ne renvoie email/fullName QU'AU PREMIER sign-in — le caller doit
-  // nous les passer sur first login, sinon le backend genere un placeholder.
+  // Apple ne renvoie fullName QU'AU PREMIER sign-in ; l'adresse e-mail, elle,
+  // est lue par le serveur dans l'id_token signé (celle envoyée ici est ignorée).
   async appleTokenLogin(payload: {
     identityToken: string;
     email?: string | null;
@@ -432,12 +466,18 @@ export const authApi = {
     });
   },
 
+  // Comptes Google / Apple / Facebook : `confirmation` = « SUPPRIMER » au lieu
+  // d'un mot de passe (ils n'en ont pas choisi).
   async deleteAccount(
     password?: string,
+    confirmation?: string,
   ): Promise<{ success: boolean; message: string }> {
+    const body: { password?: string; confirmation?: string } = {};
+    if (password) body.password = password;
+    if (confirmation) body.confirmation = confirmation;
     return request("/api/auth/account", {
       method: "DELETE",
-      body: password ? { password } : {},
+      body,
     });
   },
 

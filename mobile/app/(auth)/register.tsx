@@ -16,6 +16,7 @@ import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { SocialAuthButtons } from "@/components/auth/SocialAuthButtons";
 import { useTheme } from "@/contexts/ThemeContext";
 import { authApi, ApiError } from "@/services/api";
 import { sp, borderRadius } from "@/theme/spacing";
@@ -245,6 +246,9 @@ export default function RegisterScreen() {
               onPress={handleRegister}
               style={styles.registerButton}
             />
+
+            {/* Inscription en un geste avec Apple / Google / Facebook */}
+            <SocialAuthButtons disabled={loading} showTermsNotice />
           </View>
 
           {/* Login link */}

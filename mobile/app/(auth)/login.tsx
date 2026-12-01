@@ -15,11 +15,9 @@ import {
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
-import * as Google from "expo-auth-session/providers/google";
-import * as WebBrowser from "expo-web-browser";
-import * as AppleAuthentication from "expo-apple-authentication";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { SocialAuthButtons } from "@/components/auth/SocialAuthButtons";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { ApiError } from "@/services/api";
@@ -27,48 +25,20 @@ import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize, textStyles } from "@/theme/typography";
 import { palette } from "@/theme/colors";
 import { DoodleBackground } from "@/components/ui/DoodleBackground";
-import {
-  APPLE_AUTH_ENABLED,
-  GOOGLE_AUTH_ENABLED,
-  GOOGLE_CLIENT_ID,
-  GOOGLE_ANDROID_CLIENT_ID,
-  GOOGLE_IOS_CLIENT_ID,
-} from "@/constants/config";
-
-WebBrowser.maybeCompleteAuthSession();
 
 export default function LoginScreen() {
   const router = useRouter();
   const { colors, isDark } = useTheme();
-  const { login: contextLogin, loginWithGoogleToken, loginWithApple } =
-    useAuth();
+  const { login: contextLogin } = useAuth();
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
-  const [googleLoading, setGoogleLoading] = useState(false);
-  const [appleLoading, setAppleLoading] = useState(false);
-  const [appleAvailable, setAppleAvailable] = useState(false);
   const [errors, setErrors] = useState<{ email?: string; password?: string }>(
     {},
   );
 
   const passwordRef = useRef<TextInput>(null);
-
-  // Google OAuth via expo-auth-session — useIdTokenAuthRequest retourne un
-  // id_token JWT signé par Google. Sur iOS/Android, Google exige un client ID
-  // mobile (custom scheme). Le backend accepte les 3 audiences (Web + iOS + Android).
-  const [, googleResponse, promptAsync] = Google.useIdTokenAuthRequest({
-    clientId: GOOGLE_CLIENT_ID,
-    iosClientId: GOOGLE_IOS_CLIENT_ID,
-    androidClientId: GOOGLE_ANDROID_CLIENT_ID,
-  });
-
-  React.useEffect(() => {
-    if (googleResponse?.type === "success" && googleResponse.params?.id_token) {
-      handleGoogleLogin(googleResponse.params.id_token);
-    }
-  }, [googleResponse]);
 
   const validate = useCallback((): boolean => {
     const newErrors: { email?: string; password?: string } = {};
@@ -118,92 +88,6 @@ export default function LoginScreen() {
       setLoading(false);
     }
   }, [email, password, validate, contextLogin, router]);
-
-  const handleGoogleLogin = useCallback(
-    async (idToken: string) => {
-      setGoogleLoading(true);
-      try {
-        // Backend expects a Google id_token (JWT), not an access_token
-        await loginWithGoogleToken(idToken);
-      } catch (error) {
-        if (error instanceof ApiError) {
-          Alert.alert(
-            "Erreur Google",
-            error.message || "Échec de la connexion Google",
-          );
-        } else {
-          Alert.alert("Erreur", "Impossible de se connecter avec Google.");
-        }
-      } finally {
-        setGoogleLoading(false);
-      }
-    },
-    [loginWithGoogleToken],
-  );
-
-  const handleGooglePress = useCallback(() => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    promptAsync();
-  }, [promptAsync]);
-
-  // Sign in with Apple — iOS only. Indispo sur Android & Expo Go web,
-  // donc on check `isAvailableAsync` au mount + on cache le bouton sinon.
-  React.useEffect(() => {
-    if (!APPLE_AUTH_ENABLED || Platform.OS !== "ios") return;
-    AppleAuthentication.isAvailableAsync()
-      .then((available) => setAppleAvailable(available))
-      .catch(() => setAppleAvailable(false));
-  }, []);
-
-  const showGoogleButton = GOOGLE_AUTH_ENABLED;
-  const showAppleButton =
-    APPLE_AUTH_ENABLED && Platform.OS === "ios" && appleAvailable;
-
-  const handleApplePress = useCallback(async () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setAppleLoading(true);
-    try {
-      const credential = await AppleAuthentication.signInAsync({
-        requestedScopes: [
-          AppleAuthentication.AppleAuthenticationScope.EMAIL,
-          AppleAuthentication.AppleAuthenticationScope.FULL_NAME,
-        ],
-      });
-      if (!credential.identityToken) {
-        Alert.alert(
-          "Erreur Apple",
-          "Apple n'a pas retourné de jeton d'identité.",
-        );
-        return;
-      }
-      const fullName = credential.fullName
-        ? `${credential.fullName.givenName ?? ""} ${
-            credential.fullName.familyName ?? ""
-          }`.trim() || null
-        : null;
-      await loginWithApple({
-        identityToken: credential.identityToken,
-        email: credential.email ?? null,
-        fullName,
-      });
-    } catch (error) {
-      // Apple lance `ERR_REQUEST_CANCELED` quand l'user annule la sheet — pas une erreur réelle
-      const code = (error as { code?: string } | null)?.code;
-      if (code === "ERR_REQUEST_CANCELED") {
-        return;
-      }
-      if (error instanceof ApiError) {
-        Alert.alert(
-          "Erreur Apple",
-          error.message || "Échec de la connexion Apple",
-        );
-      } else {
-        Alert.alert("Erreur", "Impossible de se connecter avec Apple.");
-      }
-    } finally {
-      setAppleLoading(false);
-    }
-  }, [loginWithApple]);
 
   return (
     <SafeAreaView
@@ -343,81 +227,12 @@ export default function LoginScreen() {
               size="lg"
               fullWidth
               loading={loading}
-              disabled={loading || googleLoading}
+              disabled={loading}
               onPress={handleLogin}
             />
 
-            {/* Separator — seulement si au moins une connexion sociale est proposée */}
-            {(showGoogleButton || showAppleButton) && (
-              <View style={styles.separator}>
-                <View
-                  style={[
-                    styles.separatorLine,
-                    { backgroundColor: colors.border },
-                  ]}
-                />
-                <Text
-                  style={[styles.separatorText, { color: colors.textMuted }]}
-                >
-                  ou
-                </Text>
-                <View
-                  style={[
-                    styles.separatorLine,
-                    { backgroundColor: colors.border },
-                  ]}
-                />
-              </View>
-            )}
-
-            {/* Google button — masqué tant que Google OAuth n'est pas configuré côté serveur */}
-            {showGoogleButton && (
-              <Button
-                title="Continuer avec Google"
-                variant="secondary"
-                size="lg"
-                fullWidth
-                loading={googleLoading}
-                disabled={loading || googleLoading || appleLoading}
-                onPress={handleGooglePress}
-                icon={
-                  <Ionicons
-                    name="logo-google"
-                    size={20}
-                    color={colors.textPrimary}
-                  />
-                }
-              />
-            )}
-
-            {/* Apple button — iOS only (Apple Authentication SDK indispo Android),
-                masqué tant que Sign in with Apple n'est pas activé côté serveur */}
-            {showAppleButton && (
-              <View style={styles.appleButtonWrap} pointerEvents="box-none">
-                <AppleAuthentication.AppleAuthenticationButton
-                  buttonType={
-                    AppleAuthentication.AppleAuthenticationButtonType.SIGN_IN
-                  }
-                  buttonStyle={
-                    isDark
-                      ? AppleAuthentication.AppleAuthenticationButtonStyle.WHITE
-                      : AppleAuthentication.AppleAuthenticationButtonStyle.BLACK
-                  }
-                  cornerRadius={borderRadius.md}
-                  style={styles.appleButton}
-                  onPress={handleApplePress}
-                />
-                {appleLoading && (
-                  <View
-                    style={[
-                      styles.appleButtonOverlay,
-                      { backgroundColor: colors.bgPrimary + "AA" },
-                    ]}
-                    pointerEvents="auto"
-                  />
-                )}
-              </View>
-            )}
+            {/* Apple / Google / Facebook selon la configuration du serveur */}
+            <SocialAuthButtons disabled={loading} />
           </View>
 
           {/* Register link */}
@@ -536,20 +351,6 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.bodyMedium,
     fontSize: fontSize.sm,
   },
-  separator: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginVertical: sp.xl,
-  },
-  separatorLine: {
-    flex: 1,
-    height: 1,
-  },
-  separatorText: {
-    fontFamily: fontFamily.body,
-    fontSize: fontSize.sm,
-    marginHorizontal: sp.lg,
-  },
   footer: {
     flexDirection: "row",
     justifyContent: "center",
@@ -562,21 +363,5 @@ const styles = StyleSheet.create({
   footerLink: {
     fontFamily: fontFamily.bodySemiBold,
     fontSize: fontSize.sm,
-  },
-  appleButtonWrap: {
-    marginTop: sp.md,
-    position: "relative",
-  },
-  appleButton: {
-    width: "100%",
-    height: 48,
-  },
-  appleButtonOverlay: {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    borderRadius: borderRadius.md,
   },
 });
