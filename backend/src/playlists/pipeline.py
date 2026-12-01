@@ -332,7 +332,8 @@ async def _process_single_video(
     logger.info(f"processing_video: id={video_id} title={title[:50]} duration={duration}s")
 
     # ── Étape 2 : Transcript ──
-    transcript_result = await get_transcript_with_timestamps(video_id, lang, duration=duration)
+    # Pas de `lang` ici : le 2e paramètre positionnel est la clé Supadata.
+    transcript_result = await get_transcript_with_timestamps(video_id, duration=duration)
 
     transcript_simple: str = ""
     transcript_timestamped: Optional[str] = None
