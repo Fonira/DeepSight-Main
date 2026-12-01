@@ -30,6 +30,7 @@ from .schemas import (
     GoogleCallbackRequest,
     GoogleMobileTokenRequest,
     AppleMobileTokenRequest,
+    OAuthExchangeRequest,
     DeleteAccountRequest,
     UserResponse,
     TokenResponse,
@@ -78,6 +79,15 @@ from .facebook import (
     login_or_register_facebook_user,
 )
 from .oauth_state import attach_state_cookie, clear_state_cookie, new_state, state_matches
+from .mobile_oauth import (
+    attach_mobile_cookie,
+    clear_mobile_cookie,
+    consume_login_code,
+    create_login_code,
+    is_valid_code_challenge,
+    mobile_code_challenge,
+    mobile_redirect_url,
+)
 
 router = APIRouter()
 
@@ -234,6 +244,18 @@ async def logout(current_user=Depends(get_current_user), session: AsyncSession =
     return MessageResponse(success=True, message="✅ Déconnecté")
 
 
+_DELETE_CONFIRMATION_WORDS = frozenset({"SUPPRIMER", "DELETE"})
+
+
+def _linked_auth_providers(user) -> list[str]:
+    """Fournisseurs de connexion reliés au compte (google, apple, facebook)."""
+    return [
+        name
+        for name, attribute in (("google", "google_id"), ("apple", "apple_sub"), ("facebook", "facebook_id"))
+        if isinstance(getattr(user, attribute, None), str) and getattr(user, attribute)
+    ]
+
+
 # TODO Wave 1 Step 3 : add Depends(require_recent_reauth("delete")) when frontend wires the X-Reauth-Token header
 @router.delete("/account", response_model=MessageResponse)
 async def delete_account(
@@ -242,7 +264,9 @@ async def delete_account(
     """
     Supprime le compte de l'utilisateur connecté.
     Requiert le mot de passe pour les comptes email.
-    Les comptes Google peuvent être supprimés sans mot de passe.
+    Les comptes reliés à Google, Apple ou Facebook n'ont pas de mot de passe
+    choisi (un aléatoire est posé à la création) : ils confirment en tapant
+    SUPPRIMER (ou DELETE), ou avec leur mot de passe s'ils en ont défini un.
 
     RGPD Article 17 — suppression sans délai indu :
     1. Purge des fichiers user-specific R2 (audio summaries TTS) avant cascade
@@ -255,12 +279,23 @@ async def delete_account(
 
     _logger = logging.getLogger(__name__)
 
+    linked_providers = _linked_auth_providers(current_user)
+    confirmed_by_word = (data.confirmation or "").strip().upper() in _DELETE_CONFIRMATION_WORDS
+
     # Vérifier le mot de passe pour les comptes avec mot de passe
-    if current_user.password_hash:
-        if not data.password:
-            raise HTTPException(status_code=400, detail="Mot de passe requis")
+    if data.password and current_user.password_hash:
         if not verify_password(data.password, current_user.password_hash):
             raise HTTPException(status_code=401, detail="Mot de passe incorrect")
+    elif current_user.password_hash and not (linked_providers and confirmed_by_word):
+        if linked_providers:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "confirmation_required",
+                    "message": "Tapez SUPPRIMER pour confirmer la suppression du compte.",
+                },
+            )
+        raise HTTPException(status_code=400, detail="Mot de passe requis")
 
     user_id = current_user.id
 
@@ -300,7 +335,7 @@ async def delete_account(
         user_id=current_user.id,
         details={
             "plan": current_user.plan,
-            "auth_method": "google" if current_user.google_id else "email",
+            "auth_method": "+".join(linked_providers) or "email",
         },
     )
 
@@ -593,43 +628,89 @@ async def update_preferences(
 
 
 def _oauth_redirect(url: str, provider: str) -> RedirectResponse:
-    """Redirection de fin de flux OAuth : le cookie de state ne sert qu'une fois."""
+    """Redirection de fin de flux OAuth : les cookies du flux ne servent qu'une fois."""
     response = RedirectResponse(url=url, status_code=302)
     clear_state_cookie(response, provider)
+    clear_mobile_cookie(response, provider)
     return response
 
 
-def _oauth_error(code: str, provider: str) -> RedirectResponse:
+def _oauth_error(code: str, provider: str, mobile_challenge: Optional[str] = None) -> RedirectResponse:
     # `code` vient toujours d'une liste fixe : jamais d'un paramètre reçu.
+    if mobile_challenge:
+        return _oauth_redirect(mobile_redirect_url(error=code), provider)
     return _oauth_redirect(f"{FRONTEND_URL}/login?error={code}", provider)
 
 
+def _oauth_success(user, session_token: Optional[str], provider: str, mobile_challenge: Optional[str]):
+    """Fin de flux réussie : jetons pour le site, code à usage unique pour l'app."""
+    if mobile_challenge:
+        login_code = create_login_code(
+            user_id=user.id,
+            session_token=session_token,
+            code_challenge=mobile_challenge,
+            provider=provider,
+        )
+        return _oauth_redirect(mobile_redirect_url(login_code=login_code), provider)
+
+    access_token = create_access_token(user.id, user.is_admin, session_token)
+    refresh_token = create_refresh_token(user.id, session_token)
+    # Jetons masqués dans les logs Caddy (voir deploy/vps/caddy/Caddyfile)
+    return _oauth_redirect(
+        f"{FRONTEND_URL}/auth/callback?access_token={access_token}&refresh_token={refresh_token}", provider
+    )
+
+
+def _oauth_start_error(code: str, mobile: bool, redirect: bool, status: int, detail: str):
+    """Échec au départ du flux : retour vers l'app, vers le site, ou erreur JSON."""
+    if redirect:
+        url = mobile_redirect_url(error=code) if mobile else f"{FRONTEND_URL}/login?error={code}"
+        return RedirectResponse(url=url)
+    raise HTTPException(status_code=status, detail=detail)
+
+
+def _oauth_start(provider: str, auth_url: str, state: str, redirect: bool, mobile_challenge: Optional[str]):
+    """Redirige vers le fournisseur et dépose les cookies propres à ce navigateur."""
+    if redirect:
+        response = RedirectResponse(url=auth_url, status_code=302)
+    else:
+        response = JSONResponse(AuthUrlResponse(auth_url=auth_url).model_dump())
+    attach_state_cookie(response, provider, state)
+    if mobile_challenge:
+        attach_mobile_cookie(response, provider, mobile_challenge)
+    else:
+        # Une connexion web lancée après une connexion mobile abandonnée dans le
+        # même navigateur (Safari partage ses cookies avec l'app) reste web.
+        clear_mobile_cookie(response, provider)
+    return response
+
+
 @router.get("/google/login")
-async def google_login(redirect: bool = Query(default=False)):
+async def google_login(
+    redirect: bool = Query(default=False),
+    client: Optional[str] = Query(default=None, pattern="^(web|mobile)$"),
+    code_challenge: Optional[str] = Query(default=None, max_length=128),
+):
     """Retourne l'URL d'authentification Google ou redirige directement.
 
     Le state envoyé à Google est aussi déposé dans un cookie (voir
-    auth/oauth_state.py) : le web passe par ?redirect=true.
+    auth/oauth_state.py) : le web passe par ?redirect=true. L'app mobile
+    ajoute client=mobile et son challenge PKCE (voir auth/mobile_oauth.py).
     """
+    mobile = client == "mobile"
+    if mobile and not is_valid_code_challenge(code_challenge):
+        return _oauth_start_error("invalid_request", True, redirect, 400, "code_challenge PKCE (S256) requis")
+
     if not GOOGLE_OAUTH_CONFIG.get("ENABLED"):
-        if redirect:
-            return RedirectResponse(url=f"{FRONTEND_URL}/login?error=oauth_disabled")
-        raise HTTPException(status_code=400, detail="Google OAuth non activé")
+        return _oauth_start_error("oauth_disabled", mobile, redirect, 400, "Google OAuth non activé")
 
     state = new_state()
     auth_url = get_google_auth_url(state)
 
     if not auth_url:
-        if redirect:
-            return RedirectResponse(url=f"{FRONTEND_URL}/login?error=oauth_config")
-        raise HTTPException(status_code=500, detail="Erreur configuration OAuth")
+        return _oauth_start_error("oauth_config", mobile, redirect, 500, "Erreur configuration OAuth")
 
-    if redirect:
-        response = RedirectResponse(url=auth_url, status_code=302)
-    else:
-        response = JSONResponse(AuthUrlResponse(auth_url=auth_url).model_dump())
-    attach_state_cookie(response, "google", state)
-    return response
+    return _oauth_start("google", auth_url, state, redirect, code_challenge if mobile else None)
 
 
 @router.get("/google/callback")
@@ -642,31 +723,33 @@ async def google_callback(
 ):
     """
     Callback Google OAuth.
-    Redirige vers le frontend avec les tokens.
+    Redirige vers le frontend avec les tokens, ou vers l'app avec un code à usage unique.
     🆕 Crée une session unique.
     """
+    mobile = mobile_code_challenge(request, "google")
+
     # Gestion des erreurs Google (annulation par l'utilisateur, etc.)
     if error:
-        return _oauth_error("access_denied" if error == "access_denied" else "auth_failed", "google")
+        return _oauth_error("access_denied" if error == "access_denied" else "auth_failed", "google", mobile)
 
     # 🔒 Le retour doit venir du navigateur qui a lancé la connexion (anti login CSRF)
     if not state_matches(request, "google", state):
-        return _oauth_error("invalid_state", "google")
+        return _oauth_error("invalid_state", "google", mobile)
 
     if not code:
-        return _oauth_error("no_code", "google")
+        return _oauth_error("no_code", "google", mobile)
 
     # Échanger le code contre un token
     token_data = await exchange_google_code(code)
 
     if not token_data or "access_token" not in token_data:
-        return _oauth_error("token_exchange_failed", "google")
+        return _oauth_error("token_exchange_failed", "google", mobile)
 
     # Récupérer les infos utilisateur
     google_user = await get_google_user_info(token_data["access_token"])
 
     if not google_user:
-        return _oauth_error("userinfo_failed", "google")
+        return _oauth_error("userinfo_failed", "google", mobile)
 
     # Créer ou connecter l'utilisateur (avec session unique)
     try:
@@ -675,23 +758,16 @@ async def google_callback(
         import logging
 
         logging.getLogger(__name__).error(f"Google OAuth DB error: {e}")
-        return _oauth_error("database_error", "google")
+        return _oauth_error("database_error", "google", mobile)
 
     if not success or not user:
-        return _oauth_error("auth_failed", "google")
+        return _oauth_error("auth_failed", "google", mobile)
 
     # 🔒 Mode privé — seul l'admin/allowlist peut se connecter (redirection, pas de token).
     if _core_config.is_private_mode() and not is_private_mode_allowed(user):
-        return _oauth_error("private_mode", "google")
+        return _oauth_error("private_mode", "google", mobile)
 
-    # Générer les tokens JWT avec session_token
-    access_token = create_access_token(user.id, user.is_admin, session_token)
-    refresh_token = create_refresh_token(user.id, session_token)
-
-    # Rediriger vers le frontend avec les tokens (masqués dans les logs Caddy)
-    return _oauth_redirect(
-        f"{FRONTEND_URL}/auth/callback?access_token={access_token}&refresh_token={refresh_token}", "google"
-    )
+    return _oauth_success(user, session_token, "google", mobile)
 
 
 @router.post("/google/callback", response_model=TokenResponse)
@@ -841,21 +917,21 @@ async def google_token_login(data: GoogleMobileTokenRequest, session: AsyncSessi
 
 
 @router.get("/facebook/login")
-async def facebook_login(redirect: bool = Query(default=False)):
-    """Démarre Facebook Login : redirection (web) ou URL en JSON (test de disponibilité)."""
+async def facebook_login(
+    redirect: bool = Query(default=False),
+    client: Optional[str] = Query(default=None, pattern="^(web|mobile)$"),
+    code_challenge: Optional[str] = Query(default=None, max_length=128),
+):
+    """Démarre Facebook Login : redirection (web, app) ou URL en JSON (test de disponibilité)."""
+    mobile = client == "mobile"
+    if mobile and not is_valid_code_challenge(code_challenge):
+        return _oauth_start_error("invalid_request", True, redirect, 400, "code_challenge PKCE (S256) requis")
+
     if not is_facebook_login_enabled():
-        if redirect:
-            return RedirectResponse(url=f"{FRONTEND_URL}/login?error=oauth_disabled")
-        raise HTTPException(status_code=400, detail="Facebook Login non activé")
+        return _oauth_start_error("oauth_disabled", mobile, redirect, 400, "Facebook Login non activé")
 
     state = new_state()
-    auth_url = facebook_auth_url(state)
-    if redirect:
-        response = RedirectResponse(url=auth_url, status_code=302)
-    else:
-        response = JSONResponse(AuthUrlResponse(auth_url=auth_url).model_dump())
-    attach_state_cookie(response, "facebook", state)
-    return response
+    return _oauth_start("facebook", facebook_auth_url(state), state, redirect, code_challenge if mobile else None)
 
 
 @router.get("/facebook/callback")
@@ -867,27 +943,29 @@ async def facebook_callback(
     session: AsyncSession = Depends(get_session),
 ):
     """Retour de Facebook : vérifie le state, échange le code, connecte ou crée le compte."""
+    mobile = mobile_code_challenge(request, "facebook")
+
     if not is_facebook_login_enabled():
-        return _oauth_error("oauth_disabled", "facebook")
+        return _oauth_error("oauth_disabled", "facebook", mobile)
 
     # Annulation sur la boîte de dialogue Facebook (error=access_denied)
     if error:
-        return _oauth_error("access_denied" if error == "access_denied" else "auth_failed", "facebook")
+        return _oauth_error("access_denied" if error == "access_denied" else "auth_failed", "facebook", mobile)
 
     # 🔒 Le retour doit venir du navigateur qui a lancé la connexion (anti login CSRF)
     if not state_matches(request, "facebook", state):
-        return _oauth_error("invalid_state", "facebook")
+        return _oauth_error("invalid_state", "facebook", mobile)
 
     if not code:
-        return _oauth_error("no_code", "facebook")
+        return _oauth_error("no_code", "facebook", mobile)
 
     facebook_token = await exchange_facebook_code(code)
     if not facebook_token:
-        return _oauth_error("token_exchange_failed", "facebook")
+        return _oauth_error("token_exchange_failed", "facebook", mobile)
 
     facebook_user = await get_facebook_user(facebook_token)
     if not facebook_user:
-        return _oauth_error("userinfo_failed", "facebook")
+        return _oauth_error("userinfo_failed", "facebook", mobile)
 
     try:
         user, issue, session_token = await login_or_register_facebook_user(session, facebook_user)
@@ -895,18 +973,66 @@ async def facebook_callback(
         import logging
 
         logging.getLogger(__name__).error(f"Facebook Login DB error: {type(e).__name__}: {e}")
-        return _oauth_error("database_error", "facebook")
+        return _oauth_error("database_error", "facebook", mobile)
 
     if user is None or not session_token:
-        return _oauth_error(issue if user is None else "auth_failed", "facebook")
+        return _oauth_error(issue if user is None else "auth_failed", "facebook", mobile)
 
+    return _oauth_success(user, session_token, "facebook", mobile)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 📱 APP MOBILE — échange du code de connexion, fournisseurs disponibles
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+@router.post("/oauth/exchange", response_model=TokenResponse)
+async def oauth_exchange(data: OAuthExchangeRequest, session: AsyncSession = Depends(get_session)):
+    """Échange le code reçu par l'app (deepsight://oauth-callback) contre ses jetons.
+
+    Le code n'est valable que 2 minutes, une seule fois, et seulement avec le
+    `code_verifier` PKCE de l'app qui a lancé la connexion (auth/mobile_oauth.py).
+    """
+    invalid = HTTPException(
+        status_code=400,
+        detail={"code": "invalid_login_code", "message": "Connexion expirée ou déjà utilisée. Réessayez."},
+    )
+    payload = await consume_login_code(data.login_code, data.code_verifier)
+    if not payload:
+        raise invalid
+    try:
+        user_id = int(payload["sub"])
+    except (TypeError, ValueError):
+        raise invalid
+    user = await get_user_by_id(session, user_id)
+    if not user:
+        raise invalid
+
+    # 🔒 Mode privé — revérifié au moment de délivrer les jetons.
+    enforce_private_mode(user)
+
+    session_token = payload.get("ses")
     access_token = create_access_token(user.id, user.is_admin, session_token)
     refresh_token = create_refresh_token(user.id, session_token)
+    return TokenResponse(access_token=access_token, refresh_token=refresh_token, user=UserResponse.model_validate(user))
 
-    # Jetons masqués dans les logs Caddy (voir deploy/vps/caddy/Caddyfile)
-    return _oauth_redirect(
-        f"{FRONTEND_URL}/auth/callback?access_token={access_token}&refresh_token={refresh_token}", "facebook"
-    )
+
+@router.get("/providers")
+async def auth_providers():
+    """Connexions sociales que l'API sait traiter : l'app n'affiche que celles-ci.
+
+    `apple` = Sign in with Apple natif sur iPhone (id_token dont l'audience est
+    le bundle iOS).
+    """
+    return {
+        "google": bool(
+            GOOGLE_OAUTH_CONFIG.get("ENABLED")
+            and GOOGLE_OAUTH_CONFIG.get("CLIENT_ID")
+            and GOOGLE_OAUTH_CONFIG.get("CLIENT_SECRET")
+        ),
+        "facebook": is_facebook_login_enabled(),
+        "apple": bool(APPLE_OAUTH_CONFIG.get("ENABLED") and APPLE_OAUTH_CONFIG.get("BUNDLE_ID")),
+    }
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -925,9 +1051,9 @@ async def apple_token_login(data: AppleMobileTokenRequest, session: AsyncSession
       - iOS : expo-apple-authentication.signInAsync() → recoit `identityToken` + `fullName/email` (first login only)
       - Extension : ouvre tab web Sign in with Apple, recupere id_token via redirect handler
 
-    Apple ne renvoie email/full_name QU'AU PREMIER LOGIN. Le client DOIT nous
-    passer ces champs sur first sign-in (`data.email`, `data.full_name`) sinon
-    le compte sera cree avec un email Apple Private Relay generique.
+    Apple ne renvoie full_name QU'AU PREMIER LOGIN : le client le transmet alors
+    (`data.full_name`). L'adresse e-mail, elle, ne vient que de l'id_token signé
+    par Apple (sinon le compte est créé avec une adresse Private Relay générique).
 
     Reponse identique a POST /login pour reutiliser le flow standard.
     """
@@ -947,15 +1073,19 @@ async def apple_token_login(data: AppleMobileTokenRequest, session: AsyncSession
 
     # 2. Extraire les claims essentiels
     apple_sub = claims.get("sub")
-    # Apple peut inclure email dans le token (premier sign-in via SDK web) ou
-    # passer email separement (mobile native). On priorise le token > input client.
+    # 🔒 Seule l'adresse signée par Apple sert à retrouver, lier ou créer un compte.
+    # `data.email` vient de l'app sans preuve : s'en servir permettrait de se
+    # connecter au compte d'un autre (et même au compte admin) avec son propre
+    # identifiant Apple. Il est ignoré.
     token_email = (claims.get("email") or "").lower().strip()
-    client_email = (data.email or "").lower().strip()
-    email = token_email or client_email or None
+    email = token_email or None
 
     if not apple_sub:
         log.warning("Apple login: id_token missing 'sub' claim")
         raise HTTPException(status_code=401, detail="Invalid Apple ID token payload")
+
+    # 🔒 Mode privé : aucun compte créé ; un compte existant doit être autorisé.
+    private_mode = _core_config.is_private_mode()
 
     # 3. Login ou creation
     try:
@@ -964,7 +1094,7 @@ async def apple_token_login(data: AppleMobileTokenRequest, session: AsyncSession
             apple_sub=apple_sub,
             email=email,
             full_name=data.full_name,
-            auto_create=data.auto_create,
+            auto_create=data.auto_create and not private_mode,
         )
     except Exception as e:
         log.error(f"Apple login DB error for sub={apple_sub[:8]}***: {e}")
@@ -972,6 +1102,8 @@ async def apple_token_login(data: AppleMobileTokenRequest, session: AsyncSession
 
     # Cas silent flow : user inexistant et auto_create=False
     if not success and message == "NOT_REGISTERED":
+        if private_mode:
+            enforce_private_mode(None)
         log.info(f"Apple login: no DeepSight account for sub={apple_sub[:8]}*** → redirect signup")
         raise HTTPException(
             status_code=404,
@@ -985,6 +1117,8 @@ async def apple_token_login(data: AppleMobileTokenRequest, session: AsyncSession
     if not success or not user:
         log.warning(f"Apple login failed: {message}")
         raise HTTPException(status_code=400, detail=message)
+
+    enforce_private_mode(user)
 
     # 4. Generer nos JWT
     access_token = create_access_token(user.id, user.is_admin, session_token)

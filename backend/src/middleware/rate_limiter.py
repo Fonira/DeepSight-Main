@@ -169,7 +169,8 @@ _PATH_RULES: tuple[tuple[frozenset, "re.Pattern[str]", str], ...] = tuple(
         (_ANY, r"^/api/voice/tools/", "voice_tools"),
         # Auth
         (_POST, r"^/api/auth/(google|apple)/(token|callback)$", "auth_oauth"),
-        (_GET, r"^/api/auth/(google|gitlab)/(login|callback)$", "auth_oauth"),
+        (_POST, r"^/api/auth/oauth/exchange$", "auth_oauth"),
+        (_GET, r"^/api/auth/(google|facebook|gitlab)/(login|callback)$", "auth_oauth"),
         (_POST, r"^/api/auth/reauth$", "auth_sensitive"),
         # Analyses (Mistral + transcription Supadata/STT)
         (_POST, r"^/api/videos/analyze", "analysis"),
