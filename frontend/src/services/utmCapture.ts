@@ -7,7 +7,7 @@
  *
  * Sources canoniques tracked (SSOT vocab aligné avec backend Stripe metadata
  * `acquisition_channel` côté sub-agent Q) :
- *   `product_hunt | twitter | reddit | linkedin | indiehackers | hackernews |
+ *   `product_hunt | twitter | linkedin | indiehackers | hackernews |
  *    karim_inmail | mobile_deeplink | direct`.
  * Tout autre `utm_source` est conservé tel quel (debug + futurs canaux).
  *
@@ -37,7 +37,6 @@ import posthog from "posthog-js";
 export type CanonicalUtmSource =
   | "product_hunt"
   | "twitter"
-  | "reddit"
   | "linkedin"
   | "indiehackers"
   | "hackernews"
@@ -80,10 +79,6 @@ const KNOWN_SOURCES: Record<string, CanonicalUtmSource> = {
   "t.co": "twitter",
   "twitter.com": "twitter",
   "x.com": "twitter",
-  // Reddit
-  reddit: "reddit",
-  "reddit.com": "reddit",
-  "old.reddit.com": "reddit",
   // LinkedIn
   linkedin: "linkedin",
   "linkedin.com": "linkedin",

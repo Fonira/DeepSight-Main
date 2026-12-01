@@ -344,8 +344,8 @@ async def verify_email_endpoint(data: VerifyEmailRequest, session: AsyncSession 
 
     # 🚀 Launch J0 — fire `signup_completed` server-side (fiable même si user
     # ferme l'onglet entre register et verify). PostHog cohort "Launch J0
-    # signups" filtre sur `signup_source` ∈ {product_hunt, twitter, reddit,
-    # linkedin, indiehackers, hackernews, karim_inmail, mobile_deeplink}.
+    # signups" filtre sur `signup_source` ∈ {product_hunt, twitter, linkedin,
+    # indiehackers, hackernews, karim_inmail, mobile_deeplink}.
     try:
         prefs = user.preferences or {}
         time_to_verify_seconds: Optional[float] = None

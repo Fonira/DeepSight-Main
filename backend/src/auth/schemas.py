@@ -24,8 +24,8 @@ class UserRegister(BaseModel):
 
     SSOT vocabulary `signup_source` aligné avec `utmCapture.ts` frontend
     et `acquisition_channel` Stripe (sub-agent Q parallel PR) :
-        product_hunt | twitter | reddit | linkedin | indiehackers |
-        hackernews | karim_inmail | mobile_deeplink | direct.
+        product_hunt | twitter | linkedin | indiehackers | hackernews |
+        karim_inmail | mobile_deeplink | direct.
     """
 
     username: str = Field(..., min_length=3, max_length=50)

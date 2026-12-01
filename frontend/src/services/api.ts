@@ -2311,7 +2311,6 @@ export interface ApiBillingMyPlan {
 const ALLOWED_ACQUISITION_CHANNELS: ReadonlySet<string> = new Set([
   "product_hunt",
   "twitter",
-  "reddit",
   "linkedin",
   "indiehackers",
   "hackernews",
@@ -2367,7 +2366,6 @@ export function inferAcquisitionChannel(): string {
     }
     if (host.includes("producthunt.com")) return "product_hunt";
     if (host.includes("twitter.com") || host.includes("x.com")) return "twitter";
-    if (host.includes("reddit.com")) return "reddit";
     if (host.includes("linkedin.com")) return "linkedin";
     if (host.includes("indiehackers.com")) return "indiehackers";
     if (host.includes("news.ycombinator.com")) return "hackernews";

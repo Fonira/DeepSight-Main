@@ -720,7 +720,7 @@ def build_cohorts() -> list[CohortDefinition]:
             name="DeepSight — Launch J0 signups",
             description=(
                 "Users inscrits via canaux launch (product_hunt, twitter, "
-                "reddit, linkedin, indiehackers, hackernews, karim_inmail, "
+                "linkedin, indiehackers, hackernews, karim_inmail, "
                 "mobile_deeplink) à partir de 2026-05-15. Cible primaire "
                 "suivi launch."
             ),
@@ -731,7 +731,6 @@ def build_cohorts() -> list[CohortDefinition]:
                     value=[
                         "product_hunt",
                         "twitter",
-                        "reddit",
                         "linkedin",
                         "indiehackers",
                         "hackernews",

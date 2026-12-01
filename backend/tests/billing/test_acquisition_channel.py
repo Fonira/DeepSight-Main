@@ -9,8 +9,8 @@ Couvre :
     - backfill défensif : ajoute si Customer existant n'a pas le champ
     - resilient si stripe.Customer.modify() raise StripeError
 
-Vocabulaire SSOT (mêmes 10 valeurs côté frontend/mobile/PostHog) :
-    product_hunt | twitter | reddit | linkedin | indiehackers | hackernews
+Vocabulaire SSOT (mêmes 9 valeurs côté frontend/mobile/PostHog) :
+    product_hunt | twitter | linkedin | indiehackers | hackernews
     | karim_inmail | mobile_deeplink | test | direct
 """
 from __future__ import annotations
@@ -43,7 +43,6 @@ from billing.router import (
         # Valeurs SSOT directes
         ("product_hunt", "product_hunt"),
         ("twitter", "twitter"),
-        ("reddit", "reddit"),
         ("karim_inmail", "karim_inmail"),
         ("mobile_deeplink", "mobile_deeplink"),
         ("test", "test"),
@@ -89,7 +88,6 @@ def test_allowed_channels_contains_ssot_vocabulary():
     assert ALLOWED_ACQUISITION_CHANNELS == frozenset({
         "product_hunt",
         "twitter",
-        "reddit",
         "linkedin",
         "indiehackers",
         "hackernews",
@@ -238,13 +236,13 @@ async def test_existing_customer_backfill_when_missing(mock_session):
         patch.object(stripe.Customer, "modify") as mock_modify,
     ):
         cid = await get_or_create_stripe_customer(
-            user, mock_session, acquisition_channel="reddit"
+            user, mock_session, acquisition_channel="linkedin"
         )
 
     assert cid == "cus_LEGACY_NO_CHANNEL"
     assert mock_modify.call_count == 1
     backfilled_metadata = mock_modify.call_args.kwargs["metadata"]
-    assert backfilled_metadata["acquisition_channel"] == "reddit"
+    assert backfilled_metadata["acquisition_channel"] == "linkedin"
     # Préservation des autres metadata existantes
     assert backfilled_metadata["some_other_key"] == "preserve_me"
     assert backfilled_metadata["user_id"] == "42"
@@ -271,7 +269,7 @@ async def test_backfill_resilient_to_stripe_error(mock_session):
     ):
         # Ne raise PAS — la fonction retourne le customer_id existant
         cid = await get_or_create_stripe_customer(
-            user, mock_session, acquisition_channel="reddit"
+            user, mock_session, acquisition_channel="linkedin"
         )
 
     assert cid == "cus_LEGACY_FAIL_MODIFY"

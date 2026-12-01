@@ -269,7 +269,7 @@ export const AnalyticsEvents = {
   ONBOARDING_TOUR_SKIPPED: "onboarding_tour_skipped",
 
   // 🚀 Launch J0 events (sprint 2026-05-15) — UTM acquisition tracking
-  // SSOT vocab : `product_hunt | twitter | reddit | linkedin | indiehackers |
+  // SSOT vocab : `product_hunt | twitter | linkedin | indiehackers |
   // hackernews | karim_inmail | mobile_deeplink | direct` (cf. utmCapture.ts).
   // Events server-side fiables (signup_completed, payment_completed,
   // churn_event) sont fired par le backend — ne PAS dupliquer côté frontend.

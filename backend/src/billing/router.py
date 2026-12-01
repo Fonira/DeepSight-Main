@@ -157,7 +157,6 @@ ALLOWED_ACQUISITION_CHANNELS: frozenset[str] = frozenset(
     {
         "product_hunt",
         "twitter",
-        "reddit",
         "linkedin",
         "indiehackers",
         "hackernews",

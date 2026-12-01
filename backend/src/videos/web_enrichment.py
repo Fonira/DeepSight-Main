@@ -183,7 +183,6 @@ def _extract_site_name(domain: str) -> str:
         "youtube.com": "YouTube",
         "twitter.com": "Twitter/X",
         "x.com": "X",
-        "reddit.com": "Reddit",
         "linkedin.com": "LinkedIn",
         "medium.com": "Medium",
         "quora.com": "Quora",
