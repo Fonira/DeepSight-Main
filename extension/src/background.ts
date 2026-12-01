@@ -406,6 +406,32 @@ async function login(email: string, password: string): Promise<User> {
 }
 
 /**
+ * Double authentification : échange le `mfa_token` (403 mfa_required de
+ * /auth/login ou /auth/google/token) et le code contre les jetons de session.
+ */
+async function verifyTwoFactor(mfaToken: string, code: string): Promise<User> {
+  assertNotRateLimited("/auth/2fa/verify");
+  const response = await fetchApi("/auth/2fa/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mfa_token: mfaToken, code }),
+  });
+
+  if (!response.ok) {
+    // 400 code faux, 401 mfa_expired, 429 trop d'essais : message lisible.
+    throw noteRateLimit(
+      "/auth/2fa/verify",
+      await apiErrorFromResponse(response, "Two-factor verification failed"),
+    );
+  }
+
+  const data: LoginResponse = await response.json();
+  await setStoredTokens(data.access_token, data.refresh_token);
+  await setStoredUser(data.user);
+  return data.user;
+}
+
+/**
  * Generate a cryptographically random nonce for OpenID Connect id_token
  * replay protection. Google embeds this nonce in the signed id_token — if an
  * attacker replays an old token it won't match our freshly generated nonce.
@@ -1388,6 +1414,21 @@ async function handleExtensionMessage(
     case "GOOGLE_LOGIN": {
       try {
         const user = await loginWithGoogle();
+        return { success: true, user };
+      } catch (e) {
+        return toErrorResponse(e);
+      }
+    }
+
+    // 2e étape de connexion d'un compte avec double authentification :
+    // LOGIN / GOOGLE_LOGIN ont répondu errorCode "mfa_required" + mfa_token.
+    case "VERIFY_2FA": {
+      const { mfaToken, code } = message.data as {
+        mfaToken: string;
+        code: string;
+      };
+      try {
+        const user = await verifyTwoFactor(mfaToken, code);
         return { success: true, user };
       } catch (e) {
         return toErrorResponse(e);

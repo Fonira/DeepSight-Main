@@ -28,7 +28,16 @@
     "guestButton": "Essayer sans compte (3 analyses gratuites)",
     "privacy": "Confidentialité",
     "terms": "CGU",
-    "forgotPassword": "Mot de passe oublié ?"
+    "forgotPassword": "Mot de passe oublié ?",
+    "twoFactorTitle": "Double authentification",
+    "twoFactorHint": "Saisissez le code à 6 chiffres de votre application d'authentification.",
+    "twoFactorRecoveryHint": "Saisissez un de vos codes de secours (xxxxx-xxxxx).",
+    "twoFactorCodeLabel": "Code de vérification",
+    "twoFactorVerify": "Vérifier",
+    "twoFactorVerifying": "Vérification...",
+    "twoFactorUseRecovery": "Utiliser un code de secours",
+    "twoFactorUseApp": "Utiliser le code de l'application",
+    "twoFactorBack": "Retour"
   },
   "plans": {
     "free": "Gratuit",
@@ -361,6 +370,8 @@
   },
   "errors": {
     "privateMode": "DeepSight est temporairement en accès privé (maintenance). L'accès est réservé à l'administrateur.",
+    "twoFactorInvalid": "Code incorrect. Vérifiez l'heure de votre téléphone et réessayez.",
+    "twoFactorExpired": "La vérification a expiré. Reconnectez-vous.",
     "paymentsUnavailable": "Les paiements sont momentanément indisponibles. Réessayez plus tard.",
     "rateLimited": "Trop de requêtes. Réessayez dans {seconds} s.",
     "rateLimitedShort": "Trop de requêtes. Réessayez dans un instant.",

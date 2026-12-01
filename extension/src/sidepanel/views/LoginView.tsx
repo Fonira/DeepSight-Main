@@ -18,6 +18,10 @@ interface LoginViewProps {
   onGoogleLogin: () => Promise<void>;
   onGuestMode: () => void;
   error: string | null;
+  /** Double authentification : la 1re étape a réussi, le code est attendu. */
+  twoFactorPending?: boolean;
+  onVerifyTwoFactor?: (code: string) => Promise<void>;
+  onCancelTwoFactor?: () => void;
 }
 
 export const LoginView: React.FC<LoginViewProps> = ({
@@ -25,6 +29,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
   onGoogleLogin,
   onGuestMode,
   error,
+  twoFactorPending = false,
+  onVerifyTwoFactor,
+  onCancelTwoFactor,
 }) => {
   const { t, language, setLanguage } = useTranslation();
   const [email, setEmail] = useState("");
@@ -32,6 +39,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [twoFactorCode, setTwoFactorCode] = useState("");
+  const [useRecoveryCode, setUseRecoveryCode] = useState(false);
   // null = inconnu → bouton affiché ; false = non configuré côté serveur.
   const [googleAvailable, setGoogleAvailable] = useState<boolean | null>(null);
 
@@ -81,6 +90,91 @@ export const LoginView: React.FC<LoginViewProps> = ({
     } finally {
       setGoogleLoading(false);
     }
+  }
+
+  const twoFactorReady = useRecoveryCode
+    ? twoFactorCode.replace(/[^a-z0-9]/gi, "").length === 10
+    : twoFactorCode.length === 6;
+
+  async function handleVerifyTwoFactor(e: React.FormEvent): Promise<void> {
+    e.preventDefault();
+    if (!onVerifyTwoFactor || !twoFactorReady) return;
+    setLoading(true);
+    setLocalError(null);
+    try {
+      await onVerifyTwoFactor(twoFactorCode);
+    } catch (err) {
+      setLocalError((err as Error).message);
+      setTwoFactorCode("");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // Étape 2 de la connexion (compte avec double authentification)
+  if (twoFactorPending) {
+    return (
+      <div className="login-view">
+        <div className="login-logo">
+          <h1>DeepSight</h1>
+        </div>
+        <p className="login-tagline">{t.login.twoFactorTitle}</p>
+
+        <form className="login-form" onSubmit={handleVerifyTwoFactor}>
+          <p className="login-tagline">
+            {useRecoveryCode
+              ? t.login.twoFactorRecoveryHint
+              : t.login.twoFactorHint}
+          </p>
+          <input
+            type="text"
+            inputMode={useRecoveryCode ? "text" : "numeric"}
+            autoComplete="one-time-code"
+            aria-label={t.login.twoFactorCodeLabel}
+            placeholder={useRecoveryCode ? "xxxxx-xxxxx" : "000000"}
+            value={twoFactorCode}
+            onChange={(e) =>
+              setTwoFactorCode(
+                useRecoveryCode
+                  ? e.target.value.slice(0, 11)
+                  : e.target.value.replace(/\D/g, "").slice(0, 6),
+              )
+            }
+            disabled={loading}
+            autoFocus
+          />
+          {displayError && <div className="login-error">{displayError}</div>}
+          <button
+            type="submit"
+            className="btn-login"
+            disabled={loading || !twoFactorReady}
+          >
+            {loading ? t.login.twoFactorVerifying : t.login.twoFactorVerify}
+          </button>
+        </form>
+
+        <button
+          className="btn-guest"
+          onClick={() => {
+            setUseRecoveryCode((value) => !value);
+            setTwoFactorCode("");
+            setLocalError(null);
+          }}
+        >
+          {useRecoveryCode ? t.login.twoFactorUseApp : t.login.twoFactorUseRecovery}
+        </button>
+        <button
+          className="btn-guest"
+          onClick={() => {
+            setTwoFactorCode("");
+            setLocalError(null);
+            onCancelTwoFactor?.();
+          }}
+        >
+          {t.login.twoFactorBack}
+        </button>
+      </div>
+    );
   }
 
   return (

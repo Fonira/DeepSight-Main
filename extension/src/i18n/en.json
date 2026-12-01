@@ -28,7 +28,16 @@
     "guestButton": "Try without an account (3 free analyses)",
     "privacy": "Privacy",
     "terms": "Terms",
-    "forgotPassword": "Forgot password?"
+    "forgotPassword": "Forgot password?",
+    "twoFactorTitle": "Two-factor authentication",
+    "twoFactorHint": "Enter the 6-digit code from your authenticator app.",
+    "twoFactorRecoveryHint": "Enter one of your recovery codes (xxxxx-xxxxx).",
+    "twoFactorCodeLabel": "Verification code",
+    "twoFactorVerify": "Verify",
+    "twoFactorVerifying": "Verifying...",
+    "twoFactorUseRecovery": "Use a recovery code",
+    "twoFactorUseApp": "Use the authenticator code",
+    "twoFactorBack": "Back"
   },
   "plans": {
     "free": "Free",
@@ -361,6 +370,8 @@
   },
   "errors": {
     "privateMode": "DeepSight is temporarily in private access (maintenance). Access is restricted to the administrator.",
+    "twoFactorInvalid": "Wrong code. Check your phone's clock and try again.",
+    "twoFactorExpired": "Verification expired. Please sign in again.",
     "paymentsUnavailable": "Payments are temporarily unavailable. Please try again later.",
     "rateLimited": "Too many requests. Try again in {seconds} s.",
     "rateLimitedShort": "Too many requests. Try again in a moment.",

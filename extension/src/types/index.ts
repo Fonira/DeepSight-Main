@@ -320,6 +320,7 @@ export type MessageAction =
   | "GET_USER"
   | "LOGIN"
   | "GOOGLE_LOGIN"
+  | "VERIFY_2FA"
   | "GET_AUTH_PROVIDERS"
   | "LOGOUT"
   | "START_ANALYSIS"

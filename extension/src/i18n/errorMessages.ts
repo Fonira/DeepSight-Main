@@ -43,6 +43,10 @@ export function localizeError(
   switch (resolveCode(normalized)) {
     case "private_mode":
       return errors.privateMode;
+    case "2fa_invalid_code":
+      return errors.twoFactorInvalid;
+    case "mfa_expired":
+      return errors.twoFactorExpired;
     case "payments_unavailable":
       return errors.paymentsUnavailable;
     case "rate_limited":

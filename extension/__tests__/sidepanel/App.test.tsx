@@ -288,6 +288,94 @@ describe("App — private mode", () => {
   });
 });
 
+describe("App — two-factor authentication", () => {
+  const mfaRequired = {
+    success: false,
+    error: "Saisissez le code à 6 chiffres de votre application d'authentification.",
+    errorCode: "mfa_required",
+    httpStatus: 403,
+    errorDetail: { code: "mfa_required", mfa_token: "mfa-token-1" },
+  };
+
+  async function signInWithPassword(
+    user: ReturnType<typeof userEvent.setup>,
+  ): Promise<void> {
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText("Adresse e-mail")).toBeInTheDocument();
+    });
+    await user.type(screen.getByPlaceholderText("Adresse e-mail"), "a@b.c");
+    await user.type(screen.getByPlaceholderText("Mot de passe"), "secret");
+    await user.click(screen.getByText("Se connecter"));
+  }
+
+  it("asks for the code, then sends VERIFY_2FA with the mfa_token", async () => {
+    const user = userEvent.setup();
+    mockSwByAction({
+      CHECK_AUTH: { authenticated: false },
+      LOGIN: mfaRequired,
+      VERIFY_2FA: {
+        success: true,
+        user: { id: 1, username: "boss", email: "a@b.c", plan: "expert", credits: 1 },
+      },
+    });
+
+    await signInWithPassword(user);
+    const codeInput = await screen.findByLabelText("Code de vérification");
+    // Une étape, pas une erreur
+    expect(document.querySelector(".login-error")).toBeNull();
+
+    await user.type(codeInput, "123456");
+    await user.click(screen.getByText("Vérifier"));
+
+    await waitFor(() => {
+      expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({
+        action: "VERIFY_2FA",
+        data: { mfaToken: "mfa-token-1", code: "123456" },
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Code de vérification")).not.toBeInTheDocument();
+    });
+  });
+
+  it("shows the wrong-code message and lets the user retry", async () => {
+    const user = userEvent.setup();
+    mockSwByAction({
+      CHECK_AUTH: { authenticated: false },
+      LOGIN: mfaRequired,
+      VERIFY_2FA: {
+        success: false,
+        error: "Code incorrect.",
+        errorCode: "2fa_invalid_code",
+        httpStatus: 400,
+      },
+    });
+
+    await signInWithPassword(user);
+    await user.type(await screen.findByLabelText("Code de vérification"), "000000");
+    await user.click(screen.getByText("Vérifier"));
+
+    expect(
+      await screen.findByText(
+        "Code incorrect. Vérifiez l'heure de votre téléphone et réessayez.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Code de vérification")).toHaveValue("");
+  });
+
+  it("goes back to the sign-in form", async () => {
+    const user = userEvent.setup();
+    mockSwByAction({ CHECK_AUTH: { authenticated: false }, LOGIN: mfaRequired });
+
+    await signInWithPassword(user);
+    await screen.findByLabelText("Code de vérification");
+    await user.click(screen.getByText("Retour"));
+
+    expect(await screen.findByPlaceholderText("Adresse e-mail")).toBeInTheDocument();
+  });
+});
+
 // ── voice_available relu sur l'API à l'ouverture ──
 describe("App — voix suivant l'API", () => {
   it("re-reads the user on open, so the call button follows voice_available", async () => {

@@ -16,6 +16,15 @@ describe("localizeError", () => {
     ).toBe(fr.errors.paymentsUnavailable);
   });
 
+  it("translates the two-factor codes", () => {
+    expect(localizeError(fr.errors, { errorCode: "2fa_invalid_code" })).toBe(
+      fr.errors.twoFactorInvalid,
+    );
+    expect(localizeError(en.errors, { errorCode: "mfa_expired" })).toBe(
+      en.errors.twoFactorExpired,
+    );
+  });
+
   it("includes the Retry-After delay for rate limits", () => {
     expect(
       localizeError(fr.errors, { errorCode: "rate_limited", retryAfter: 42 }),

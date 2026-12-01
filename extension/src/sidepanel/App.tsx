@@ -89,6 +89,8 @@ export const App: React.FC = () => {
   const [planInfo, setPlanInfo] = useState<PlanInfo | null>(null);
   const [isGuest, setIsGuest] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Double authentification : jeton de la 1re étape en attente du code.
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
   const [toast, setToast] = useState<{
     message: string;
     type: "error" | "success";
@@ -264,6 +266,22 @@ export const App: React.FC = () => {
     }
   }
 
+  /**
+   * Compte avec double authentification : LOGIN / GOOGLE_LOGIN répondent
+   * errorCode "mfa_required" + mfa_token. On passe alors à l'étape « code ».
+   */
+  const startTwoFactorIfRequired = useCallback(
+    (response: MessageResponse): boolean => {
+      const token = response.errorDetail?.mfa_token;
+      if (response.errorCode === "mfa_required" && typeof token === "string") {
+        setMfaToken(token);
+        return true;
+      }
+      return false;
+    },
+    [],
+  );
+
   const handleLogin = useCallback(
     async (email: string, password: string): Promise<void> => {
       setError(null);
@@ -280,11 +298,11 @@ export const App: React.FC = () => {
         setIsGuest(false);
         await loadPlanInfo();
         setView("main");
-      } else {
+      } else if (!startTwoFactorIfRequired(response)) {
         throw new Error(localizeError(t.errors, response));
       }
     },
-    [t],
+    [t, startTwoFactorIfRequired],
   );
 
   const handleGoogleLogin = useCallback(async (): Promise<void> => {
@@ -301,10 +319,40 @@ export const App: React.FC = () => {
       setIsGuest(false);
       await loadPlanInfo();
       setView("main");
-    } else {
+    } else if (!startTwoFactorIfRequired(response)) {
       throw new Error(localizeError(t.errors, response));
     }
-  }, [t]);
+  }, [t, startTwoFactorIfRequired]);
+
+  const handleVerifyTwoFactor = useCallback(
+    async (code: string): Promise<void> => {
+      if (!mfaToken) return;
+      const response = await Browser.runtime.sendMessage<
+        unknown,
+        MessageResponse
+      >({
+        action: "VERIFY_2FA",
+        data: { mfaToken, code },
+      });
+
+      if (response.success && response.user) {
+        setMfaToken(null);
+        setUser(response.user);
+        setIsGuest(false);
+        await loadPlanInfo();
+        setView("main");
+        return;
+      }
+      // Étape expirée : retour au formulaire de connexion
+      if (response.errorCode === "mfa_expired") setMfaToken(null);
+      throw new Error(localizeError(t.errors, response));
+    },
+    [mfaToken, t],
+  );
+
+  const handleCancelTwoFactor = useCallback(() => {
+    setMfaToken(null);
+  }, []);
 
   const handleGuestMode = useCallback(() => {
     setIsGuest(true);
@@ -459,6 +507,9 @@ export const App: React.FC = () => {
               onGoogleLogin={handleGoogleLogin}
               onGuestMode={handleGuestMode}
               error={error}
+              twoFactorPending={mfaToken !== null}
+              onVerifyTwoFactor={handleVerifyTwoFactor}
+              onCancelTwoFactor={handleCancelTwoFactor}
             />
           )}
 
