@@ -66,6 +66,8 @@ from core.config import (
 from core.http_client import shared_http_client, get_proxied_client, record_proxied_response, smart_request
 from core.logging import logger
 from transcripts.supadata_metadata import supadata_media_duration, supadata_thumbnail_url
+from transcripts.supadata_transcript import supadata_segments_to_texts as _supadata_segments_to_texts
+from transcripts.voxtral_stt import DEFAULT_VOXTRAL_STT_MODEL, transcribe_without_captions, voxtral_stt_enabled
 
 # 💾 Cache pour les transcripts (TTL 24h)
 try:
@@ -841,55 +843,19 @@ def _parse_subtitle_files(tmpdir: str, video_id: str) -> Tuple[Optional[str], Op
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-def _supadata_segments_to_texts(segments: list[Any]) -> tuple[str, str | None]:
-    """Convertit une liste de segments Supadata en (texte simple, texte horodaté).
-
-    Formats acceptés :
-    - API actuelle (`content`, 2026) : `{"text", "offset", "duration"}`, offset
-      en MILLISECONDES ;
-    - ancien format (`segments`) : `{"text", "start", "dur"}`, start en secondes ;
-    - liste de chaînes : pas d'horodatage possible → timestamped = None.
-
-    Les ancres `[MM:SS]` sont posées au plus toutes les 30 s, comme pour les
-    autres méthodes. Retourne `("", None)` si aucun texte exploitable.
-    """
-    simple_parts: list[str] = []
-    timestamped_parts: list[str] = []
-    has_timing = False
-    last_ts = -30.0
-
-    for seg in segments:
-        if isinstance(seg, str):
-            if seg.strip():
-                simple_parts.append(seg.strip())
-            continue
-        if not isinstance(seg, dict):
-            continue
-        text = str(seg.get("text", "")).strip()
-        if not text:
-            continue
-        simple_parts.append(text)
-        if "start" in seg:
-            start = float(seg.get("start") or 0)
-        elif "offset" in seg:
-            start = float(seg.get("offset") or 0) / 1000.0
-        else:
-            continue
-        has_timing = True
-        if start - last_ts >= 30:
-            timestamped_parts.append(f"\n[{format_seconds_to_timestamp(start)}] {text}")
-            last_ts = start
-        else:
-            timestamped_parts.append(f" {text}")
-
-    simple = " ".join(simple_parts)
-    timestamped = "".join(timestamped_parts).strip() if has_timing else ""
-    return simple, (timestamped or None)
+# `_supadata_segments_to_texts` vit dans transcripts.supadata_transcript (partagé
+# avec TikTok) ; importé plus haut sous son ancien nom.
 
 
 async def get_transcript_supadata(
-    video_id: str, api_key: str = None
+    video_id: str, api_key: str = None, mode: str = "auto"
 ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """Sous-titres Supadata d'une vidéo YouTube.
+
+    `mode` (endpoint unifié) : "auto" = sous-titres existants, sinon génération IA
+    par Supadata ; "native" = sous-titres existants seulement (HTTP 206 sinon),
+    utilisé quand Voxtral prend en charge les vidéos sans sous-titres.
+    """
     api_key = api_key or get_supadata_key()
     if not api_key:
         print("  ⏭️ [SUPADATA] Skipped: No API key", flush=True)
@@ -964,12 +930,12 @@ async def get_transcript_supadata(
                     break
 
             # ─── Méthode 2 : Endpoint unifié (fallback — supporte STT côté Supadata) ───
-            print("  🔄 [SUPADATA] Trying unified endpoint (with AI fallback)...", flush=True)
+            print(f"  🔄 [SUPADATA] Trying unified endpoint (mode={mode})...", flush=True)
             try:
                 url = f"https://www.youtube.com/watch?v={video_id}"
                 response = await client.get(
                     "https://api.supadata.ai/v1/transcript",
-                    params={"url": url},
+                    params={"url": url, "mode": mode},
                     headers={"x-api-key": api_key},
                     timeout=60,
                 )
@@ -1047,6 +1013,8 @@ async def get_transcript_supadata(
                                 continue
                             else:
                                 break
+                elif response.status_code == 206:
+                    print(f"  ⏭️ [SUPADATA] No transcript available (mode={mode})", flush=True)
                 else:
                     print(f"  ⚠️ [SUPADATA] Unified error {response.status_code}", flush=True)
 
@@ -1674,9 +1642,9 @@ async def get_transcript_whisper(video_id: str) -> Tuple[Optional[str], Optional
 # ═══════════════════════════════════════════════════════════════════════════════
 
 VOXTRAL_STT_URL = "https://api.mistral.ai/v1/audio/transcriptions"
-# v7.3 — Switch to transcribe-only model (faster + cheaper than chat-tuned voxtral-mini-latest)
-# Official doc: https://docs.mistral.ai/models/voxtral-mini-transcribe-26-02
-VOXTRAL_STT_MODEL = "voxtral-mini-2602"
+# voxtral-mini-2602 est déprécié depuis le 31/10/2026 : même modèle que transcripts.voxtral_stt
+# (Voxtral Mini Transcribe 3, https://docs.mistral.ai/models/voxtral-mini-transcribe-3-0).
+VOXTRAL_STT_MODEL = DEFAULT_VOXTRAL_STT_MODEL
 VOXTRAL_MAX_FILE_SIZE = 500 * 1024 * 1024  # 500MB (Mistral est très généreux)
 
 
@@ -2552,6 +2520,12 @@ async def _get_transcript_with_timestamps_inner(
     # en échec) jetait une transcription complète et l'analyse échouait.
     supadata_plain: tuple[str, str] | None = None
 
+    # 🎙️ PUBLIC_DATA_ONLY + Voxtral : Supadata ne cherche que les sous-titres
+    # existants (1 crédit) ; sans sous-titres, Voxtral transcrit l'audio
+    # (transcripts.voxtral_stt) au lieu de la génération IA Supadata (2 crédits/min).
+    no_caption_stt = is_public_data_only() and voxtral_stt_enabled()
+    supadata_mode = "native" if no_caption_stt else "auto"
+
     supadata_cb = get_circuit_breaker("supadata")
     if supadata_cb.can_execute():
         # ⚡ v7.3: 1 attempt only (was 2) — fallback Phase 1 plus rapide en cas de lenteur Supadata
@@ -2559,7 +2533,7 @@ async def _get_transcript_with_timestamps_inner(
             try:
                 if transcript_metrics:
                     await transcript_metrics.increment("supadata_calls")
-                simple, timestamped, lang = await get_transcript_supadata(video_id, supadata_key)
+                simple, timestamped, lang = await get_transcript_supadata(video_id, supadata_key, mode=supadata_mode)
                 if simple and timestamped:
                     supadata_cb.record_success()
                     if transcript_metrics:
@@ -2575,6 +2549,10 @@ async def _get_transcript_with_timestamps_inner(
         if supadata_plain is not None:
             supadata_cb.record_success()
             print("  ⏳ [Supadata] Text without timestamps — trying Phase 1 for timestamps", flush=True)
+        elif no_caption_stt:
+            # En mode native, « rien » veut surtout dire « pas de sous-titres » :
+            # ce n'est pas une panne, le circuit ne doit pas s'ouvrir.
+            print("  ⏭️ [Supadata] No captions found (native mode)", flush=True)
         else:
             supadata_cb.record_failure()
             print("  ❌ [Supadata] Failed — falling back to Phase 1", flush=True)
@@ -2585,6 +2563,8 @@ async def _get_transcript_with_timestamps_inner(
     # 🔒 PUBLIC_DATA_ONLY : arrêt net après Supadata. Les phases suivantes
     # (youtube-transcript-api, Invidious, Piped, yt-dlp, audio téléchargé pour STT)
     # sont du scraping. Seul le texte de Supadata, s'il existe, est renvoyé.
+    # Exception (01/12/2026) : sans sous-titres, l'audio seul est transcrit par
+    # Voxtral, puis par l'IA Supadata en dernier recours (transcripts.voxtral_stt).
     # ═══════════════════════════════════════════════════════════════════════════════
     if is_public_data_only():
         if supadata_plain is not None:
@@ -2592,7 +2572,14 @@ async def _get_transcript_with_timestamps_inner(
             logger.info(f"[PUBLIC_DATA_ONLY] {video_id}: Supadata plain text only, no scraping fallback")
             await _cache_success(video_id, sp_simple, sp_simple, sp_lang, "Supadata API (plain)")
             return sp_simple, sp_simple, sp_lang
-        logger.info(f"[PUBLIC_DATA_ONLY] {video_id}: Supadata found nothing, scraping fallbacks disabled")
+        if no_caption_stt:
+            stt = await transcribe_without_captions(
+                platform="youtube", video_id=video_id, duration=duration, user_plan=user_plan
+            )
+            if stt is not None:
+                await _cache_success(video_id, stt.simple, stt.timestamped, stt.lang, stt.method)
+                return stt.simple, stt.timestamped, stt.lang
+        logger.info(f"[PUBLIC_DATA_ONLY] {video_id}: no transcript (no captions and no audio transcription)")
         return None, None, None
 
     # ═══════════════════════════════════════════════════════════════════════════════

@@ -449,12 +449,14 @@ async def quick_chat_prepare(
             )
             transcript_text = carousel_result[0] if isinstance(carousel_result, tuple) else carousel_result
         elif platform == "tiktok":
-            tiktok_result = await get_tiktok_transcript(resolved_url)
+            tiktok_result = await get_tiktok_transcript(resolved_url, duration=duration, user_plan=current_user.plan)
             # get_tiktok_transcript returns (full_text, timestamped_text, lang)
             transcript_text = tiktok_result[0] if isinstance(tiktok_result, tuple) else tiktok_result
         else:
             is_short = "/shorts/" in url or duration <= 90
-            transcript_result = await get_transcript_with_timestamps(video_id, is_short=is_short, duration=duration)
+            transcript_result = await get_transcript_with_timestamps(
+                video_id, is_short=is_short, duration=duration, user_plan=current_user.plan
+            )
             transcript_text = transcript_result[0] if isinstance(transcript_result, tuple) else transcript_result
     except Exception as e:
         logger.error(f"[QUICK CHAT] Failed to get transcript: {e}")
@@ -1409,12 +1411,14 @@ async def _analyze_video_background_v2(
                     lang=lang,
                 )
             elif platform == "tiktok":
-                transcript, transcript_timestamped, detected_lang = await get_tiktok_transcript(url, video_id)
+                transcript, transcript_timestamped, detected_lang = await get_tiktok_transcript(
+                    url, video_id, duration=int(video_info.get("duration", 0) or 0), user_plan=user_plan
+                )
             else:
                 _duration = int(video_info.get("duration", 0) or 0)
                 _is_short = "/shorts/" in url or _duration <= 90
                 transcript, transcript_timestamped, detected_lang = await get_transcript_with_timestamps(
-                    video_id, is_short=_is_short, duration=_duration
+                    video_id, is_short=_is_short, duration=_duration, user_plan=user_plan
                 )
             if not transcript:
                 raise Exception("No transcript available for this video")
@@ -2228,12 +2232,14 @@ async def _analyze_video_background_v2_1(
                     lang=lang,
                 )
             elif platform == "tiktok":
-                transcript, transcript_timestamped, detected_lang = await get_tiktok_transcript(url, video_id)
+                transcript, transcript_timestamped, detected_lang = await get_tiktok_transcript(
+                    url, video_id, duration=int(video_info.get("duration", 0) or 0), user_plan=user_plan
+                )
             else:
                 _duration = int(video_info.get("duration", 0) or 0)
                 _is_short = "/shorts/" in url or _duration <= 90
                 transcript, transcript_timestamped, detected_lang = await get_transcript_with_timestamps(
-                    video_id, is_short=_is_short, duration=_duration
+                    video_id, is_short=_is_short, duration=_duration, user_plan=user_plan
                 )
             if not transcript:
                 raise Exception("No transcript available for this video")
@@ -3024,12 +3030,14 @@ async def _analyze_video_background_v6(
                         lang=lang,
                     )
                 elif platform == "tiktok":
-                    transcript, transcript_timestamped, detected_lang = await get_tiktok_transcript(url, video_id)
+                    transcript, transcript_timestamped, detected_lang = await get_tiktok_transcript(
+                        url, video_id, duration=int(video_info.get("duration", 0) or 0), user_plan=user_plan
+                    )
                 else:
                     _duration = int(video_info.get("duration", 0) or 0)
                     _is_short = "/shorts/" in url or _duration <= 90
                     transcript, transcript_timestamped, detected_lang = await get_transcript_with_timestamps(
-                        video_id, is_short=_is_short, duration=_duration
+                        video_id, is_short=_is_short, duration=_duration, user_plan=user_plan
                     )
 
                 # 💾 Cache the freshly extracted transcript

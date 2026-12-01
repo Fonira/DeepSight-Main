@@ -35,6 +35,8 @@ from transcripts.audio_utils import (
 from core.config import get_supadata_key, get_mistral_key, is_public_data_only
 from core.http_client import get_proxied_client, record_proxied_response, smart_request
 from transcripts.supadata_metadata import supadata_media_duration, supadata_thumbnail_url
+from transcripts.supadata_transcript import SupadataMode, fetch_supadata_transcript
+from transcripts.voxtral_stt import VOXTRAL_METHOD, transcribe_without_captions, voxtral_stt_enabled
 from utils.tiktok_url import TikTokUrl, parse_tiktok_url
 
 logger = logging.getLogger(__name__)
@@ -543,67 +545,23 @@ async def _get_info_via_oembed(url: str) -> Optional[Dict[str, Any]]:
 async def _get_transcript_supadata_tiktok(
     url: str,
     video_id: str,
+    mode: SupadataMode = "auto",
 ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
     """
-    Récupère le transcript TikTok via l'API unifiée Supadata.
-    Endpoint: GET https://api.supadata.ai/v1/transcript?url=...
-    Supadata gère nativement TikTok (captions + fallback STT côté serveur).
+    Récupère le transcript TikTok via l'API unifiée Supadata (GET /v1/transcript).
+
+    `mode` : "auto" = sous-titres existants, sinon génération IA par Supadata ;
+    "native" = sous-titres existants seulement (Voxtral prend la suite).
+    Supadata renvoie `content` en liste de segments horodatés : l'ancien code
+    appelait `.strip()` dessus, levait une exception et perdait la transcription.
     """
-    api_key = get_supadata_key()
-    if not api_key:
-        logger.info("[TIKTOK] Supadata skipped: no API key")
+    logger.info(f"[TIKTOK] Supadata ({mode}): trying for {video_id}")
+    result = await fetch_supadata_transcript(url, mode=mode)
+    if result is None:
         return None, None, None
-
-    logger.info(f"[TIKTOK] Supadata: trying for {video_id}")
-
-    try:
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.get(
-                "https://api.supadata.ai/v1/transcript",
-                params={"url": url},
-                headers={"x-api-key": api_key},
-            )
-
-            if resp.status_code == 200:
-                data = resp.json()
-
-                # Format: {"content": "...", "lang": "en", ...}
-                content = data.get("content", "")
-                lang = data.get("lang", "fr")
-
-                if content and len(content.strip()) >= 20:
-                    logger.info(f"[TIKTOK] Supadata SUCCESS: {len(content)} chars")
-                    return content.strip(), content.strip(), lang
-
-            elif resp.status_code == 202:
-                # Async job — poll for result
-                job_id = resp.json().get("jobId")
-                if job_id:
-                    logger.info(f"[TIKTOK] Supadata async job: {job_id}")
-                    for _ in range(12):  # 60s max (12 * 5s)
-                        await asyncio.sleep(5)
-                        poll_resp = await client.get(
-                            f"https://api.supadata.ai/v1/transcript/{job_id}",
-                            headers={"x-api-key": api_key},
-                        )
-                        if poll_resp.status_code == 200:
-                            poll_data = poll_resp.json()
-                            content = poll_data.get("content", "")
-                            lang = poll_data.get("lang", "fr")
-                            if content and len(content.strip()) >= 20:
-                                logger.info(f"[TIKTOK] Supadata async SUCCESS: {len(content)} chars")
-                                return content.strip(), content.strip(), lang
-                        elif poll_resp.status_code == 202:
-                            continue  # Still processing
-                        else:
-                            break
-            else:
-                logger.warning(f"[TIKTOK] Supadata error: {resp.status_code}")
-
-    except Exception as e:
-        logger.error(f"[TIKTOK] Supadata exception: {e}")
-
-    return None, None, None
+    simple, timestamped, lang = result
+    logger.info(f"[TIKTOK] Supadata SUCCESS ({mode}): {len(simple)} chars, timestamps={'yes' if timestamped else 'no'}")
+    return simple, timestamped or simple, lang
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -612,13 +570,20 @@ async def _get_transcript_supadata_tiktok(
 
 
 async def get_tiktok_transcript(
-    url: str, video_id: Optional[str] = None
+    url: str,
+    video_id: Optional[str] = None,
+    *,
+    duration: int = 0,
+    user_plan: Optional[str] = None,
 ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
     """
     🆕 v2.1: Pipeline multi-fallback de transcription TikTok.
     + Cache Redis L1 + DB L2 persistent (cross-user).
 
     Phase 0: Cache check (Redis L1 → DB L2)
+    Phase 0.5: Supadata (sous-titres existants)
+    PUBLIC_DATA_ONLY : sans sous-titres → Voxtral sur l'audio, puis IA Supadata
+    (transcripts.voxtral_stt) ; sinon :
     Phase 1: yt-dlp standard → Groq Whisper
     Phase 2: yt-dlp avec headers alternatifs → Groq Whisper
     Phase 3: Retry avec exponential backoff
@@ -627,6 +592,8 @@ async def get_tiktok_transcript(
     Args:
         url: URL TikTok complète
         video_id: ID vidéo (optionnel, pour les logs)
+        duration: durée connue en secondes (0 = inconnue), pour le plafond STT du plan
+        user_plan: plan de l'utilisateur (plafond STT : 20 / 40 / 60 min)
 
     Returns:
         (full_text, timestamped_text, detected_language) ou (None, None, None)
@@ -671,10 +638,15 @@ async def get_tiktok_transcript(
             except Exception as e:
                 logger.warning(f"[TIKTOK] Transcript cache save error for {vid}: {e}")
 
+    # 🎙️ PUBLIC_DATA_ONLY + Voxtral : Supadata ne cherche que les sous-titres
+    # existants (1 crédit) ; sans sous-titres, Voxtral transcrit l'audio au lieu
+    # de la génération IA Supadata (2 crédits/min).
+    no_caption_stt = is_public_data_only() and voxtral_stt_enabled()
+
     # ─── Phase 0.5 : Supadata API (PRIORITAIRE) ──────────────────────────
     logger.info(f"[TIKTOK] Phase 0.5: Supadata API (priority) for {vid}")
     try:
-        supadata_result = await _get_transcript_supadata_tiktok(url, vid)
+        supadata_result = await _get_transcript_supadata_tiktok(url, vid, mode="native" if no_caption_stt else "auto")
         if supadata_result[0]:
             _circuit_breaker.record_success()
             await _cache_result(supadata_result, "tiktok-supadata")
@@ -684,8 +656,19 @@ async def get_tiktok_transcript(
 
     # 🔒 PUBLIC_DATA_ONLY : les phases suivantes (yt-dlp, téléchargement direct via
     # des API tierces, OCR sur la vidéo téléchargée) sont du scraping.
+    # Exception (01/12/2026) : sans sous-titres, l'audio seul est transcrit par
+    # Voxtral, puis par l'IA Supadata en dernier recours (transcripts.voxtral_stt).
     if is_public_data_only():
-        logger.info(f"[TIKTOK] PUBLIC_DATA_ONLY: scraping disabled, Supadata only for {vid}")
+        if no_caption_stt:
+            stt = await transcribe_without_captions(
+                platform="tiktok", video_id=vid, url=url, duration=duration, user_plan=user_plan
+            )
+            if stt is not None:
+                _circuit_breaker.record_success()
+                result = (stt.simple, stt.timestamped, stt.lang)
+                await _cache_result(result, "tiktok-voxtral" if stt.method == VOXTRAL_METHOD else "tiktok-supadata-ai")
+                return result
+        logger.info(f"[TIKTOK] PUBLIC_DATA_ONLY: no transcript for {vid} (no captions, no audio transcription)")
         return None, None, None
 
     # ─── Phase 1 : yt-dlp standard ────────────────────────────────────────

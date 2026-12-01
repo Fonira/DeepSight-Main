@@ -324,9 +324,10 @@ async def transcribe_audio_groq(
 # ═══════════════════════════════════════════════════════════════════════════════
 
 VOXTRAL_STT_URL = "https://api.mistral.ai/v1/audio/transcriptions"
-# v7.3 — Switch to transcribe-only model (faster + cheaper than chat-tuned voxtral-mini-latest)
-# Official doc: https://docs.mistral.ai/models/voxtral-mini-transcribe-26-02
-VOXTRAL_STT_MODEL = "voxtral-mini-2602"
+# voxtral-mini-2602 est déprécié depuis le 31/10/2026 → Voxtral Mini Transcribe 3
+# (https://docs.mistral.ai/models/voxtral-mini-transcribe-3-0), comme transcripts.voxtral_stt
+# (pas d'import : voxtral_stt importe ce module).
+VOXTRAL_STT_MODEL = "voxtral-mini-transcribe-3-0"
 
 
 async def transcribe_audio_voxtral(

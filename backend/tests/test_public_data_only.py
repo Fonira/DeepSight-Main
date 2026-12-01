@@ -69,14 +69,20 @@ def test_env_variable_wins(monkeypatch, raw, expected):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-def _patch_youtube_chain(monkeypatch, supadata_result):
-    """Supadata mocké ; chaque méthode de scraping note son appel (la chaîne avale les exceptions)."""
+def _patch_youtube_chain(monkeypatch, supadata_result, *, voxtral: bool = False, stt_result=None):
+    """Supadata mocké ; chaque méthode de scraping note son appel (la chaîne avale les exceptions).
+
+    `voxtral` simule une clé Mistral (exception « sans sous-titres ») ; `stt_result`
+    est ce que renvoie alors transcribe_without_captions.
+    """
     from transcripts import youtube
 
     monkeypatch.setattr(youtube, "TRANSCRIPT_CACHE_AVAILABLE", False)
     monkeypatch.setattr(youtube, "transcript_metrics", None)
     youtube._circuit_breakers.clear()
     monkeypatch.setattr(youtube, "get_transcript_supadata", AsyncMock(return_value=supadata_result))
+    monkeypatch.setattr(youtube, "voxtral_stt_enabled", lambda: voxtral)
+    monkeypatch.setattr(youtube, "transcribe_without_captions", AsyncMock(return_value=stt_result))
     calls = []
     for name in (
         "get_transcript_ytapi",
@@ -106,6 +112,9 @@ async def test_youtube_chain_stops_after_supadata(monkeypatch, public_data_only)
 
     assert result == (None, None, None)
     assert calls == []
+    # Sans Voxtral, Supadata garde sa génération IA (mode auto) et rien d'autre ne tourne.
+    assert youtube.get_transcript_supadata.await_args.kwargs["mode"] == "auto"
+    youtube.transcribe_without_captions.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -116,6 +125,96 @@ async def test_youtube_chain_returns_supadata_plain_text(monkeypatch, public_dat
 
     assert result == ("texte complet", "texte complet", "fr")
     assert calls == []
+
+
+# ─── Exception du 01/12/2026 : sans sous-titres, Voxtral transcrit l'audio ───
+
+
+@pytest.mark.asyncio
+async def test_youtube_without_captions_goes_to_voxtral(monkeypatch, public_data_only):
+    from transcripts.voxtral_stt import NoCaptionTranscript
+
+    stt = NoCaptionTranscript("texte voxtral", "[00:00] texte voxtral", "en", "Voxtral STT")
+    youtube, calls = _patch_youtube_chain(monkeypatch, (None, None, None), voxtral=True, stt_result=stt)
+
+    result = await youtube._get_transcript_with_timestamps_inner("dQw4w9WgXcQ", "supadata-key", False, 600, "pro")
+
+    assert result == ("texte voxtral", "[00:00] texte voxtral", "en")
+    assert youtube.get_transcript_supadata.await_args.kwargs["mode"] == "native"
+    youtube.transcribe_without_captions.assert_awaited_once_with(
+        platform="youtube", video_id="dQw4w9WgXcQ", duration=600, user_plan="pro"
+    )
+    assert calls == []  # aucune méthode de scraping
+
+
+@pytest.mark.asyncio
+async def test_youtube_captions_found_never_reach_voxtral(monkeypatch, public_data_only):
+    youtube, calls = _patch_youtube_chain(monkeypatch, ("texte", "[00:00] texte", "fr"), voxtral=True)
+
+    result = await youtube._get_transcript_with_timestamps_inner("dQw4w9WgXcQ", "supadata-key")
+
+    assert result == ("texte", "[00:00] texte", "fr")
+    youtube.transcribe_without_captions.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_youtube_no_captions_does_not_open_the_supadata_circuit(monkeypatch, public_data_only):
+    youtube, _ = _patch_youtube_chain(monkeypatch, (None, None, None), voxtral=True)
+
+    for _ in range(10):
+        await youtube._get_transcript_with_timestamps_inner("dQw4w9WgXcQ", "supadata-key")
+
+    assert youtube.get_circuit_breaker("supadata").can_execute()
+    assert youtube.get_transcript_supadata.await_count == 10
+
+
+@pytest.mark.asyncio
+async def test_youtube_voxtral_failure_returns_nothing(monkeypatch, public_data_only):
+    youtube, calls = _patch_youtube_chain(monkeypatch, (None, None, None), voxtral=True, stt_result=None)
+
+    assert await youtube._get_transcript_with_timestamps_inner("dQw4w9WgXcQ", "supadata-key") == (None, None, None)
+    assert calls == []
+
+
+def _patch_tiktok_chain(monkeypatch, *, voxtral: bool, stt_result=None):
+    from transcripts import tiktok
+
+    monkeypatch.setattr(tiktok, "TRANSCRIPT_CACHE_AVAILABLE", False)
+    monkeypatch.setattr(tiktok, "_circuit_breaker", tiktok.CircuitBreaker())
+    monkeypatch.setattr(tiktok, "_get_transcript_supadata_tiktok", AsyncMock(return_value=(None, None, None)))
+    monkeypatch.setattr(tiktok, "voxtral_stt_enabled", lambda: voxtral)
+    monkeypatch.setattr(tiktok, "transcribe_without_captions", AsyncMock(return_value=stt_result))
+    for name in ("_download_with_retry", "download_audio_ytdlp", "_download_audio_direct", "_download_video_bytes"):
+        monkeypatch.setattr(tiktok, name, _forbidden(name))
+    return tiktok
+
+
+@pytest.mark.asyncio
+async def test_tiktok_without_captions_goes_to_voxtral(monkeypatch, public_data_only):
+    from transcripts.voxtral_stt import NoCaptionTranscript
+
+    url = "https://www.tiktok.com/@user/video/7300000000000000000"
+    stt = NoCaptionTranscript("texte voxtral", "[00:00] texte voxtral", "fr", "Voxtral STT")
+    tiktok = _patch_tiktok_chain(monkeypatch, voxtral=True, stt_result=stt)
+
+    result = await tiktok.get_tiktok_transcript(url, "7300000000000000000", duration=45, user_plan="expert")
+
+    assert result == ("texte voxtral", "[00:00] texte voxtral", "fr")
+    assert tiktok._get_transcript_supadata_tiktok.await_args.kwargs["mode"] == "native"
+    tiktok.transcribe_without_captions.assert_awaited_once_with(
+        platform="tiktok", video_id="7300000000000000000", url=url, duration=45, user_plan="expert"
+    )
+
+
+@pytest.mark.asyncio
+async def test_tiktok_without_voxtral_stops_after_supadata(monkeypatch, public_data_only):
+    tiktok = _patch_tiktok_chain(monkeypatch, voxtral=False)
+
+    result = await tiktok.get_tiktok_transcript("https://www.tiktok.com/@user/video/7300000000000000000")
+
+    assert result == (None, None, None)
+    assert tiktok._get_transcript_supadata_tiktok.await_args.kwargs["mode"] == "auto"
+    tiktok.transcribe_without_captions.assert_not_awaited()
 
 
 @pytest.mark.asyncio
