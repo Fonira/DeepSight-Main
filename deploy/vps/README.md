@@ -119,9 +119,17 @@ grep '^ADMIN_PASSWORD=' /opt/deepsight/repo/.env.production
 
 Le compte admin est créé automatiquement au démarrage de l'API.
 
+### Double authentification du compte admin
+
+Sur le site : **Mon compte → Sécurité → Double authentification → Activer**, puis scanne le QR code avec une application d'authentification et garde les 8 codes de secours. Chaque connexion (site, appli mobile, extension) demande ensuite un code à 6 chiffres. L'activation ferme les sessions ouvertes sur les autres appareils.
+
+Téléphone et codes de secours perdus : ajoute `ADMIN_2FA_RESET=true` dans `.env.production`, relance `deploy.sh`, reconnecte-toi avec le mot de passe, puis retire la variable et relance `deploy.sh`.
+
 ## 9. Rouvrir DeepSight au public
 
 Quand tout fonctionne : passe `PRIVATE_MODE=false` dans `.env.production`, puis relance `deploy.sh`.
+
+Tant que `PRIVATE_MODE` est actif, l'API refuse toute requête qui ne porte pas la session de l'admin, à l'exception de la connexion, des webhooks signés (Stripe, ElevenLabs), des sondes de santé, de la grille tarifaire et du formulaire de contact (liste dans `backend/src/middleware/private_mode.py`).
 
 ---
 
