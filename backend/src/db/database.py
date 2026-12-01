@@ -152,6 +152,14 @@ class User(Base):
     # Nullable pour ne pas casser les autres comptes. Index unique : migration 035.
     facebook_id = Column(String(64), unique=True, index=True, nullable=True)
 
+    # Double authentification TOTP (auth/two_factor.py) — migration 037.
+    # Secret chiffré (Fernet), dernier pas accepté (anti-rejeu), codes de
+    # secours en HMAC (liste JSON).
+    totp_enabled = Column(Boolean, default=False, nullable=False, server_default="false")
+    totp_secret_enc = Column(Text, nullable=True)
+    totp_last_step = Column(BigInteger, nullable=True)
+    totp_recovery_codes = Column(Text, nullable=True)
+
     # Clés API utilisateur (optionnel)
     mistral_key = Column(String(255))
     supadata_key = Column(String(255))

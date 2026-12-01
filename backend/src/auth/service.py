@@ -91,19 +91,22 @@ async def create_user_session(session: AsyncSession, user_id: int) -> str:
 
 
 async def validate_session_token(session: AsyncSession, user_id: int, session_token: str) -> bool:
-    """Vérifie si le session_token est valide.
+    """Vérifie que le JWT porte la session en cours du compte.
 
-    Multi-device: on n'exige plus l'égalité stricte avec le token DB. Tant
-    que le DB token n'a PAS été explicitement révoqué (NULL via /logout ou
-    invalidate_user_session), le JWT signé est suffisant.
+    Multi-device : tous les appareils partagent le session_token du compte
+    (create_user_session réutilise celui en base), l'égalité stricte ne
+    déconnecte donc pas les autres appareils. Elle rend en revanche la
+    révocation définitive : après /logout (NULL), une réinitialisation du mot
+    de passe ou l'activation de la 2FA (nouveau token), les jetons émis avant
+    restent refusés, même quand une nouvelle connexion recrée une session.
     """
     result = await session.execute(select(User.session_token).where(User.id == user_id))
     stored_token = result.scalar_one_or_none()
 
     # NULL en DB = logout/révocation volontaire → on rejette.
-    if stored_token is None:
+    if stored_token is None or not session_token:
         return False
-    return True
+    return hmac.compare_digest(str(stored_token), str(session_token))
 
 
 async def invalidate_user_session(session: AsyncSession, user_id: int) -> None:
@@ -476,6 +479,8 @@ async def reset_password(session: AsyncSession, email: str, code: str, new_passw
     user.password_hash = hash_password(new_password)
     user.reset_code = None
     user.reset_expires = None
+    # Toutes les sessions ouvertes avant la réinitialisation sont fermées.
+    user.session_token = None
     await session.commit()
 
     return True, "✅ Mot de passe réinitialisé"

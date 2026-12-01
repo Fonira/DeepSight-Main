@@ -95,6 +95,7 @@ except ImportError:
 
 # Import des routers principaux
 from auth.router import router as auth_router
+from auth.two_factor_router import router as two_factor_router
 from videos.router import router as videos_router
 from chat.router import router as chat_router
 from billing.router import router as billing_router
@@ -551,6 +552,14 @@ async def initialize_database_background():
         await init_db()
         _app_state["db_initialized"] = True
         logger.info("Database connection established")
+
+        # Secours 2FA : ADMIN_2FA_RESET=true désactive la 2FA des comptes admin
+        try:
+            from auth.two_factor import reset_admin_two_factor_if_requested
+
+            await reset_admin_two_factor_if_requested()
+        except Exception as exc:  # noqa: BLE001 — ne bloque jamais le démarrage
+            logger.error(f"ADMIN_2FA_RESET failed: {exc}")
 
         # Étape 2: Exécuter les migrations
         logger.info("Running auto-migrations in background...")
@@ -1067,7 +1076,14 @@ async def health_ready():
 # ajouté en dernier (plus bas) pour que toutes les réponses, y compris les
 # 429 du rate limiter, portent les en-têtes CORS.
 
-# 🔒 Security Headers Middleware (le plus interne)
+# 🔒 Verrou du mode privé (le plus interne) : en mode privé, toute requête sans
+# session autorisée est refusée, sauf la courte liste de middleware/private_mode.py.
+# Placé sous CORS et le rate limiter : ses 403 portent les en-têtes CORS.
+from middleware.private_mode import PrivateModeGateMiddleware
+
+app.add_middleware(PrivateModeGateMiddleware)
+
+# 🔒 Security Headers Middleware
 if SECURITY_HEADERS_AVAILABLE:
     app.add_middleware(SecurityHeadersMiddleware)
     logger.info("Security headers middleware enabled")
@@ -1131,6 +1147,7 @@ app.add_middleware(
 # ═══════════════════════════════════════════════════════════════════════════════
 
 app.include_router(auth_router, prefix="/api/auth", tags=["Authentication"])
+app.include_router(two_factor_router, prefix="/api/auth/2fa", tags=["Authentication"])
 app.include_router(demo_router, prefix="/api/demo", tags=["Demo"])
 app.include_router(videos_router, prefix="/api/videos", tags=["Videos"])
 app.include_router(chat_router, prefix="/api/chat", tags=["Chat"])

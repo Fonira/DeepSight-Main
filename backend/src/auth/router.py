@@ -78,8 +78,92 @@ from .facebook import (
     login_or_register_facebook_user,
 )
 from .oauth_state import attach_state_cookie, clear_state_cookie, new_state, state_matches
+from . import two_factor
 
 router = APIRouter()
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 🔐 ÉMISSION DES JETONS — mode privé + double authentification
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+def _session_tokens(user, session_token: str) -> TokenResponse:
+    """Jetons de session après un premier facteur réussi.
+
+    Mode privé appliqué ici aussi (défense en profondeur) ; si le compte a la
+    2FA, lève la 403 `mfa_required` au lieu de rendre des jetons.
+    """
+    enforce_private_mode(user)
+    if two_factor.is_enabled(user):
+        raise two_factor.challenge(user.id)
+    return TokenResponse(
+        access_token=create_access_token(user.id, user.is_admin, session_token),
+        refresh_token=create_refresh_token(user.id, session_token),
+        user=UserResponse.model_validate(user),
+    )
+
+
+def _oauth_success_redirect(user, session_token: str, provider: str) -> RedirectResponse:
+    """Fin de flux OAuth navigateur : jetons, ou étape 2FA sur /login."""
+    if two_factor.is_enabled(user):
+        mfa_token = two_factor.create_mfa_token(user.id)
+        return _oauth_redirect(f"{FRONTEND_URL}/login?mfa_token={mfa_token}", provider)
+    access_token = create_access_token(user.id, user.is_admin, session_token)
+    refresh_token = create_refresh_token(user.id, session_token)
+    # Jetons masqués dans les logs Caddy (voir deploy/vps/caddy/Caddyfile)
+    return _oauth_redirect(
+        f"{FRONTEND_URL}/auth/callback?access_token={access_token}&refresh_token={refresh_token}", provider
+    )
+
+
+async def _private_mode_refuses_sign_in(
+    session: AsyncSession,
+    *,
+    email: Optional[str],
+    provider_column=None,
+    provider_value: Optional[str] = None,
+) -> bool:
+    """Mode privé : True si cette connexion sociale doit être refusée AVANT toute écriture.
+
+    Compte existant → seulement s'il est autorisé (admin / allowlist).
+    Compte inexistant → création permise seulement pour une adresse de
+    l'allowlist, vérifiée par le fournisseur.
+    """
+    if not _core_config.is_private_mode():
+        return False
+
+    from sqlalchemy import or_, select
+
+    from db.database import User
+
+    normalized = (email or "").strip().lower() or None
+    conditions = []
+    if normalized:
+        conditions.append(User.email == normalized)
+    if provider_column is not None and provider_value:
+        conditions.append(provider_column == provider_value)
+
+    existing = None
+    if conditions:
+        result = await session.execute(select(User).where(or_(*conditions)).order_by(User.id))
+        existing = result.scalars().first()
+    if existing is not None:
+        return not is_private_mode_allowed(existing)
+    return not (normalized and normalized in _core_config.private_mode_allowed_emails())
+
+
+def _google_id_column():
+    from db.database import User
+
+    return User.google_id
+
+
+@router.get("/access")
+async def access_mode() -> dict:
+    """État d'accès public (sans donnée) : les applis affichent « accès privé »."""
+    private = _core_config.is_private_mode()
+    return {"private_mode": private, "registration_open": not private}
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -167,14 +251,8 @@ async def login(data: UserLogin, session: AsyncSession = Depends(get_session)):
 
     await login_throttle.reset(data.email)
 
-    # 🔒 Mode privé — seul l'admin peut obtenir des tokens.
-    enforce_private_mode(user)
-
-    # Générer les tokens avec session_token intégré
-    access_token = create_access_token(user.id, user.is_admin, session_token)
-    refresh_token = create_refresh_token(user.id, session_token)
-
-    return TokenResponse(access_token=access_token, refresh_token=refresh_token, user=UserResponse.model_validate(user))
+    # 🔒 Mode privé (seul l'admin obtient des jetons) + 2FA si activée.
+    return _session_tokens(user, session_token)
 
 
 @router.post("/refresh", response_model=TokenResponse)
@@ -202,17 +280,16 @@ async def refresh_token(data: RefreshTokenRequest, session: AsyncSession = Depen
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
 
-    # Multi-device : on ne rotate plus le session_token à chaque refresh.
-    # On réutilise celui du JWT (ou récupère/crée idempotent côté DB s'il
-    # manque). Une révocation explicite (logout → DB NULL) reste détectée
-    # via validate_session_token (qui rejette uniquement si DB NULL).
-    if old_session_token:
-        is_valid = await validate_session_token(session, user_id, old_session_token)
-        if not is_valid:
-            raise HTTPException(status_code=401, detail="SESSION_EXPIRED", headers={"X-Session-Invalid": "true"})
-        kept_session_token = old_session_token
-    else:
-        kept_session_token = await create_user_session(session, user_id)
+    # Multi-device : tous les appareils partagent le session_token du compte
+    # (create_user_session le réutilise). Un refresh token doit porter la
+    # session en cours : après une déconnexion, une réinitialisation du mot de
+    # passe ou l'activation de la 2FA, les anciens jetons ne valent plus rien.
+    if not old_session_token or not await validate_session_token(session, user_id, old_session_token):
+        raise HTTPException(status_code=401, detail="SESSION_EXPIRED", headers={"X-Session-Invalid": "true"})
+    kept_session_token = old_session_token
+
+    # 🔒 Mode privé — pas de nouveaux jetons pour un compte non autorisé.
+    enforce_private_mode(user)
 
     access_token = create_access_token(user.id, user.is_admin, kept_session_token)
     new_refresh_token = create_refresh_token(user.id, kept_session_token)
@@ -335,6 +412,9 @@ async def verify_email_endpoint(data: VerifyEmailRequest, session: AsyncSession 
     if not user:
         raise HTTPException(status_code=404, detail="Utilisateur non trouvé")
 
+    # 🔒 Mode privé : aucun jeton (ni e-mail de bienvenue) pour un compte non autorisé.
+    enforce_private_mode(user)
+
     # 📧 Send welcome email after successful verification
     if EMAIL_CONFIG.get("ENABLED"):
         try:
@@ -376,10 +456,7 @@ async def verify_email_endpoint(data: VerifyEmailRequest, session: AsyncSession 
     # 🆕 Créer une session unique
     session_token = await create_user_session(session, user.id)
 
-    access_token = create_access_token(user.id, user.is_admin, session_token)
-    refresh_token = create_refresh_token(user.id, session_token)
-
-    return TokenResponse(access_token=access_token, refresh_token=refresh_token, user=UserResponse.model_validate(user))
+    return _session_tokens(user, session_token)
 
 
 @router.post("/resend-verification", response_model=MessageResponse)
@@ -406,9 +483,22 @@ async def resend_verification_endpoint(data: ResendVerificationRequest, session:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+async def _password_reset_allowed(session: AsyncSession, email: str) -> bool:
+    from .service import get_user_by_email
+
+    target = await get_user_by_email(session, (email or "").strip().lower())
+    return target is not None and is_private_mode_allowed(target)
+
+
 @router.post("/forgot-password", response_model=MessageResponse)
 async def forgot_password_endpoint(data: ForgotPasswordRequest, session: AsyncSession = Depends(get_session)):
     """Initie la réinitialisation du mot de passe"""
+    generic = MessageResponse(success=True, message="✅ Si cet email existe, un lien de réinitialisation a été envoyé")
+
+    # 🔒 Mode privé : seuls les comptes autorisés reçoivent un code (même réponse sinon).
+    if _core_config.is_private_mode() and not await _password_reset_allowed(session, data.email):
+        return generic
+
     success, message, code = await initiate_password_reset(session, data.email)
 
     # Envoyer l'email si on a un code
@@ -421,7 +511,11 @@ async def forgot_password_endpoint(data: ForgotPasswordRequest, session: AsyncSe
 
 @router.post("/reset-password", response_model=MessageResponse)
 async def reset_password_endpoint(data: ResetPasswordRequest, session: AsyncSession = Depends(get_session)):
-    """Réinitialise le mot de passe avec le code"""
+    """Réinitialise le mot de passe avec le code (ferme toutes les sessions du compte)."""
+    # 🔒 Mode privé : un compte non autorisé ne peut pas changer son mot de passe.
+    if _core_config.is_private_mode() and not await _password_reset_allowed(session, data.email):
+        raise HTTPException(status_code=400, detail="❌ Code invalide")
+
     success, message = await reset_password(session, data.email, data.code, data.new_password)
 
     if not success:
@@ -668,6 +762,19 @@ async def google_callback(
     if not google_user:
         return _oauth_error("userinfo_failed", "google")
 
+    # Une adresse Google non vérifiée ne doit jamais se rattacher à un compte existant.
+    if google_user.get("verified_email") is False:
+        return _oauth_error("auth_failed", "google")
+
+    # 🔒 Mode privé — refus AVANT toute écriture (ni création, ni rattachement).
+    if await _private_mode_refuses_sign_in(
+        session,
+        email=google_user.get("email"),
+        provider_column=_google_id_column(),
+        provider_value=google_user.get("id"),
+    ):
+        return _oauth_error("private_mode", "google")
+
     # Créer ou connecter l'utilisateur (avec session unique)
     try:
         success, user, message, session_token = await login_or_register_google_user(session, google_user)
@@ -684,14 +791,8 @@ async def google_callback(
     if _core_config.is_private_mode() and not is_private_mode_allowed(user):
         return _oauth_error("private_mode", "google")
 
-    # Générer les tokens JWT avec session_token
-    access_token = create_access_token(user.id, user.is_admin, session_token)
-    refresh_token = create_refresh_token(user.id, session_token)
-
-    # Rediriger vers le frontend avec les tokens (masqués dans les logs Caddy)
-    return _oauth_redirect(
-        f"{FRONTEND_URL}/auth/callback?access_token={access_token}&refresh_token={refresh_token}", "google"
-    )
+    # Jetons (masqués dans les logs Caddy), ou étape 2FA
+    return _oauth_success_redirect(user, session_token, "google")
 
 
 @router.post("/google/callback", response_model=TokenResponse)
@@ -719,6 +820,18 @@ async def google_callback_post(
     if not google_user:
         raise HTTPException(status_code=400, detail="Could not get user info")
 
+    if google_user.get("verified_email") is False:
+        raise HTTPException(status_code=401, detail="Google email not verified")
+
+    # 🔒 Mode privé — refus AVANT toute écriture (ni création, ni rattachement).
+    if await _private_mode_refuses_sign_in(
+        session,
+        email=google_user.get("email"),
+        provider_column=_google_id_column(),
+        provider_value=google_user.get("id"),
+    ):
+        enforce_private_mode(None)
+
     # Créer ou connecter (avec session unique)
     try:
         success, user, message, session_token = await login_or_register_google_user(session, google_user)
@@ -731,14 +844,8 @@ async def google_callback_post(
     if not success or not user:
         raise HTTPException(status_code=400, detail=message)
 
-    # 🔒 Mode privé — seul l'admin peut obtenir des tokens.
-    enforce_private_mode(user)
-
-    # Tokens JWT avec session_token
-    access_token = create_access_token(user.id, user.is_admin, session_token)
-    refresh_token = create_refresh_token(user.id, session_token)
-
-    return TokenResponse(access_token=access_token, refresh_token=refresh_token, user=UserResponse.model_validate(user))
+    # 🔒 Mode privé (seul l'admin obtient des jetons) + 2FA si activée.
+    return _session_tokens(user, session_token)
 
 
 @router.post("/google/token", response_model=TokenResponse)
@@ -790,6 +897,12 @@ async def google_token_login(data: GoogleMobileTokenRequest, session: AsyncSessi
         "verified_email": email_verified,
     }
 
+    # 🔒 Mode privé — refus AVANT toute écriture (ni création, ni rattachement).
+    if await _private_mode_refuses_sign_in(
+        session, email=email, provider_column=_google_id_column(), provider_value=google_sub
+    ):
+        enforce_private_mode(None)
+
     # 4. Login ou création avec merge par email (comportement existant)
     try:
         success, user, message, session_token = await login_or_register_google_user(
@@ -819,12 +932,8 @@ async def google_token_login(data: GoogleMobileTokenRequest, session: AsyncSessi
         log.warning(f"Google mobile login failed for {email}: {message}")
         raise HTTPException(status_code=400, detail=message)
 
-    # 🔒 Mode privé — seul l'admin peut obtenir des tokens.
-    enforce_private_mode(user)
-
-    # 5. Générer nos JWT (device_name transmis pour traçabilité future)
-    access_token = create_access_token(user.id, user.is_admin, session_token)
-    refresh_token = create_refresh_token(user.id, session_token)
+    # 5. Nos JWT — mode privé (seul l'admin) + 2FA si activée
+    tokens = _session_tokens(user, session_token)
 
     log.info(
         f"Google mobile login success: user_id={user.id} email={email} "
@@ -832,7 +941,7 @@ async def google_token_login(data: GoogleMobileTokenRequest, session: AsyncSessi
         f"device={data.device_name or 'unknown'}"
     )
 
-    return TokenResponse(access_token=access_token, refresh_token=refresh_token, user=UserResponse.model_validate(user))
+    return tokens
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -900,13 +1009,8 @@ async def facebook_callback(
     if user is None or not session_token:
         return _oauth_error(issue if user is None else "auth_failed", "facebook")
 
-    access_token = create_access_token(user.id, user.is_admin, session_token)
-    refresh_token = create_refresh_token(user.id, session_token)
-
-    # Jetons masqués dans les logs Caddy (voir deploy/vps/caddy/Caddyfile)
-    return _oauth_redirect(
-        f"{FRONTEND_URL}/auth/callback?access_token={access_token}&refresh_token={refresh_token}", "facebook"
-    )
+    # Jetons (masqués dans les logs Caddy), ou étape 2FA
+    return _oauth_success_redirect(user, session_token, "facebook")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -947,15 +1051,25 @@ async def apple_token_login(data: AppleMobileTokenRequest, session: AsyncSession
 
     # 2. Extraire les claims essentiels
     apple_sub = claims.get("sub")
-    # Apple peut inclure email dans le token (premier sign-in via SDK web) ou
-    # passer email separement (mobile native). On priorise le token > input client.
+    # Seul l'email du token signé par Apple compte. `data.email` vient du
+    # client : s'en servir permettait de se rattacher au compte de n'importe
+    # qui (admin compris) avec un id_token sans claim email. Sans email dans
+    # le token, le compte est retrouvé par apple_sub ou créé avec une adresse
+    # de relais.
     token_email = (claims.get("email") or "").lower().strip()
-    client_email = (data.email or "").lower().strip()
-    email = token_email or client_email or None
+    email = token_email or None
 
     if not apple_sub:
         log.warning("Apple login: id_token missing 'sub' claim")
         raise HTTPException(status_code=401, detail="Invalid Apple ID token payload")
+
+    # 🔒 Mode privé — refus AVANT toute écriture (ni création, ni rattachement).
+    from db.database import User as _User
+
+    if await _private_mode_refuses_sign_in(
+        session, email=email, provider_column=_User.apple_sub, provider_value=apple_sub
+    ):
+        enforce_private_mode(None)
 
     # 3. Login ou creation
     try:
@@ -986,16 +1100,15 @@ async def apple_token_login(data: AppleMobileTokenRequest, session: AsyncSession
         log.warning(f"Apple login failed: {message}")
         raise HTTPException(status_code=400, detail=message)
 
-    # 4. Generer nos JWT
-    access_token = create_access_token(user.id, user.is_admin, session_token)
-    refresh_token = create_refresh_token(user.id, session_token)
+    # 4. Nos JWT — mode privé (seul l'admin) + 2FA si activée
+    tokens = _session_tokens(user, session_token)
 
     log.info(
         f"Apple login success: user_id={user.id} apple_sub={apple_sub[:8]}*** "
         f"platform={data.client_platform} device={data.device_name or 'unknown'}"
     )
 
-    return TokenResponse(access_token=access_token, refresh_token=refresh_token, user=UserResponse.model_validate(user))
+    return tokens
 
 
 # Alias POST /apple/callback → meme handler. Le SDK web AppleID.auth.js peut

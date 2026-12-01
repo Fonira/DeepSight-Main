@@ -55,24 +55,27 @@ def _local_get(key: str) -> tuple[int, int]:
     return count, remaining
 
 
-async def seconds_locked(email: str) -> int:
-    """Secondes de blocage restantes pour ce compte (0 si les essais sont permis)."""
+async def seconds_locked(email: str, max_failures: int = MAX_FAILURES) -> int:
+    """Secondes de blocage restantes pour ce compte (0 si les essais sont permis).
+
+    ``max_failures`` : seuil propre à un usage (5 pour les codes 2FA, cf. auth/two_factor.py).
+    """
     key = _key(email)
     redis = _redis_client()
     if redis is not None:
         try:
             raw = await redis.get(key)
-            if raw is not None and int(raw) >= MAX_FAILURES:
+            if raw is not None and int(raw) >= max_failures:
                 ttl = await redis.ttl(key)
                 return int(ttl) if isinstance(ttl, int) and ttl > 0 else WINDOW_SECONDS
             return 0
         except Exception as exc:  # noqa: BLE001
             logger.warning("Login throttle Redis read failed: %s", exc)
     count, remaining = _local_get(key)
-    return remaining if count >= MAX_FAILURES else 0
+    return remaining if count >= max_failures else 0
 
 
-async def record_failure(email: str) -> None:
+async def record_failure(email: str, max_failures: int = MAX_FAILURES) -> None:
     key = _key(email)
     redis = _redis_client()
     if redis is not None:
@@ -80,7 +83,7 @@ async def record_failure(email: str) -> None:
             count = await redis.incr(key)
             if count == 1:
                 await redis.expire(key, WINDOW_SECONDS)
-            if count == MAX_FAILURES:
+            if count == max_failures:
                 logger.warning("Login locked after repeated failures", extra={"account_key": key})
             return
         except Exception as exc:  # noqa: BLE001

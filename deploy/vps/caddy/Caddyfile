@@ -112,8 +112,8 @@ www.deepsightsynthesis.com {
 		file_server
 	}
 
-	# /auth/callback reçoit des jetons et /reset-password un code en query :
-	# masqués dans le log.
+	# /auth/callback reçoit des jetons, /login?mfa_token= l'étape 2FA et
+	# /reset-password un code en query : masqués dans le log.
 	log {
 		output file /data/logs/www.log {
 			roll_size 50mb
@@ -123,6 +123,7 @@ www.deepsightsynthesis.com {
 			request>uri query {
 				replace access_token REDACTED
 				replace refresh_token REDACTED
+				replace mfa_token REDACTED
 				replace code REDACTED
 			}
 			wrap json
