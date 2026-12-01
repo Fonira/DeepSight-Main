@@ -145,6 +145,10 @@ ENDPOINT_CATEGORIES = {
     "/api/auth/reset-password": "auth_sensitive",
     "/api/auth/verify-email": "auth_sensitive",
     "/api/auth/change-password": "auth_sensitive",
+    # Codes 2FA : 5/min et 30/h par IP, en plus du blocage par compte (auth/two_factor.py)
+    "/api/auth/2fa/verify": "auth_sensitive",
+    "/api/auth/2fa/enable": "auth_sensitive",
+    "/api/auth/2fa/disable": "auth_sensitive",
     "/api/videos/analyze": "analysis",
     "/api/videos/stream": "analysis",
     "/api/chat": "chat",
@@ -169,7 +173,8 @@ _PATH_RULES: tuple[tuple[frozenset, "re.Pattern[str]", str], ...] = tuple(
         (_ANY, r"^/api/voice/tools/", "voice_tools"),
         # Auth
         (_POST, r"^/api/auth/(google|apple)/(token|callback)$", "auth_oauth"),
-        (_GET, r"^/api/auth/(google|gitlab)/(login|callback)$", "auth_oauth"),
+        (_POST, r"^/api/auth/oauth/exchange$", "auth_oauth"),
+        (_GET, r"^/api/auth/(google|facebook|gitlab)/(login|callback)$", "auth_oauth"),
         (_POST, r"^/api/auth/reauth$", "auth_sensitive"),
         # Analyses (Mistral + transcription Supadata/STT)
         (_POST, r"^/api/videos/analyze", "analysis"),

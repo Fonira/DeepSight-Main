@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useRef } from "react";
+import React, { useState, useCallback, useRef, useEffect } from "react";
 import {
   View,
   Text,
@@ -16,7 +16,9 @@ import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { SocialAuthButtons } from "@/components/auth/SocialAuthButtons";
 import { useTheme } from "@/contexts/ThemeContext";
+import { useAuth } from "@/contexts/AuthContext";
 import { authApi, ApiError } from "@/services/api";
 import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize, textStyles } from "@/theme/typography";
@@ -34,6 +36,13 @@ interface FormErrors {
 export default function RegisterScreen() {
   const router = useRouter();
   const { colors } = useTheme();
+  const { pendingMfaToken } = useAuth();
+
+  // Connexion Google/Facebook/Apple d'un compte avec double authentification :
+  // la saisie du code se fait sur l'écran de connexion.
+  useEffect(() => {
+    if (pendingMfaToken) router.replace("/(auth)/login");
+  }, [pendingMfaToken, router]);
 
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
@@ -245,6 +254,9 @@ export default function RegisterScreen() {
               onPress={handleRegister}
               style={styles.registerButton}
             />
+
+            {/* Inscription en un geste avec Apple / Google / Facebook */}
+            <SocialAuthButtons disabled={loading} showTermsNotice />
           </View>
 
           {/* Login link */}

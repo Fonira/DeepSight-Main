@@ -222,7 +222,16 @@ class GoogleNotRegisteredResponse(BaseModel):
 class DeleteAccountRequest(BaseModel):
     """Schéma pour supprimer le compte"""
 
-    password: Optional[str] = None  # Optionnel pour les comptes Google
+    password: Optional[str] = None  # Optionnel pour les comptes Google / Apple / Facebook
+    # Comptes reliés à Google, Apple ou Facebook : « SUPPRIMER » (ou « DELETE »).
+    confirmation: Optional[str] = Field(default=None, max_length=32)
+
+
+class OAuthExchangeRequest(BaseModel):
+    """App mobile : code reçu sur deepsight://oauth-callback + secret PKCE de l'app."""
+
+    login_code: str = Field(..., min_length=20, max_length=2048)
+    code_verifier: str = Field(..., min_length=43, max_length=128)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -323,6 +332,18 @@ class UserResponse(BaseModel):
         default_factory=dict,
         description="User preferences JSON (ambient_lighting_enabled, future feature flags)",
     )
+
+    # Connexions sociales reliées (google, apple, facebook) : l'app demande alors
+    # le mot SUPPRIMER plutôt qu'un mot de passe pour supprimer le compte.
+    auth_providers: list[str] = Field(default_factory=list)
+
+    @field_validator("auth_providers", mode="before")
+    @classmethod
+    def _coerce_auth_providers(cls, v):
+        # Tolère les MagicMock des fixtures de tests (comme `preferences`).
+        if not isinstance(v, (list, tuple)):
+            return []
+        return [str(item) for item in v if isinstance(item, str)]
 
     @field_validator("preferences", mode="before")
     @classmethod

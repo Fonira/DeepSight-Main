@@ -192,13 +192,16 @@ class _DeepSightSettings(BaseSettings):
     # Active la verification des id_token Apple cote serveur. Le flow client (web
     # via AppleID.auth.js + mobile via expo-apple-authentication) envoie un
     # id_token JWT signe RS256, verifie ici contre les JWKs publics Apple.
-    APPLE_OAUTH_ENABLED: str = "false"
+    # Actif par défaut depuis le 2026-12-01 : l'app iPhone propose Google et
+    # Facebook, et l'App Store (règle 4.8) exige alors Sign in with Apple. Le flux
+    # natif iOS n'a besoin d'aucun secret, seulement du bundle ID ci-dessous.
+    APPLE_OAUTH_ENABLED: str = "true"
     # Service ID (web) — ex: "com.deepsightsynthesis.signin". C'est l'audience
     # attendue par le SDK JS Apple. Apple Developer Console > Certificates > Identifiers > Services IDs.
     APPLE_CLIENT_ID: str = ""
-    # Bundle Identifier iOS — ex: "com.deepsightsynthesis.mobile". Audience de
-    # l'id_token retourne par expo-apple-authentication sur iPhone/iPad.
-    APPLE_BUNDLE_ID: str = ""
+    # Bundle Identifier de l'app iOS : audience de l'id_token retourne par
+    # expo-apple-authentication sur iPhone/iPad (mobile/app.json → ios.bundleIdentifier).
+    APPLE_BUNDLE_ID: str = "com.deepsight.app"
     # Team ID Apple Developer (10 chars) — visible dans le coin haut droit du compte.
     APPLE_TEAM_ID: str = ""
     # Key ID du Sign in with Apple key (10 chars). Apple Developer Console > Keys.

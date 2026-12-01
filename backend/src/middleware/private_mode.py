@@ -57,6 +57,10 @@ PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/auth/facebook/callback"),
         ("POST", "/api/auth/apple/token"),
         ("POST", "/api/auth/apple/callback"),
+        # App mobile : boutons proposés, puis échange du code de connexion
+        # Google/Facebook (PKCE, usage unique) contre les jetons
+        ("GET", "/api/auth/providers"),
+        ("POST", "/api/auth/oauth/exchange"),
         # Webhooks signés (Stripe, ElevenLabs)
         ("POST", "/api/billing/webhook"),
         ("POST", "/api/stripe/webhook"),

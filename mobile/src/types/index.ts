@@ -39,6 +39,9 @@ export interface User {
   // Appels vocaux branchés sur le serveur : clé ElevenLabs présente et
   // VOICE_CALL_DISABLED coupé (toujours vrai pour l'admin si la clé existe)
   voice_available?: boolean;
+  // Connexions sociales reliées au compte ("google", "apple", "facebook") :
+  // la suppression du compte demande alors le mot SUPPRIMER, pas un mot de passe.
+  auth_providers?: string[];
 }
 
 export interface AuthTokens {

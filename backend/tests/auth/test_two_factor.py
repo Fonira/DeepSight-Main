@@ -282,6 +282,52 @@ async def test_full_two_factor_lifecycle(stack):
 
 
 @pytest.mark.asyncio
+async def test_mobile_oauth_exchange_asks_for_the_second_factor(stack):
+    """Google/Facebook dans l'app : le code de connexion ne donne pas de jetons
+    à un compte avec 2FA, mais le défi mfa_required."""
+    from auth.mobile_oauth import create_login_code, pkce_challenge_from_verifier
+
+    client, maker = stack
+    access = (await _login(client)).json()["access_token"]
+    secret, _enabled = await _enable_two_factor(client, access)
+    account = await _account(maker)
+
+    verifier = "v" * 64
+    login_code = create_login_code(
+        user_id=account.id,
+        session_token=account.session_token,
+        code_challenge=pkce_challenge_from_verifier(verifier),
+        provider="google",
+    )
+    response = await client.post("/api/auth/oauth/exchange", json={"login_code": login_code, "code_verifier": verifier})
+    assert response.status_code == 403
+    detail = response.json()["detail"]
+    assert detail["code"] == "mfa_required"
+
+    verified = await client.post(
+        "/api/auth/2fa/verify",
+        json={"mfa_token": detail["mfa_token"], "code": two_factor.hotp(secret, two_factor.time_step() + 1)},
+    )
+    assert verified.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_web_oauth_return_goes_to_the_code_step(stack):
+    """Retour Google/Facebook sur le site d'un compte avec 2FA : /login?mfa_token=…, sans jeton."""
+    from auth.router import _oauth_success
+
+    client, maker = stack
+    access = (await _login(client)).json()["access_token"]
+    await _enable_two_factor(client, access)
+    account = await _account(maker)
+
+    response = _oauth_success(account, account.session_token, "google", None)
+    location = response.headers["location"]
+    assert "/login?mfa_token=" in location
+    assert "access_token" not in location and "refresh_token" not in location
+
+
+@pytest.mark.asyncio
 async def test_two_factor_verification_locks_after_five_wrong_codes(stack):
     client, _maker = stack
     access = (await _login(client)).json()["access_token"]

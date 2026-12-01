@@ -160,6 +160,12 @@ class User(Base):
     totp_last_step = Column(BigInteger, nullable=True)
     totp_recovery_codes = Column(Text, nullable=True)
 
+    @property
+    def auth_providers(self) -> list[str]:
+        """Connexions sociales reliées au compte (exposées par UserResponse)."""
+        linked = (("google", self.google_id), ("apple", self.apple_sub), ("facebook", self.facebook_id))
+        return [name for name, value in linked if value]
+
     # Clés API utilisateur (optionnel)
     mistral_key = Column(String(255))
     supadata_key = Column(String(255))
