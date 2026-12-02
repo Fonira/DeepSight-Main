@@ -25,14 +25,18 @@ import { sp, borderRadius } from "@/theme/spacing";
 import { palette } from "@/theme/colors";
 import { fontFamily, fontSize, textStyles } from "@/theme/typography";
 import { DoodleBackground } from "@/components/ui/DoodleBackground";
-import { VoiceButton } from "@/components/voice/VoiceButton";
-import { ConversationScreen } from "@/components/conversation";
+import { SearchResultsList } from "@/components/search/SearchResultsList";
+import { useSemanticSearch } from "@/components/search/useSemanticSearch";
+import { useSemanticSearchEnabled } from "@/hooks/useSemanticSearchEnabled";
+import { useLanguage } from "@/contexts/LanguageContext";
 import type { AnalysisSummary, PaginatedResponse } from "@/types";
 
-const TAB_BAR_HEIGHT = 56;
-const FAB_GAP = 16;
-
 const QUERY_KEY_BASE = "library";
+
+/** Où chercher : titres de la liste (local) ou contenu des analyses (serveur). */
+type SearchScope = "titles" | "content";
+
+const NO_FILTERS = {};
 
 export default function LibraryScreen() {
   const { colors } = useTheme();
@@ -42,11 +46,24 @@ export default function LibraryScreen() {
   const queryClient = useQueryClient();
   const isOffline = useIsOffline();
 
+  const { tr } = useLanguage();
+  const semanticEnabled = useSemanticSearchEnabled();
+
   const [searchVisible, setSearchVisible] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchScope, setSearchScope] = useState<SearchScope>("titles");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [showPlaylists, setShowPlaylists] = useState(false);
-  const [isVoiceVisible, setIsVoiceVisible] = useState(false);
+
+  // Recherche dans le contenu (synthèses, flashcards, quiz, chats) : ancien
+  // onglet « Rechercher ». En ligne seulement, et si le serveur l'active.
+  const contentSearchAvailable = semanticEnabled && !isOffline;
+  const contentSearchActive =
+    searchVisible && searchScope === "content" && contentSearchAvailable;
+  const contentSearch = useSemanticSearch(
+    contentSearchActive ? searchQuery : "",
+    NO_FILTERS,
+  );
 
   const queryKey = useMemo(
     () => [QUERY_KEY_BASE, favoritesOnly],
@@ -165,16 +182,23 @@ export default function LibraryScreen() {
     }
   }, [hasNextPage, isFetchingNextPage, fetchNextPage, isOffline]);
 
+  const openAnalysis = useCallback(
+    (id: string) => {
+      router.push(`/(tabs)/analysis/${id}`);
+    },
+    [router],
+  );
+
   const renderItem = useCallback(
     ({ item }: { item: AnalysisSummary }) => (
       <AnalysisCard
         summary={item}
         isFavorite={item.isFavorite}
-        onPress={() => router.push(`/(tabs)/analysis/${item.id}`)}
+        onPress={openAnalysis}
         onDelete={handleDelete}
       />
     ),
-    [handleDelete, router],
+    [handleDelete, openAnalysis],
   );
 
   const renderEmpty = useCallback(() => {
@@ -211,7 +235,10 @@ export default function LibraryScreen() {
           {"Ma Biblioth\u00E8que"}
         </Text>
         <Pressable
-          onPress={() => setSearchVisible((v) => !v)}
+          onPress={() => {
+            setSearchVisible((v) => !v);
+            setSearchScope("titles");
+          }}
           hitSlop={8}
           accessibilityLabel="Rechercher"
         >
@@ -232,8 +259,52 @@ export default function LibraryScreen() {
             onClose={() => {
               setSearchVisible(false);
               setSearchQuery("");
+              setSearchScope("titles");
             }}
           />
+          {contentSearchAvailable ? (
+            <View style={styles.scopeRow}>
+              {(
+                [
+                  ["titles", tr("Titres", "Titles")],
+                  ["content", tr("Dans le contenu", "In the content")],
+                ] as const
+              ).map(([scope, label]) => {
+                const selected = searchScope === scope;
+                return (
+                  <Pressable
+                    key={scope}
+                    onPress={() => setSearchScope(scope)}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: selected
+                          ? palette.indigo + "20"
+                          : colors.glassBg,
+                        borderColor: selected
+                          ? palette.indigo
+                          : colors.glassBorder,
+                      },
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    testID={`library-search-scope-${scope}`}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        {
+                          color: selected ? palette.indigo : colors.textTertiary,
+                        },
+                      ]}
+                    >
+                      {label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
         </View>
       )}
 
@@ -356,7 +427,24 @@ export default function LibraryScreen() {
       </View>
 
       {/* Content */}
-      {showPlaylists ? (
+      {contentSearchActive ? (
+        searchQuery.trim().length < 2 ? (
+          <Text style={[styles.contentHint, { color: colors.textTertiary }]}>
+            {tr(
+              "Tape au moins 2 caractères pour chercher dans tes synthèses, flashcards, quiz et chats.",
+              "Type at least 2 characters to search your summaries, flashcards, quizzes and chats.",
+            )}
+          </Text>
+        ) : (
+          <SearchResultsList
+            results={contentSearch.data?.results ?? []}
+            isLoading={contentSearch.isLoading}
+            error={contentSearch.error}
+            bottomPadding={tabBarFootprint}
+            query={searchQuery}
+          />
+        )
+      ) : showPlaylists ? (
         <View style={styles.playlistContainer}>
           <PlaylistSection />
         </View>
@@ -391,20 +479,6 @@ export default function LibraryScreen() {
           }
         />
       )}
-
-      <VoiceButton
-        agentType="companion"
-        videoTitle="Discussion libre"
-        bottomOffset={TAB_BAR_HEIGHT + insets.bottom + FAB_GAP}
-        onSessionStart={() => setIsVoiceVisible(true)}
-      />
-      <ConversationScreen
-        visible={isVoiceVisible}
-        initialMode="call"
-        videoTitle="Discussion libre"
-        platform="live"
-        onClose={() => setIsVoiceVisible(false)}
-      />
     </View>
   );
 }
@@ -425,6 +499,19 @@ const styles = StyleSheet.create({
   },
   searchWrapper: {
     paddingHorizontal: sp.lg,
+  },
+  scopeRow: {
+    flexDirection: "row",
+    gap: sp.sm,
+    marginTop: sp.sm,
+    marginBottom: sp.sm,
+  },
+  contentHint: {
+    fontFamily: fontFamily.body,
+    fontSize: fontSize.sm,
+    paddingHorizontal: sp.lg,
+    paddingTop: sp.lg,
+    textAlign: "center",
   },
   chipsRow: {
     flexDirection: "row",

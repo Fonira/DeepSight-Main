@@ -1,10 +1,9 @@
-import React, { useCallback } from "react";
+import React, { useCallback, useMemo } from "react";
 import { View, Text, Pressable, Alert, StyleSheet } from "react-native";
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
   withSpring,
-  interpolate,
   runOnJS,
 } from "react-native-reanimated";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
@@ -38,9 +37,16 @@ const DELETE_THRESHOLD = -80;
 interface AnalysisCardProps {
   summary: AnalysisSummary;
   isFavorite: boolean;
-  onPress: () => void;
+  /** Reçoit l'id : la liste passe une fonction stable (la mémo tient). */
+  onPress: (id: string) => void;
   onDelete: (id: string) => void;
 }
+
+/**
+ * Délai avant le retour visuel du toucher : un doigt posé pour faire
+ * défiler la liste ne fait plus « réagir » la carte.
+ */
+const PRESS_DELAY_MS = 90;
 
 const formatDuration = (seconds?: number): string => {
   if (!seconds) return "";
@@ -61,7 +67,6 @@ const AnalysisCardComponent: React.FC<AnalysisCardProps> = ({
 }) => {
   const { colors } = useTheme();
   const translateX = useSharedValue(0);
-  const scale = useSharedValue(1);
 
   // Detect platform from data or URL heuristics
   const platform =
@@ -92,40 +97,38 @@ const AnalysisCardComponent: React.FC<AnalysisCardProps> = ({
     ]);
   }, [summary.id, onDelete, translateX]);
 
-  const panGesture = Gesture.Pan()
-    .activeOffsetX([-15, 15])
-    .failOffsetY([-10, 10])
-    .onUpdate((e) => {
-      translateX.value = Math.min(0, Math.max(-120, e.translationX));
-    })
-    .onEnd(() => {
-      if (translateX.value < DELETE_THRESHOLD) {
-        translateX.value = withSpring(DELETE_THRESHOLD, springs.gentle);
-        runOnJS(confirmDelete)();
-      } else {
-        translateX.value = withSpring(0, springs.gentle);
-      }
-    });
+  // Mémorisé : recréer le geste à chaque rendu reconfigurait le détecteur.
+  const panGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .activeOffsetX([-15, 15])
+        .failOffsetY([-10, 10])
+        .onUpdate((e) => {
+          translateX.value = Math.min(0, Math.max(-120, e.translationX));
+        })
+        .onEnd(() => {
+          if (translateX.value < DELETE_THRESHOLD) {
+            translateX.value = withSpring(DELETE_THRESHOLD, springs.gentle);
+            runOnJS(confirmDelete)();
+          } else {
+            translateX.value = withSpring(0, springs.gentle);
+          }
+        }),
+    [translateX, confirmDelete],
+  );
 
   const cardAnimStyle = useAnimatedStyle(() => ({
-    transform: [
-      { translateX: translateX.value },
-      { scale: scale.value },
-      { translateY: interpolate(scale.value, [0.97, 1], [2, 0], "clamp") },
-    ],
+    transform: [{ translateX: translateX.value }],
   }));
 
   const deleteAnimStyle = useAnimatedStyle(() => ({
     opacity: translateX.value < -20 ? 1 : 0,
   }));
 
-  const handlePressIn = useCallback(() => {
-    scale.value = withSpring(0.97, springs.gentle);
-  }, [scale]);
-
-  const handlePressOut = useCallback(() => {
-    scale.value = withSpring(1, springs.gentle);
-  }, [scale]);
+  const handlePress = useCallback(
+    () => onPress(summary.id),
+    [onPress, summary.id],
+  );
 
   return (
     <View style={styles.swipeWrapper}>
@@ -160,10 +163,12 @@ const AnalysisCardComponent: React.FC<AnalysisCardProps> = ({
           ]}
         >
           <Pressable
-            onPress={onPress}
-            onPressIn={handlePressIn}
-            onPressOut={handlePressOut}
-            style={styles.cardInner}
+            onPress={handlePress}
+            unstable_pressDelay={PRESS_DELAY_MS}
+            style={({ pressed }) => [
+              styles.cardInner,
+              pressed && styles.cardInnerPressed,
+            ]}
             accessibilityLabel={`Analyse : ${summary.title}`}
             accessibilityRole="button"
           >
@@ -244,6 +249,9 @@ const AnalysisCardComponent: React.FC<AnalysisCardProps> = ({
 export const AnalysisCard = React.memo(AnalysisCardComponent);
 
 const styles = StyleSheet.create({
+  cardInnerPressed: {
+    opacity: 0.8,
+  },
   swipeWrapper: {
     marginBottom: sp.sm,
     overflow: "hidden",
