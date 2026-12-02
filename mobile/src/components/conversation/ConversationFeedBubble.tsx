@@ -93,6 +93,12 @@ const PulsingMicBadge: React.FC<{
   );
 };
 
+/**
+ * Seules les bulles qui arrivent maintenant s'animent : l'historique, ou une
+ * cellule remontée en faisant défiler, s'affiche sans rejouer l'animation.
+ */
+const FRESH_MESSAGE_MS = 10_000;
+
 const ConversationFeedBubbleImpl: React.FC<ConversationFeedBubbleProps> = ({
   message,
   onCopy,
@@ -109,6 +115,16 @@ const ConversationFeedBubbleImpl: React.FC<ConversationFeedBubbleProps> = ({
     if (!message.timestamp) return false;
     return Date.now() - message.timestamp < 2000;
   }, [isVoiceAgent, message.timestamp]);
+
+  // Figé au montage.
+  const entering = useMemo(
+    () =>
+      message.timestamp && Date.now() - message.timestamp < FRESH_MESSAGE_MS
+        ? FadeInDown.duration(250).springify()
+        : undefined,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
 
   const handleLongPress = useCallback(async () => {
     try {
@@ -130,7 +146,7 @@ const ConversationFeedBubbleImpl: React.FC<ConversationFeedBubbleProps> = ({
 
   if (isUser) {
     return (
-      <Animated.View entering={FadeInDown.duration(250).springify()}>
+      <Animated.View entering={entering}>
         <Pressable
           onLongPress={handleLongPress}
           delayLongPress={400}
@@ -156,7 +172,7 @@ const ConversationFeedBubbleImpl: React.FC<ConversationFeedBubbleProps> = ({
 
   // Assistant (texte ou voice agent)
   return (
-    <Animated.View entering={FadeInDown.duration(250).springify()}>
+    <Animated.View entering={entering}>
       <Pressable
         onLongPress={handleLongPress}
         delayLongPress={400}

@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -402,6 +402,42 @@ function AnalysisDetailScreenInner() {
    * Rendu au même endroit en mode normal et plein écran : basculer en plein
    * écran ne remonte plus toute l'analyse.
    */
+  // Props stables pour le document mémorisé (AnalysisContentDisplay) : un
+  // `footer` ou un `onRetry` recréés à chaque rendu le redessinaient en entier.
+  const handleRetryFetch = useCallback(() => {
+    refetch();
+  }, [refetch]);
+  const openSubscription = useCallback(() => {
+    router.push("/(tabs)/subscription");
+  }, [router]);
+  const communityTake =
+    (summary as { community_analysis?: CommunityTake | null } | undefined)
+      ?.community_analysis ?? null;
+  const externalPages =
+    (summary as { external_pages?: ExternalPagesData | null } | undefined)
+      ?.external_pages ?? null;
+  const contentLanguage = (language as "fr" | "en") || "fr";
+  // 💬 Verdict communauté + 🔗 Sources externes citées, dans le scroll du résumé.
+  // Spec : docs/superpowers/specs/2026-05-17-comments-community-take.md §7.2
+  //        docs/superpowers/specs/2026-05-17-pages-externes-citees.md §9
+  const summaryFooter = useMemo(
+    () => (
+      <>
+        <CommunityTakeSection
+          take={communityTake}
+          language={contentLanguage}
+          onUpgradeClick={openSubscription}
+        />
+        <ExternalSourcesSection
+          data={externalPages}
+          language={contentLanguage}
+          onUpgradeClick={openSubscription}
+        />
+      </>
+    ),
+    [communityTake, externalPages, contentLanguage, openSubscription],
+  );
+
   const Pages = (
     <View style={styles.pages}>
       {activeTab === 0 ? (
@@ -410,41 +446,11 @@ function AnalysisDetailScreenInner() {
             content={summary?.content}
             isLoading={isLoading && canFetchSummary}
             error={error && !isProcessing ? "Erreur de chargement" : null}
-            onRetry={() => refetch()}
+            onRetry={handleRetryFetch}
             // Le container parent réserve déjà la footprint TabBar — le scroll
             // du content peut donc se contenter d'une marge respiration.
             bottomPadding={isFullscreen ? insets.bottom + sp.lg : sp["2xl"]}
-            // 💬 Verdict communauté (Sprint Comments PR3 mobile) +
-            // 🔗 Sources externes citées (PR4 mobile).
-            // Spec : docs/superpowers/specs/2026-05-17-comments-community-take.md §7.2
-            //        docs/superpowers/specs/2026-05-17-pages-externes-citees.md §9
-            // Rendu dans le scrollable du résumé pour bénéficier du même scroll.
-            footer={
-              <>
-                <CommunityTakeSection
-                  take={
-                    (
-                      summary as
-                        | { community_analysis?: CommunityTake | null }
-                        | undefined
-                    )?.community_analysis ?? null
-                  }
-                  language={(language as "fr" | "en") || "fr"}
-                  onUpgradeClick={() => router.push("/(tabs)/subscription")}
-                />
-                <ExternalSourcesSection
-                  data={
-                    (
-                      summary as
-                        | { external_pages?: ExternalPagesData | null }
-                        | undefined
-                    )?.external_pages ?? null
-                  }
-                  language={(language as "fr" | "en") || "fr"}
-                  onUpgradeClick={() => router.push("/(tabs)/subscription")}
-                />
-              </>
-            }
+            footer={summaryFooter}
           />
         </View>
       ) : activeTab === 1 ? (
@@ -467,7 +473,7 @@ function AnalysisDetailScreenInner() {
               <AcademicSourcesSection
                 summaryId={effectiveSummaryIdStr}
                 userPlan={plan}
-                onUpgrade={() => router.push("/(tabs)/subscription")}
+                onUpgrade={openSubscription}
               />
             </Animated.ScrollView>
           ) : (

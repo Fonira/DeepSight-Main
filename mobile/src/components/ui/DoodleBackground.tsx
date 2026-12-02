@@ -6,7 +6,8 @@
  * v14 Highlights (over v13):
  * - +36 new SVG paths (sacred geometry, cosmic, chaos squiggles)
  * - Higher per-layer opacity (~+50%) for stronger presence
- * - Glow simulated via SVG <Filter feGaussianBlur> + slightly thicker strokes
+ * - Accent layer: slightly thicker strokes (the feGaussianBlur glow was
+ *   removed: costly to rasterise behind scrolling content)
  * - Wider visibility radius (radial fade starts at 0.78 vs 0.55)
  * - Stroke variation (dasharray on ~22% of strokes for sketched feel)
  * - Accent layer reinforced (Layer 4 opacity 0.40-0.62 in dark, strokeWidth 2.0-2.4)
@@ -20,7 +21,7 @@
  */
 
 import React, { useMemo } from "react";
-import { StyleSheet, useWindowDimensions } from "react-native";
+import { StyleSheet, View, useWindowDimensions } from "react-native";
 import Svg, {
   Path,
   G,
@@ -28,10 +29,6 @@ import Svg, {
   RadialGradient,
   Stop,
   Rect,
-  Filter,
-  FeGaussianBlur,
-  FeMerge,
-  FeMergeNode,
 } from "react-native-svg";
 import { useTheme } from "../../contexts/ThemeContext";
 
@@ -394,7 +391,7 @@ const DENSITY_MULTIPLIER: Record<string, number> = {
 
 // Component
 
-export const DoodleBackground: React.FC<DoodleBackgroundProps> = ({
+const DoodleBackgroundComponent: React.FC<DoodleBackgroundProps> = ({
   variant = "default",
   density = "medium",
 }) => {
@@ -410,8 +407,6 @@ export const DoodleBackground: React.FC<DoodleBackgroundProps> = ({
   const accentSecondary = isDark ? "#C8903A" : "#D4A054";
   const colorPalette = isDark ? DARK_COLORS : LIGHT_COLORS;
 
-  const pickColor = (seed: number) =>
-    colorPalette[Math.floor(seededRandom(seed) * colorPalette.length)];
 
   const iconPool = useMemo(
     () => getIconPool(canonicalVariant),
@@ -419,6 +414,10 @@ export const DoodleBackground: React.FC<DoodleBackgroundProps> = ({
   );
 
   const tileDoodles = useMemo(() => {
+    // Défini ici : en dehors, la fonction changeait à chaque rendu et
+    // invalidait ce useMemo (≈80 éléments SVG recalculés à chaque rendu).
+    const pickColor = (seed: number) =>
+      colorPalette[Math.floor(seededRandom(seed) * colorPalette.length)];
     const items: DoodleItem[] = [];
     const mult = DENSITY_MULTIPLIER[density];
 
@@ -613,71 +612,69 @@ export const DoodleBackground: React.FC<DoodleBackgroundProps> = ({
     width,
     height,
     density,
-    pickColor,
+    colorPalette,
   ]);
 
   // Background color for the gradient mask
   const bgColor = isDark ? "#0a0a0f" : "#f8fafc";
 
+  // Fond statique : mis en cache bitmap (iOS / Android) pour que le contenu
+  // qui défile au-dessus ne force pas à le redessiner.
   return (
-    <Svg
-      width={width}
-      height={height}
-      viewBox={`0 0 ${width} ${height}`}
+    <View
       style={StyleSheet.absoluteFill}
       pointerEvents="none"
+      shouldRasterizeIOS
+      renderToHardwareTextureAndroid
     >
-      <Defs>
-        {/*
-         * v14: Wider visibility radius (fade kicks in later, at 0.78 vs 0.55).
-         * Doodles stay visible across more of the screen before fading to bg.
-         */}
-        <RadialGradient id="fadeGrad" cx="50%" cy="50%" rx="78%" ry="78%">
-          <Stop offset="0" stopColor={bgColor} stopOpacity="0" />
-          <Stop offset="0.85" stopColor={bgColor} stopOpacity="0" />
-          <Stop offset="1" stopColor={bgColor} stopOpacity="1" />
-        </RadialGradient>
+      <Svg
+        width={width}
+        height={height}
+        viewBox={`0 0 ${width} ${height}`}
+        style={StyleSheet.absoluteFill}
+        pointerEvents="none"
+      >
+        <Defs>
+          {/*
+           * v14: Wider visibility radius (fade kicks in later, at 0.78 vs 0.55).
+           * Doodles stay visible across more of the screen before fading to bg.
+           */}
+          <RadialGradient id="fadeGrad" cx="50%" cy="50%" rx="78%" ry="78%">
+            <Stop offset="0" stopColor={bgColor} stopOpacity="0" />
+            <Stop offset="0.85" stopColor={bgColor} stopOpacity="0" />
+            <Stop offset="1" stopColor={bgColor} stopOpacity="1" />
+          </RadialGradient>
+        </Defs>
 
-        {/*
-         * v14: Glow filter for accent layer -- simulates the web v14
-         * `filter: brightness/saturate` + `mixBlendMode: screen`. Uses
-         * feGaussianBlur halo merged behind the source path for a luminous feel.
-         */}
-        <Filter id="accentGlow" x="-50%" y="-50%" width="200%" height="200%">
-          <FeGaussianBlur stdDeviation="1.4" result="blur" />
-          <FeMerge>
-            <FeMergeNode in="blur" />
-            <FeMergeNode in="SourceGraphic" />
-          </FeMerge>
-        </Filter>
-      </Defs>
+        {/* Doodle elements */}
+        {tileDoodles.map((d, i) => (
+          <G
+            key={i}
+            transform={`translate(${d.x.toFixed(1)}, ${d.y.toFixed(1)}) rotate(${d.rotation}) scale(${d.scale.toFixed(2)})`}
+            opacity={d.opacity}
+          >
+            <Path
+              d={d.path}
+              translateX={-12}
+              translateY={-12}
+              fill={d.fill ? d.color : "none"}
+              stroke={d.fill ? "none" : d.color}
+              strokeWidth={d.strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeDasharray={d.dasharray || undefined}
+            />
+          </G>
+        ))}
 
-      {/* Doodle elements -- accent layer rendered with glow filter */}
-      {tileDoodles.map((d, i) => (
-        <G
-          key={i}
-          transform={`translate(${d.x.toFixed(1)}, ${d.y.toFixed(1)}) rotate(${d.rotation}) scale(${d.scale.toFixed(2)})`}
-          opacity={d.opacity}
-          filter={d.isAccent ? "url(#accentGlow)" : undefined}
-        >
-          <Path
-            d={d.path}
-            translateX={-12}
-            translateY={-12}
-            fill={d.fill ? d.color : "none"}
-            stroke={d.fill ? "none" : d.color}
-            strokeWidth={d.strokeWidth}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeDasharray={d.dasharray || undefined}
-          />
-        </G>
-      ))}
-
-      {/* Radial gradient edge fade -- now wider so doodles fill more screen */}
-      <Rect x="0" y="0" width={width} height={height} fill="url(#fadeGrad)" />
-    </Svg>
+        {/* Radial gradient edge fade -- now wider so doodles fill more screen */}
+        <Rect x="0" y="0" width={width} height={height} fill="url(#fadeGrad)" />
+      </Svg>
+    </View>
   );
 };
+
+/** Mémorisé : ses props changent rarement, ses parents se redessinent souvent. */
+export const DoodleBackground = React.memo(DoodleBackgroundComponent);
 
 export default DoodleBackground;

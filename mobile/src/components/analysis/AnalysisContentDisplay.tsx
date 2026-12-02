@@ -14,15 +14,15 @@
 
 import React, { useCallback, useMemo } from "react";
 import { View, Text, ScrollView, Pressable, StyleSheet } from "react-native";
-import Markdown from "react-native-markdown-display";
+import Markdown, {
+  MarkdownIt,
+  type MarkdownProps,
+} from "react-native-markdown-display";
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
   withRepeat,
   withTiming,
-  FadeIn,
-  FadeInDown,
-  SlideInUp,
   withSpring,
 } from "react-native-reanimated";
 import * as Clipboard from "expo-clipboard";
@@ -198,9 +198,32 @@ const BlinkingCursor: React.FC = () => {
   );
 };
 
+// ── Markdown : instances stables ──────────────────────────────────────────
+// Sans ces props, react-native-markdown-display recrée à chaque rendu un
+// parseur markdown-it et ses tableaux par défaut, ce qui invalide son
+// renderer mémorisé : tout le document était reconstruit.
+const MARKDOWN_IT = MarkdownIt({ typographer: true });
+const ALLOWED_IMAGE_HANDLERS = [
+  "data:image/png;base64",
+  "data:image/gif;base64",
+  "data:image/jpeg;base64",
+  "https://",
+  "http://",
+];
+const TOP_LEVEL_MAX_EXCEEDED_ITEM = <Text key="dotdotdot">...</Text>;
+// allowedImageHandlers / topLevelMaxExceededItem sont lus par la librairie
+// (src/index.js) mais absents de ses types : objet typé puis étalé.
+const STABLE_MARKDOWN_PROPS = {
+  markdownit: MARKDOWN_IT,
+  allowedImageHandlers: ALLOWED_IMAGE_HANDLERS,
+  topLevelMaxExceededItem: TOP_LEVEL_MAX_EXCEEDED_ITEM,
+} as MarkdownProps;
+
 // ── Component ──────────────────────────────────────────────────────────────
 
-export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
+const AnalysisContentDisplayComponent: React.FC<
+  AnalysisContentDisplayProps
+> = ({
   content,
   onTimecodePress,
   isStreaming = false,
@@ -296,8 +319,7 @@ export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
     const config = EPISTEMIC_MARKERS[marker.toUpperCase()];
     if (!config) return null;
     return (
-      <Animated.View
-        entering={FadeIn.duration(300)}
+      <View
         style={[
           localStyles.epistemicCallout,
           {
@@ -312,7 +334,7 @@ export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
         <Text style={[localStyles.epistemicLabel, { color: config.color }]}>
           {config.label}
         </Text>
-      </Animated.View>
+      </View>
     );
   };
 
@@ -561,6 +583,22 @@ export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
     [textColor, onTimecodePress],
   );
 
+  // ── Copy button animation ────────────────────────────────────────────
+  // Déclarés avant les retours anticipés : un hook appelé après un `return`
+  // conditionnel fait planter l'écran quand l'état change (erreur ↔ contenu).
+  const copyScale = useSharedValue(1);
+  const copyAnimStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: copyScale.value }],
+  }));
+  const handleCopyAnimated = useCallback(async () => {
+    if (!displayText) return;
+    copyScale.value = withSpring(0.9, { damping: 15, stiffness: 400 }, () => {
+      copyScale.value = withSpring(1, { damping: 15, stiffness: 400 });
+    });
+    await Clipboard.setStringAsync(displayText);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  }, [displayText, copyScale]);
+
   // ── Loading state ──────────────────────────────────────────────────────
   if (isLoading) {
     return <AnalysisSkeleton />;
@@ -569,10 +607,7 @@ export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
   // ── Error state ────────────────────────────────────────────────────────
   if (error) {
     return (
-      <Animated.View
-        style={localStyles.stateContainer}
-        entering={FadeInDown.duration(400).springify()}
-      >
+      <View style={localStyles.stateContainer}>
         <Ionicons
           name="alert-circle-outline"
           size={48}
@@ -594,17 +629,14 @@ export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
             <Text style={localStyles.retryBtnText}>Réessayer</Text>
           </Pressable>
         )}
-      </Animated.View>
+      </View>
     );
   }
 
   // ── Empty state ────────────────────────────────────────────────────────
   if (showEmptyState || !displayText) {
     return (
-      <Animated.View
-        style={localStyles.stateContainer}
-        entering={FadeIn.duration(400)}
-      >
+      <View style={localStyles.stateContainer}>
         <Ionicons
           name="document-text-outline"
           size={48}
@@ -613,32 +645,15 @@ export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
         <Text style={[localStyles.stateText, { color: colors.textTertiary }]}>
           {emptyStateMessage || "Aucun contenu disponible"}
         </Text>
-      </Animated.View>
+      </View>
     );
   }
 
-  // ── Copy button animation ────────────────────────────────────────────
-  const copyScale = useSharedValue(1);
-  const copyAnimStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: copyScale.value }],
-  }));
-  const handleCopyAnimated = useCallback(async () => {
-    if (!displayText) return;
-    copyScale.value = withSpring(0.9, { damping: 15, stiffness: 400 }, () => {
-      copyScale.value = withSpring(1, { damping: 15, stiffness: 400 });
-    });
-    await Clipboard.setStringAsync(displayText);
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-  }, [displayText, copyScale]);
-
   // ── Main render ────────────────────────────────────────────────────────
   return (
-    <Animated.View style={localStyles.wrapper} entering={FadeIn.duration(400)}>
+    <View style={localStyles.wrapper}>
       {/* Copy button */}
-      <Animated.View
-        style={[copyAnimStyle]}
-        entering={FadeInDown.delay(200).duration(300)}
-      >
+      <Animated.View style={[copyAnimStyle]}>
         <Pressable
           onPress={handleCopyAnimated}
           style={[
@@ -668,13 +683,12 @@ export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
             { paddingBottom: bottomPadding },
           ]}
         >
-          <Animated.View
-            entering={FadeInDown.delay(100)
-              .duration(500)
-              .springify()
-              .damping(18)}
-          >
-            <Markdown style={markdownStyles} rules={rules}>
+          <View>
+            <Markdown
+              {...STABLE_MARKDOWN_PROPS}
+              style={markdownStyles}
+              rules={rules}
+            >
               {processedContent}
             </Markdown>
 
@@ -683,7 +697,7 @@ export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
                 <BlinkingCursor />
               </View>
             )}
-          </Animated.View>
+          </View>
           {footer}
         </View>
       ) : (
@@ -695,13 +709,12 @@ export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
           ]}
           showsVerticalScrollIndicator={false}
         >
-          <Animated.View
-            entering={FadeInDown.delay(100)
-              .duration(500)
-              .springify()
-              .damping(18)}
-          >
-            <Markdown style={markdownStyles} rules={rules}>
+          <View>
+            <Markdown
+              {...STABLE_MARKDOWN_PROPS}
+              style={markdownStyles}
+              rules={rules}
+            >
               {processedContent}
             </Markdown>
 
@@ -710,13 +723,19 @@ export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
                 <BlinkingCursor />
               </View>
             )}
-          </Animated.View>
+          </View>
           {footer}
         </ScrollView>
       )}
-    </Animated.View>
+    </View>
   );
 };
+
+/**
+ * Mémorisé : l'écran d'analyse se redessine (onglets, réseau, favoris…) sans
+ * que le document change.
+ */
+export const AnalysisContentDisplay = React.memo(AnalysisContentDisplayComponent);
 
 // ── Styles ─────────────────────────────────────────────────────────────────
 

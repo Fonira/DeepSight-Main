@@ -8,13 +8,14 @@
  * On `reverse()` ici pour la FlatList inverted (newest at bottom).
  */
 
-import React, { useCallback, useEffect } from "react";
+import React, { useCallback, useEffect, useMemo } from "react";
 import {
   View,
   Text,
   Pressable,
   ScrollView,
   FlatList,
+  Image,
   StyleSheet,
   Platform,
 } from "react-native";
@@ -29,10 +30,11 @@ import { useTheme } from "../../contexts/ThemeContext";
 import { sp, borderRadius } from "../../theme/spacing";
 import { fontFamily, fontSize } from "../../theme/typography";
 import { palette } from "../../theme/colors";
-import { DeepSightSpinner } from "../ui/DeepSightSpinner";
 import { ConversationFeedBubble } from "./ConversationFeedBubble";
 import { EmptyConversationSuggestions } from "./EmptyConversationSuggestions";
 import type { UnifiedMessage } from "../../hooks/useConversation";
+
+const WELCOME_LOGO = require("../../../assets/images/deepsight-logo.png");
 
 const SUGGESTED_QUESTIONS = [
   "Résume en 3 points clés",
@@ -127,12 +129,24 @@ export const ConversationFeed: React.FC<ConversationFeedProps> = ({
 
   const keyExtractor = useCallback((item: UnifiedMessage) => item.id, []);
 
+  // Reverse pour FlatList inverted (le plus récent en bas). Mémorisé : un
+  // nouveau tableau à chaque rendu (chaque frappe) faisait tout recalculer.
+  // Spread pour ne pas muter le tableau parent (mémoïsé par useConversation).
+  const reversed = useMemo(() => [...messages].reverse(), [messages]);
+
   const hasMessages = messages.length > 0 || isLoading;
 
   if (!hasMessages) {
     return (
       <View style={styles.welcomeContainer}>
-        <DeepSightSpinner size="lg" />
+        {/* Logo fixe : le spinner animé tournait en boucle tant que la
+            conversation restait vide. */}
+        <Image
+          source={WELCOME_LOGO}
+          style={styles.welcomeLogo}
+          resizeMode="contain"
+          accessibilityIgnoresInvertColors
+        />
         <Text style={[styles.welcomeTitle, { color: colors.textPrimary }]}>
           Conversation
         </Text>
@@ -143,10 +157,6 @@ export const ConversationFeed: React.FC<ConversationFeedProps> = ({
       </View>
     );
   }
-
-  // Reverse pour FlatList inverted (le plus récent en bas).
-  // Spread pour ne pas muter le tableau parent (mémoïsé par useConversation).
-  const reversed = [...messages].reverse();
 
   return (
     <View style={styles.flex}>
@@ -210,6 +220,11 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   // Welcome
+  welcomeLogo: {
+    width: 72,
+    height: 72,
+    opacity: 0.9,
+  },
   welcomeContainer: {
     flex: 1,
     alignItems: "center",

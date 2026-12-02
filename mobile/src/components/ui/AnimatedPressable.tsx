@@ -22,6 +22,12 @@ interface AnimatedPressableProps {
   delayLongPress?: number;
 }
 
+/**
+ * Délai avant l'effet d'appui : commencer un défilement sur l'élément ne le
+ * fait plus réagir.
+ */
+const PRESS_DELAY_MS = 90;
+
 export const AnimatedPressable: React.FC<AnimatedPressableProps> = ({
   children,
   onPress,
@@ -86,6 +92,7 @@ export const AnimatedPressable: React.FC<AnimatedPressableProps> = ({
       onLongPress={onLongPress ? handleLongPress : undefined}
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
+      unstable_pressDelay={PRESS_DELAY_MS}
       style={[animatedStyle, style]}
       disabled={disabled}
       delayLongPress={delayLongPress}
