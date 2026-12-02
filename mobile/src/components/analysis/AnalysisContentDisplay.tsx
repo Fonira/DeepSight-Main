@@ -12,8 +12,8 @@
  * - Professional typography (DM Sans + JetBrains Mono)
  */
 
-import React, { useCallback, useMemo } from "react";
-import { View, Text, ScrollView, Pressable, StyleSheet } from "react-native";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { View, Text, Pressable, StyleSheet } from "react-native";
 import Markdown, {
   MarkdownIt,
   type MarkdownProps,
@@ -34,6 +34,7 @@ import { fontFamily, fontSize, lineHeight } from "../../theme/typography";
 import { palette } from "../../theme/colors";
 import { AnalysisSkeleton } from "../ui/SkeletonLoader";
 import { HighlightedText } from "../highlight/HighlightedText";
+import { splitMarkdownBlocks } from "../../utils/markdownBlocks";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -60,6 +61,9 @@ interface AnalysisContentDisplayProps {
   /** Désactive le ScrollView interne (utilisé quand le parent gère déjà le
    *  scroll, par ex. BottomSheetScrollView dans HubAnalysisSheet). */
   disableScroll?: boolean;
+  /** Gestionnaire de scroll Reanimated (thread UI) : l'écran d'analyse
+   *  replie la vidéo et les barres du bas pendant la lecture. */
+  onScroll?: React.ComponentProps<typeof Animated.ScrollView>["onScroll"];
 }
 
 // ── Epistemic Markers ──────────────────────────────────────────────────────
@@ -219,6 +223,28 @@ const STABLE_MARKDOWN_PROPS = {
   topLevelMaxExceededItem: TOP_LEVEL_MAX_EXCEEDED_ITEM,
 } as MarkdownProps;
 
+// Affichage progressif : quelques morceaux au premier rendu (l'écran
+// s'affiche tout de suite), puis quelques-uns par image jusqu'à la fin.
+const INITIAL_BLOCKS = 3;
+const BLOCKS_PER_FRAME = 3;
+
+/** Un morceau du document. Mémorisé : seul un nouveau texte le redessine. */
+const MarkdownBlock = React.memo(function MarkdownBlock({
+  source,
+  style,
+  rules,
+}: {
+  source: string;
+  style: MarkdownProps["style"];
+  rules: MarkdownProps["rules"];
+}) {
+  return (
+    <Markdown {...STABLE_MARKDOWN_PROPS} style={style} rules={rules}>
+      {source}
+    </Markdown>
+  );
+});
+
 // ── Component ──────────────────────────────────────────────────────────────
 
 const AnalysisContentDisplayComponent: React.FC<
@@ -236,6 +262,7 @@ const AnalysisContentDisplayComponent: React.FC<
   bottomPadding = 120,
   footer,
   disableScroll = false,
+  onScroll,
 }) => {
   const { colors, isDark } = useTheme();
   const displayText = isStreaming ? streamingText : content || "";
@@ -583,6 +610,22 @@ const AnalysisContentDisplayComponent: React.FC<
     [textColor, onTimecodePress],
   );
 
+  // ── Document découpé, monté progressivement ──────────────────────────
+  const blocks = useMemo(
+    () => splitMarkdownBlocks(processedContent, MARKDOWN_IT),
+    [processedContent],
+  );
+  const [mounted, setMounted] = useState({ blocks, count: INITIAL_BLOCKS });
+  const visibleCount =
+    mounted.blocks === blocks ? mounted.count : INITIAL_BLOCKS;
+  useEffect(() => {
+    if (visibleCount >= blocks.length) return undefined;
+    const frame = requestAnimationFrame(() => {
+      setMounted({ blocks, count: visibleCount + BLOCKS_PER_FRAME });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [blocks, visibleCount]);
+
   // ── Copy button animation ────────────────────────────────────────────
   // Déclarés avant les retours anticipés : un hook appelé après un `return`
   // conditionnel fait planter l'écran quand l'état change (erreur ↔ contenu).
@@ -650,6 +693,17 @@ const AnalysisContentDisplayComponent: React.FC<
   }
 
   // ── Main render ────────────────────────────────────────────────────────
+  const documentBlocks = blocks
+    .slice(0, visibleCount)
+    .map((block, index) => (
+      <MarkdownBlock
+        key={index}
+        source={block}
+        style={markdownStyles}
+        rules={rules}
+      />
+    ));
+
   return (
     <View style={localStyles.wrapper}>
       {/* Copy button */}
@@ -684,13 +738,7 @@ const AnalysisContentDisplayComponent: React.FC<
           ]}
         >
           <View>
-            <Markdown
-              {...STABLE_MARKDOWN_PROPS}
-              style={markdownStyles}
-              rules={rules}
-            >
-              {processedContent}
-            </Markdown>
+            {documentBlocks}
 
             {isStreaming && (
               <View style={localStyles.cursorRow}>
@@ -701,22 +749,18 @@ const AnalysisContentDisplayComponent: React.FC<
           {footer}
         </View>
       ) : (
-        <ScrollView
+        <Animated.ScrollView
           style={localStyles.scroll}
           contentContainerStyle={[
             localStyles.scrollContent,
             { paddingBottom: bottomPadding },
           ]}
           showsVerticalScrollIndicator={false}
+          onScroll={onScroll}
+          scrollEventThrottle={16}
         >
           <View>
-            <Markdown
-              {...STABLE_MARKDOWN_PROPS}
-              style={markdownStyles}
-              rules={rules}
-            >
-              {processedContent}
-            </Markdown>
+            {documentBlocks}
 
             {isStreaming && (
               <View style={localStyles.cursorRow}>
@@ -725,7 +769,7 @@ const AnalysisContentDisplayComponent: React.FC<
             )}
           </View>
           {footer}
-        </ScrollView>
+        </Animated.ScrollView>
       )}
     </View>
   );
