@@ -16,12 +16,18 @@ from db.database import PushToken, async_session_maker
 
 EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send"
 
+# Canal Android des notifications d'analyse, créé par l'app mobile
+# (src/services/notifications.ts, setupNotificationChannels) avec une
+# importance haute : bannière visible. Ignoré par iOS.
+ANALYSIS_CHANNEL_ID = "analysis"
+
 
 async def send_push(
     user_id: int,
     title: str,
     body: str,
     data: Optional[dict] = None,
+    channel_id: Optional[str] = None,
 ) -> dict:
     """
     Send a push notification to all active devices of a user.
@@ -31,6 +37,7 @@ async def send_push(
         title: Notification title
         body: Notification body text
         data: Optional JSON data (deep link info, etc.)
+        channel_id: Android notification channel (ignored on iOS)
 
     Returns:
         dict with sent count and any errors
@@ -58,6 +65,8 @@ async def send_push(
         }
         if data:
             message["data"] = data
+        if channel_id:
+            message["channelId"] = channel_id
         messages.append(message)
 
     errors = []
@@ -141,6 +150,7 @@ async def send_analysis_complete_push(
             "videoId": video_id,
             "screen": "Analysis",
         },
+        channel_id=ANALYSIS_CHANNEL_ID,
     )
 
 
@@ -165,4 +175,5 @@ async def send_factcheck_complete_push(
             "summaryId": str(summary_id),
             "screen": "Analysis",
         },
+        channel_id=ANALYSIS_CHANNEL_ID,
     )
