@@ -48,7 +48,11 @@ describe("TutorDialogue", () => {
     });
 
     const { findByText } = renderWithTheme(
-      <TutorDialogue summaryId={42} videoTitle="Philosophie" onClose={jest.fn()} />,
+      <TutorDialogue
+        summaryId={42}
+        videoTitle="Philosophie"
+        onClose={jest.fn()}
+      />,
     );
 
     await waitFor(() => expect(mockedSessionStart).toHaveBeenCalledTimes(1));

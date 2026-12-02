@@ -252,10 +252,7 @@ export const AnalysisSheet = forwardRef<BottomSheet, AnalysisSheetProps>(
           ) : null}
 
           {!isLoading && !error && summary?.content ? (
-            <View
-              style={styles.contentWrapper}
-              testID="analysis-sheet-content"
-            >
+            <View style={styles.contentWrapper} testID="analysis-sheet-content">
               <AnalysisContentDisplay
                 content={summary.content}
                 disableScroll

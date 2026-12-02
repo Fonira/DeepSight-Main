@@ -207,7 +207,9 @@ export default function TutorScreen() {
             <Text style={[styles.voiceTitle, { color: colors.textPrimary }]}>
               {tr("Parler au Tuteur", "Talk to the Tutor")}
             </Text>
-            <Text style={[styles.voiceSubtitle, { color: colors.textSecondary }]}>
+            <Text
+              style={[styles.voiceSubtitle, { color: colors.textSecondary }]}
+            >
               {tr(
                 "Il connaît toutes tes analyses et te fait réviser à l'oral.",
                 "It knows all your analyses and quizzes you out loud.",
@@ -231,12 +233,22 @@ export default function TutorScreen() {
             onPress={() => openExercise(lastIncomplete.id, "flashcards")}
             style={[
               styles.resumeCard,
-              { backgroundColor: colors.bgElevated, borderColor: colors.border },
+              {
+                backgroundColor: colors.bgElevated,
+                borderColor: colors.border,
+              },
             ]}
             accessibilityRole="button"
-            accessibilityLabel={tr("Reprendre les flashcards", "Continue the flashcards")}
+            accessibilityLabel={tr(
+              "Reprendre les flashcards",
+              "Continue the flashcards",
+            )}
           >
-            <Ionicons name="play-circle" size={26} color={colors.accentPrimary} />
+            <Ionicons
+              name="play-circle"
+              size={26}
+              color={colors.accentPrimary}
+            />
             <View style={styles.resumeInfo}>
               <Text
                 style={[styles.resumeTitle, { color: colors.textPrimary }]}
@@ -244,7 +256,9 @@ export default function TutorScreen() {
               >
                 {lastIncomplete.title}
               </Text>
-              <Text style={[styles.resumeSubtitle, { color: colors.textTertiary }]}>
+              <Text
+                style={[styles.resumeSubtitle, { color: colors.textTertiary }]}
+              >
                 {progressLabel(progress[lastIncomplete.id], tr)}
               </Text>
             </View>
@@ -262,7 +276,11 @@ export default function TutorScreen() {
 
   const empty = loading ? (
     <View style={styles.loading}>
-      <DeepSightSpinner size="sm" speed="normal" label={tr("Chargement…", "Loading…")} />
+      <DeepSightSpinner
+        size="sm"
+        speed="normal"
+        label={tr("Chargement…", "Loading…")}
+      />
     </View>
   ) : (
     <View style={styles.empty}>

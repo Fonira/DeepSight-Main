@@ -125,7 +125,10 @@ export default function ReviseScreen() {
           ),
           [
             { text: tr("Plus tard", "Later"), style: "cancel" },
-            { text: tr("Voir les offres", "See plans"), onPress: openSubscription },
+            {
+              text: tr("Voir les offres", "See plans"),
+              onPress: openSubscription,
+            },
           ],
         );
         return;
@@ -176,7 +179,9 @@ export default function ReviseScreen() {
             style={styles.secondaryBtn}
             accessibilityRole="button"
           >
-            <Text style={[styles.secondaryBtnText, { color: colors.textTertiary }]}>
+            <Text
+              style={[styles.secondaryBtnText, { color: colors.textTertiary }]}
+            >
               {tr("Retour", "Back")}
             </Text>
           </Pressable>
@@ -265,9 +270,17 @@ export default function ReviseScreen() {
             />
           ) : (
             <View
-              style={[styles.thumb, styles.thumbFallback, { backgroundColor: colors.bgCard }]}
+              style={[
+                styles.thumb,
+                styles.thumbFallback,
+                { backgroundColor: colors.bgCard },
+              ]}
             >
-              <Ionicons name="videocam-outline" size={22} color={colors.textTertiary} />
+              <Ionicons
+                name="videocam-outline"
+                size={22}
+                color={colors.textTertiary}
+              />
             </View>
           )}
           <View style={styles.videoInfo}>
@@ -324,8 +337,14 @@ export default function ReviseScreen() {
           style={styles.analysisLink}
           accessibilityRole="link"
         >
-          <Ionicons name="document-text-outline" size={18} color={colors.textTertiary} />
-          <Text style={[styles.analysisLinkText, { color: colors.textTertiary }]}>
+          <Ionicons
+            name="document-text-outline"
+            size={18}
+            color={colors.textTertiary}
+          />
+          <Text
+            style={[styles.analysisLinkText, { color: colors.textTertiary }]}
+          >
             {tr("Revoir l'analyse", "Open the analysis")}
           </Text>
         </Pressable>
@@ -367,7 +386,9 @@ const ExerciseCard: React.FC<ExerciseCardProps> = ({
       accessibilityLabel={title}
       testID={testID}
     >
-      <View style={[styles.exerciseIcon, { backgroundColor: palette.gold + "1A" }]}>
+      <View
+        style={[styles.exerciseIcon, { backgroundColor: palette.gold + "1A" }]}
+      >
         <Ionicons name={icon} size={22} color={palette.gold} />
       </View>
       <View style={styles.exerciseText}>

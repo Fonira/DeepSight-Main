@@ -22,9 +22,7 @@ function entry(partial: Partial<StudyProgress>): StudyProgress {
 describe("averageQuizScore", () => {
   it("vaut null sans quiz terminé", () => {
     expect(averageQuizScore({})).toBeNull();
-    expect(
-      averageQuizScore({ a: entry({ flashcardsTotal: 10 }) }),
-    ).toBeNull();
+    expect(averageQuizScore({ a: entry({ flashcardsTotal: 10 }) })).toBeNull();
   });
 
   it("fait la moyenne des scores en pourcentage", () => {
@@ -43,7 +41,9 @@ describe("hasIncompleteDeck", () => {
       hasIncompleteDeck(entry({ flashcardsTotal: 10, flashcardsCompleted: 4 })),
     ).toBe(true);
     expect(
-      hasIncompleteDeck(entry({ flashcardsTotal: 10, flashcardsCompleted: 10 })),
+      hasIncompleteDeck(
+        entry({ flashcardsTotal: 10, flashcardsCompleted: 10 }),
+      ),
     ).toBe(false);
     expect(hasIncompleteDeck(undefined)).toBe(false);
   });

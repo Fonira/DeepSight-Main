@@ -294,7 +294,9 @@ export default function LibraryScreen() {
                       style={[
                         styles.chipText,
                         {
-                          color: selected ? palette.indigo : colors.textTertiary,
+                          color: selected
+                            ? palette.indigo
+                            : colors.textTertiary,
                         },
                       ]}
                     >

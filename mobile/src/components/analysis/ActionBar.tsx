@@ -146,7 +146,11 @@ export const ActionBar: React.FC<ActionBarProps> = ({
         accessibilityLabel="Réviser cette vidéo"
         accessibilityRole="button"
       >
-        <Ionicons name="school-outline" size={22} color={colors.textSecondary} />
+        <Ionicons
+          name="school-outline"
+          size={22}
+          color={colors.textSecondary}
+        />
         <Text style={[styles.actionLabel, { color: colors.textSecondary }]}>
           Réviser
         </Text>
