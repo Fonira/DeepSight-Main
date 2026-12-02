@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -29,6 +29,8 @@ interface WebEnrichmentProps {
   conceptName?: string;
   disabled?: boolean;
   compact?: boolean;
+  /** Option choisie au lancement : résultats préparés sans ouvrir la fenêtre. */
+  prefetch?: boolean;
 }
 
 const formatEnrichmentFromConcepts = (
@@ -67,19 +69,21 @@ export const WebEnrichment: React.FC<WebEnrichmentProps> = ({
   conceptName,
   disabled = false,
   compact = false,
+  prefetch = false,
 }) => {
   const { colors } = useTheme();
   const [isLoading, setIsLoading] = useState(false);
   const [showModal, setShowModal] = useState(false);
   const [result, setResult] = useState<EnrichmentResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Résultats préparés (option du lancement) : le bouton les ouvre aussitôt.
+  const openWhenDone = useRef(true);
 
-  const handleEnrich = async () => {
-    if (isLoading || disabled) return;
-
+  const runEnrich = async (open: boolean) => {
+    openWhenDone.current = open;
     setIsLoading(true);
     setError(null);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    if (open) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
     try {
       const response = await videoApi.webEnrich(summaryId);
@@ -88,14 +92,35 @@ export const WebEnrichment: React.FC<WebEnrichmentProps> = ({
         conceptName,
       );
       setResult(parsed);
-      setShowModal(true);
+      if (openWhenDone.current) setShowModal(true);
     } catch (err: any) {
       setError(err.message || "Impossible d'enrichir le contenu");
-      setShowModal(true);
+      if (openWhenDone.current) setShowModal(true);
     } finally {
       setIsLoading(false);
     }
   };
+
+  const handleEnrich = async () => {
+    if (disabled) return;
+    if (result && !error) {
+      setShowModal(true);
+      return;
+    }
+    if (isLoading) {
+      openWhenDone.current = true;
+      return;
+    }
+    void runEnrich(true);
+  };
+
+  const prefetched = useRef(false);
+  useEffect(() => {
+    if (!prefetch || disabled || prefetched.current) return;
+    prefetched.current = true;
+    void runEnrich(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefetch, disabled]);
 
   const handleOpenUrl = (url: string) => {
     Linking.openURL(url);
@@ -172,7 +197,9 @@ export const WebEnrichment: React.FC<WebEnrichmentProps> = ({
             Enrichissement web
           </Text>
           <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-            Informations complémentaires du web
+            {result && !error
+              ? "Résultats prêts — touche pour les voir"
+              : "Informations complémentaires du web"}
           </Text>
         </View>
         <Ionicons

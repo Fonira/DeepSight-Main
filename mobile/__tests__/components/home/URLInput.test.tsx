@@ -1,7 +1,9 @@
 /**
  * URLInput — seul moyen de lancer une analyse depuis l'accueil.
  *
- * Vérifie : lien reconnu → analyse avec l'URL canonique (sans traceurs) ;
+ * Vérifie : lien reconnu → options de l'analyse → analyse avec l'URL
+ * canonique (sans traceurs) et les options choisies ; options annulées →
+ * rien ne part ;
  * lien non reconnu → aide affichée, bouton désactivé ; le presse-papier n'est
  * lu que sur appui de « Coller » (pas d'alerte iOS à l'ouverture).
  */
@@ -24,6 +26,19 @@ const mockLaunch = jest.fn();
 jest.mock("../../../src/hooks/useLaunchAnalysis", () => ({
   useLaunchAnalysis: () => mockLaunch,
 }));
+
+// La feuille « Options de l'analyse » : on simule le choix de l'utilisateur.
+const mockAsk = jest.fn();
+jest.mock("../../../src/components/analysis/LaunchOptionsSheet", () => ({
+  useLaunchOptionsSheet: () => ({ ask: mockAsk, sheet: null }),
+}));
+
+const chosenOptions = {
+  mode: "expert",
+  language: "en",
+  deepResearch: false,
+  extras: { academic: true, factCheck: false, webEnrich: false },
+};
 
 jest.mock("../../../src/contexts/ThemeContext", () => ({
   useTheme: () => ({
@@ -59,8 +74,9 @@ describe("URLInput", () => {
   });
 
   it("lance l'analyse avec l'URL canonique d'un lien YouTube", async () => {
+    mockAsk.mockResolvedValueOnce(chosenOptions);
     mockLaunch.mockResolvedValueOnce("t1");
-    const { getByTestId } = render(<URLInput onOptionsPress={jest.fn()} />);
+    const { getByTestId } = render(<URLInput />);
 
     fireEvent.changeText(
       getByTestId("url-input"),
@@ -73,16 +89,33 @@ describe("URLInput", () => {
     expect(payload.url).toContain("dQw4w9WgXcQ");
     expect(payload.url).not.toContain("tracking123");
     expect(payload.platform).toBe("youtube");
+    expect(payload.options).toEqual(chosenOptions);
+    expect(mockAsk).toHaveBeenCalledWith(
+      expect.objectContaining({ platform: "youtube" }),
+    );
     expect(mockPush).toHaveBeenCalledWith({
       pathname: "/(tabs)/analysis/[id]",
       params: { id: "t1" },
     });
   });
 
-  it("explique qu'un lien non reconnu n'est pas pris en charge", () => {
-    const { getByTestId, queryByTestId } = render(
-      <URLInput onOptionsPress={jest.fn()} />,
+  it("ne lance rien si les options sont annulées", async () => {
+    mockAsk.mockResolvedValueOnce(null);
+    const { getByTestId } = render(<URLInput />);
+
+    fireEvent.changeText(
+      getByTestId("url-input"),
+      "https://youtu.be/dQw4w9WgXcQ",
     );
+    fireEvent.press(getByTestId("url-input-analyze"));
+
+    await waitFor(() => expect(mockAsk).toHaveBeenCalledTimes(1));
+    expect(mockLaunch).not.toHaveBeenCalled();
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it("explique qu'un lien non reconnu n'est pas pris en charge", () => {
+    const { getByTestId, queryByTestId } = render(<URLInput />);
     expect(queryByTestId("url-input-unsupported")).toBeNull();
 
     fireEvent.changeText(getByTestId("url-input"), "https://example.com/video");
@@ -97,9 +130,7 @@ describe("URLInput", () => {
     clipboard.getStringAsync.mockResolvedValue(
       "https://www.tiktok.com/@user/video/7234567890123456789",
     );
-    const { findByTestId, getByTestId } = render(
-      <URLInput onOptionsPress={jest.fn()} />,
-    );
+    const { findByTestId, getByTestId } = render(<URLInput />);
 
     const paste = await findByTestId("url-input-paste");
     expect(clipboard.getStringAsync).not.toHaveBeenCalled();

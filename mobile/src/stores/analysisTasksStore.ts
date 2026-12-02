@@ -10,6 +10,7 @@
  */
 
 import { create } from "zustand";
+import type { AnalysisExtras } from "../types/v2";
 import { persist, createJSONStorage } from "zustand/middleware";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
@@ -32,6 +33,8 @@ export interface AnalysisTask {
   finishedAt?: number;
   /** L'utilisateur a ouvert le résultat (la carte « Prête » disparaît). */
   seen: boolean;
+  /** Options supplémentaires à exécuter une fois l'analyse terminée. */
+  extras?: AnalysisExtras;
 }
 
 export interface StartTaskInput {
@@ -40,6 +43,7 @@ export interface StartTaskInput {
   platform?: string;
   title?: string;
   thumbnail?: string;
+  extras?: AnalysisExtras;
 }
 
 interface AnalysisTasksState {

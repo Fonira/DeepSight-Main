@@ -16,6 +16,7 @@ import {
   View,
   Text,
   Pressable,
+  ScrollView,
   StyleSheet,
   ActivityIndicator,
 } from "react-native";
@@ -30,13 +31,16 @@ import { videoApi, ApiError } from "@/services/api";
 import { useAnalysisStore } from "@/stores/analysisStore";
 import { AppHeader } from "@/components/navigation/AppHeader";
 import { useLaunchAnalysis } from "@/hooks/useLaunchAnalysis";
+import { LaunchOptionsForm } from "@/components/analysis/LaunchOptionsForm";
+import { launchDefaults, type LaunchOptions } from "@/utils/launchOptions";
 import { normalizeVideoUrl } from "@/utils/urlNormalizer";
 import { conversationRoute } from "@/utils/appRoutes";
 import { isMetaPlatform, platformDisplay } from "@/constants/platforms";
 import { getYouTubeThumbnail } from "@/utils/formatters";
 import { palette } from "@/theme/colors";
 
-type Phase = "starting" | "chat" | "error";
+// options : l'utilisateur choisit mode, langue et options avant le lancement.
+type Phase = "options" | "starting" | "chat" | "error";
 
 interface ShareError {
   title: string;
@@ -191,7 +195,9 @@ export default function ShareTargetScreen() {
   const launchAnalysis = useLaunchAnalysis();
   const optionsHydrated = useAnalysisOptionsHydrated();
 
-  const [phase, setPhase] = useState<Phase>("starting");
+  const [phase, setPhase] = useState<Phase>("options");
+  // Options choisies : reprises si l'utilisateur relance après une erreur.
+  const chosenOptions = useRef<LaunchOptions | undefined>(undefined);
   const [error, setError] = useState<ShareError | null>(null);
   const started = useRef(false);
   const closed = useRef(false);
@@ -207,6 +213,7 @@ export default function ShareTargetScreen() {
         url: video.canonicalUrl,
         platform: video.platform,
         thumbnail: thumbnailUri ?? undefined,
+        options: chosenOptions.current,
       });
       if (closed.current) return;
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
@@ -245,16 +252,21 @@ export default function ShareTargetScreen() {
     }
   }, [video, router]);
 
-  // Launch once, as soon as the saved options are loaded.
+  // Lien illisible : retour à l'accueil. Sinon, les options de l'analyse
+  // s'affichent (préremplies avec les derniers choix) avant le lancement.
   useEffect(() => {
-    if (!video) {
-      router.replace("/(tabs)");
-      return;
-    }
-    if (!optionsHydrated || started.current) return;
-    started.current = true;
-    void startAnalysis();
-  }, [video, optionsHydrated, startAnalysis, router]);
+    if (!video) router.replace("/(tabs)");
+  }, [video, router]);
+
+  const confirmOptions = useCallback(
+    (options: LaunchOptions) => {
+      if (started.current) return;
+      started.current = true;
+      chosenOptions.current = options;
+      void startAnalysis();
+    },
+    [startAnalysis],
+  );
 
   const close = useCallback(() => {
     closed.current = true;
@@ -262,7 +274,7 @@ export default function ShareTargetScreen() {
     else router.replace("/(tabs)");
   }, [router]);
 
-  const busy = phase !== "error";
+  const busy = phase === "starting" || phase === "chat";
 
   return (
     <SafeAreaView style={styles.root}>
@@ -274,34 +286,80 @@ export default function ShareTargetScreen() {
         safeTop={false}
       />
 
-      <View style={styles.preview}>
-        {thumbnailUri ? (
-          <Image
-            source={{ uri: thumbnailUri }}
-            style={styles.thumbnail}
-            contentFit="cover"
-            transition={200}
-          />
-        ) : (
-          <View style={[styles.thumbnail, styles.thumbnailFallback]}>
-            <Ionicons
-              name={display.icon}
-              size={36}
-              color={platformColor}
-            />
-          </View>
-        )}
-        <View
-          style={[
-            styles.platformBadge,
-            { backgroundColor: `${platformColor}26` },
-          ]}
+      {phase === "options" ? (
+        <ScrollView
+          contentContainerStyle={styles.optionsScroll}
+          showsVerticalScrollIndicator={false}
         >
-          <Text style={[styles.platformBadgeText, { color: platformColor }]}>
-            {platformLabel}
-          </Text>
-        </View>
-      </View>
+          <View style={styles.preview}>
+            {thumbnailUri ? (
+              <Image
+                source={{ uri: thumbnailUri }}
+                style={styles.thumbnail}
+                contentFit="cover"
+                transition={200}
+              />
+            ) : (
+              <View style={[styles.thumbnail, styles.thumbnailFallback]}>
+                <Ionicons
+                  name={display.icon}
+                  size={36}
+                  color={platformColor}
+                />
+              </View>
+            )}
+            <View
+              style={[
+                styles.platformBadge,
+                { backgroundColor: `${platformColor}26` },
+              ]}
+            >
+              <Text style={[styles.platformBadgeText, { color: platformColor }]}>
+                {platformLabel}
+              </Text>
+            </View>
+          </View>
+          {optionsHydrated ? (
+            <LaunchOptionsForm
+              dark
+              initial={launchDefaults(useAnalysisStore.getState().options)}
+              onConfirm={confirmOptions}
+              onCancel={close}
+            />
+          ) : (
+            <ActivityIndicator color="#ffffff" />
+          )}
+        </ScrollView>
+      ) : (
+        <>
+          <View style={styles.preview}>
+            {thumbnailUri ? (
+              <Image
+                source={{ uri: thumbnailUri }}
+                style={styles.thumbnail}
+                contentFit="cover"
+                transition={200}
+              />
+            ) : (
+              <View style={[styles.thumbnail, styles.thumbnailFallback]}>
+                <Ionicons
+                  name={display.icon}
+                  size={36}
+                  color={platformColor}
+                />
+              </View>
+            )}
+            <View
+              style={[
+                styles.platformBadge,
+                { backgroundColor: `${platformColor}26` },
+              ]}
+            >
+              <Text style={[styles.platformBadgeText, { color: platformColor }]}>
+                {platformLabel}
+              </Text>
+            </View>
+          </View>
 
       {busy ? (
         <View style={styles.status} accessibilityLiveRegion="polite">
@@ -388,6 +446,8 @@ export default function ShareTargetScreen() {
           </View>
         )
       )}
+        </>
+      )}
     </SafeAreaView>
   );
 }
@@ -416,6 +476,11 @@ const styles = StyleSheet.create({
     color: "#ffffff",
     fontSize: 16,
     fontWeight: "600",
+  },
+  optionsScroll: {
+    paddingHorizontal: 20,
+    paddingBottom: 32,
+    gap: 16,
   },
   preview: {
     marginTop: 16,

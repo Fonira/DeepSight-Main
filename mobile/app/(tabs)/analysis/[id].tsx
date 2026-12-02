@@ -27,6 +27,10 @@ import { videoApi } from "@/services/api";
 import { OfflineCache, CachePriority } from "@/services/OfflineCache";
 import { useIsOffline } from "@/hooks/useNetworkStatus";
 import { useAnalysisTasksStore, selectTask } from "@/stores/analysisTasksStore";
+import {
+  useAnalysisExtrasStore,
+  selectExtras,
+} from "@/stores/analysisExtrasStore";
 import { useLaunchAnalysis } from "@/hooks/useLaunchAnalysis";
 import { useTabBarStore } from "@/stores/tabBarStore";
 import type { AnalysisSummary } from "@/types";
@@ -187,6 +191,10 @@ function AnalysisDetailScreenInner() {
   // Terminée sans summary_id retrouvé (rare) : l'analyse est dans la bibliothèque.
   const summaryNotFound = task?.status === "completed" && !task.summaryId;
   const canFetchSummary = !!effectiveId;
+  // Options supplémentaires choisies au lancement (onglet Sources).
+  const extras = useAnalysisExtrasStore(
+    useCallback((state) => selectExtras(state, effectiveId), [effectiveId]),
+  );
 
   // Pas de toast « Analyse prête » pour l'analyse affichée ; ouverte = vue.
   useFocusEffect(
@@ -466,16 +474,19 @@ function AnalysisDetailScreenInner() {
                 <FactCheckButton
                   summaryId={effectiveSummaryIdStr}
                   disabled={isOffline}
+                  prefetch={!!extras?.factCheck}
                 />
               </View>
               <WebEnrichment
                 summaryId={effectiveSummaryIdStr}
                 disabled={isOffline}
+                prefetch={!!extras?.webEnrich}
               />
               <AcademicSourcesSection
                 summaryId={effectiveSummaryIdStr}
                 userPlan={plan}
                 onUpgrade={openSubscription}
+                autoSearch={!!extras?.academic}
               />
             </Animated.ScrollView>
           ) : (

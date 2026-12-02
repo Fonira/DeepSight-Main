@@ -26,6 +26,7 @@ import { haptics } from "@/utils/haptics";
 import { useTheme } from "@/contexts/ThemeContext";
 import { tournesolApi, type TournesolRecommendation } from "@/services/api";
 import { useLaunchAnalysis } from "@/hooks/useLaunchAnalysis";
+import { useLaunchOptionsSheet } from "@/components/analysis/LaunchOptionsSheet";
 import { OfflineCache, CachePriority } from "@/services/OfflineCache";
 import { useIsOffline } from "@/hooks/useNetworkStatus";
 import { sp, borderRadius } from "@/theme/spacing";
@@ -64,6 +65,8 @@ export function TournesolRecommendations({
   const router = useRouter();
   const isOffline = useIsOffline();
   const launchAnalysis = useLaunchAnalysis();
+  const { ask: askLaunchOptions, sheet: launchOptionsSheet } =
+    useLaunchOptionsSheet();
   const [results, setResults] = useState<TournesolRecommendation[]>([]);
   const [loading, setLoading] = useState(true);
   const [launchingVideoId, setLaunchingVideoId] = useState<string | null>(null);
@@ -122,14 +125,18 @@ export function TournesolRecommendations({
       if (launchingVideoId) return;
       const videoId = item.entity.metadata.video_id;
       void haptics.light();
+      const video = {
+        url: `https://www.youtube.com/watch?v=${videoId}`,
+        platform: "youtube",
+        title: item.entity.metadata.name,
+        thumbnail: `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
+      };
+      // Options de l'analyse d'abord (mode, langue, options supplémentaires).
+      const options = await askLaunchOptions(video);
+      if (!options) return;
       setLaunchingVideoId(videoId);
       try {
-        const taskId = await launchAnalysis({
-          url: `https://www.youtube.com/watch?v=${videoId}`,
-          platform: "youtube",
-          title: item.entity.metadata.name,
-          thumbnail: `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
-        });
+        const taskId = await launchAnalysis({ ...video, options });
         router.push({
           pathname: "/(tabs)/analysis/[id]",
           params: { id: taskId },
@@ -147,7 +154,7 @@ export function TournesolRecommendations({
         setLaunchingVideoId(null);
       }
     },
-    [launchingVideoId, launchAnalysis, router, fr],
+    [launchingVideoId, launchAnalysis, router, fr, askLaunchOptions],
   );
 
   const openTournesol = useCallback(() => {
@@ -314,6 +321,7 @@ export function TournesolRecommendations({
           })}
         </ScrollView>
       )}
+      {launchOptionsSheet}
     </View>
   );
 }

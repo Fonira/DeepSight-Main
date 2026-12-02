@@ -16,7 +16,6 @@ import {
   StyleSheet,
 } from "react-native";
 import { useTabBarFootprint } from "@/hooks/useTabBarFootprint";
-import type { SimpleBottomSheetRef } from "@/components/ui/SimpleBottomSheet";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { historyApi } from "@/services/api";
@@ -27,7 +26,6 @@ import { PlatformLogoRow, PoweredByRow } from "@/components/brand/BrandLogos";
 import { URLInput } from "@/components/home/URLInput";
 import { CreditBar } from "@/components/home/CreditBar";
 import { RecentCarousel } from "@/components/home/RecentCarousel";
-import { OptionsSheet } from "@/components/home/OptionsSheet";
 import { ShareTipCard } from "@/components/home/ShareTipCard";
 import { ActiveAnalyses } from "@/components/home/ActiveAnalyses";
 import { TournesolRecommendations } from "@/components/tournesol/TournesolRecommendations";
@@ -44,7 +42,6 @@ export default function HomeScreen() {
   const { colors } = useTheme();
   const { tr, language } = useLanguage();
   const isOffline = useIsOffline();
-  const optionsRef = useRef<SimpleBottomSheetRef>(null);
 
   const [recents, setRecents] = useState<AnalysisSummary[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -105,14 +102,6 @@ export default function HomeScreen() {
     loadData();
   }, [loadData]);
 
-  const handleOptionsPress = useCallback(() => {
-    optionsRef.current?.snapToIndex(0);
-  }, []);
-
-  const handleOptionsClose = useCallback(() => {
-    optionsRef.current?.close();
-  }, []);
-
   return (
     <View style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
       <DoodleBackground variant="default" density="low" />
@@ -145,7 +134,7 @@ export default function HomeScreen() {
           <PoweredByRow style={styles.poweredBy} />
         </View>
 
-        <URLInput onOptionsPress={handleOptionsPress} />
+        <URLInput />
 
         <CreditBar />
 
@@ -171,9 +160,6 @@ export default function HomeScreen() {
           />
         </View>
       </ScrollView>
-
-      {/* Options Bottom Sheet */}
-      <OptionsSheet ref={optionsRef} onClose={handleOptionsClose} />
     </View>
   );
 }

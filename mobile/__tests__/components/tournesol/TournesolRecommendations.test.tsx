@@ -24,6 +24,18 @@ jest.mock("../../../src/hooks/useLaunchAnalysis", () => ({
   useLaunchAnalysis: () => mockLaunch,
 }));
 
+// Options de l'analyse choisies avant le lancement.
+const mockAsk = jest.fn();
+jest.mock("../../../src/components/analysis/LaunchOptionsSheet", () => ({
+  useLaunchOptionsSheet: () => ({ ask: mockAsk, sheet: null }),
+}));
+const chosenOptions = {
+  mode: "standard",
+  language: "fr",
+  deepResearch: false,
+  extras: { academic: false, factCheck: true, webEnrich: false },
+};
+
 jest.mock("../../../src/contexts/ThemeContext", () => ({
   useTheme: () => ({
     colors: {
@@ -74,6 +86,7 @@ describe("TournesolRecommendations", () => {
     mockGetRecommendations.mockReset();
     mockCacheGet.mockReset().mockResolvedValue(null);
     mockGetRecommendations.mockResolvedValue({ results: [recommendation] });
+    mockAsk.mockReset().mockResolvedValue(chosenOptions);
   });
 
   it("asks the backend proxy for recommendations in the user's language", async () => {
@@ -100,6 +113,7 @@ describe("TournesolRecommendations", () => {
         url: "https://www.youtube.com/watch?v=VID12345678",
         platform: "youtube",
         title: "Une vidéo de qualité",
+        options: chosenOptions,
       }),
     );
     expect(mockPush).toHaveBeenCalledWith({

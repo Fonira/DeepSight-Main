@@ -17,6 +17,8 @@ import { router } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { videoApi, historyApi } from "../../services/api";
 import { resetCircuitBreaker } from "../../services/RetryService";
+import { runAnalysisExtras } from "@/services/analysisExtras";
+import { hasExtras } from "@/utils/launchOptions";
 import { useAnalysisTasksStore } from "../../stores/analysisTasksStore";
 import { useAuth } from "../../contexts/AuthContext";
 import { useLanguage } from "../../contexts/LanguageContext";
@@ -113,6 +115,13 @@ export function AnalysisTaskRunner(): null {
           useAnalysisTasksStore
             .getState()
             .completeTask(taskId, { summaryId, title, thumbnail });
+          // Options supplémentaires choisies au lancement.
+          const extras = useAnalysisTasksStore
+            .getState()
+            .tasks.find((t) => t.taskId === taskId)?.extras;
+          if (summaryId && hasExtras(extras)) {
+            runAnalysisExtras(summaryId, extras!);
+          }
           void queryClient.invalidateQueries({ queryKey: ["library"] });
           void queryClient.invalidateQueries({ queryKey: ["history"] });
 

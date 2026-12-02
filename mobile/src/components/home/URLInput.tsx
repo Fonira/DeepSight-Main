@@ -24,6 +24,7 @@ import NetInfo from "@react-native-community/netinfo";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useLaunchAnalysis } from "@/hooks/useLaunchAnalysis";
+import { useLaunchOptionsSheet } from "@/components/analysis/LaunchOptionsSheet";
 import { normalizeVideoUrl } from "@/utils/urlNormalizer";
 import { getYouTubeThumbnail } from "@/utils/formatters";
 import { platformDisplay, supportedPlatformsText } from "@/constants/platforms";
@@ -31,17 +32,19 @@ import { palette } from "@/theme/colors";
 import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize } from "@/theme/typography";
 
-interface URLInputProps {
-  onOptionsPress: () => void;
-}
+interface URLInputProps {}
 
 /** À partir de cette longueur, un texte non reconnu affiche l'aide. */
 const HINT_MIN_LENGTH = 8;
 
-export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
+export const URLInput: React.FC<URLInputProps> = () => {
   const { colors } = useTheme();
   const { tr } = useLanguage();
   const launchAnalysis = useLaunchAnalysis();
+  // Options de l'analyse (mode, langue, options supplémentaires) : toujours
+  // proposées avant le lancement.
+  const { ask: askLaunchOptions, sheet: launchOptionsSheet } =
+    useLaunchOptionsSheet();
   const inputRef = useRef<TextInput>(null);
 
   const [url, setUrl] = useState("");
@@ -109,6 +112,12 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
     }
 
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    const options = await askLaunchOptions({
+      url: video.canonicalUrl,
+      platform: video.platform,
+      thumbnail: thumbnailUri ?? undefined,
+    });
+    if (!options) return;
     setIsAnalyzing(true);
     setError(null);
 
@@ -119,6 +128,7 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
         url: video.canonicalUrl,
         platform: video.platform,
         thumbnail: thumbnailUri ?? undefined,
+        options,
       });
       setUrl("");
       router.push({
@@ -134,7 +144,7 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
     } finally {
       setIsAnalyzing(false);
     }
-  }, [video, isAnalyzing, launchAnalysis, thumbnailUri, tr]);
+  }, [video, isAnalyzing, launchAnalysis, thumbnailUri, tr, askLaunchOptions]);
 
   const canAnalyze = isValid && !isAnalyzing;
   const platformsText = supportedPlatformsText(tr);
@@ -304,17 +314,7 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
         </Text>
       )}
 
-      {/* Options link */}
-      <Pressable onPress={onOptionsPress} style={styles.optionsLink}>
-        <Text style={[styles.optionsText, { color: colors.textTertiary }]}>
-          {tr("Options avancées", "Advanced options")}
-        </Text>
-        <Ionicons
-          name="chevron-forward"
-          size={14}
-          color={colors.textTertiary}
-        />
-      </Pressable>
+      {launchOptionsSheet}
     </View>
   );
 };
