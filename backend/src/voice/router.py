@@ -1112,6 +1112,31 @@ async def _release_voice_trial_slot(redis, user_id: int) -> None:
         logger.warning("Voice trial slot release failed (Redis): %s", exc)
 
 
+_EAGERNESS_LABELS = {"low": "patient", "medium": "normal", "high": "eager"}
+_EAGERNESS_VALUES = ("patient", "normal", "eager")
+
+
+def _turn_eagerness(value: object) -> str:
+    """User responsiveness preference → ElevenLabs turn_eagerness enum.
+
+    Preferences store a 0–1 slider (0.5 by default) or a legacy label. The
+    default answers fast ("eager"); only an explicitly lowered slider makes
+    the agent wait longer before taking its turn.
+    """
+    if isinstance(value, str):
+        label = _EAGERNESS_LABELS.get(value, value)
+        return label if label in _EAGERNESS_VALUES else "eager"
+    try:
+        level = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return "eager"
+    if level >= 0.5:
+        return "eager"
+    if level >= 0.25:
+        return "normal"
+    return "patient"
+
+
 def _call_duration_cap_seconds(quota_info: dict, plan_limits: dict, *, is_streaming: bool) -> int:
     """Longest call the agent may hold, passed to ElevenLabs as max_duration_seconds.
 
@@ -1972,7 +1997,12 @@ async def create_voice_session(
 
         # Build voice settings from user preferences
         voice_settings = user_prefs.to_voice_settings()
-        voice_chat_model = user_prefs.voice_chat_model or "eleven_turbo_v2_5"
+        voice_chat_model = user_prefs.voice_chat_model or "eleven_flash_v2_5"
+        # ElevenLabs replaced Turbo v2.5 with Flash v2.5 (lower latency, same
+        # quality): preferences saved with the old default move to Flash so
+        # the agent answers sooner.
+        if voice_chat_model == "eleven_turbo_v2_5":
+            voice_chat_model = "eleven_flash_v2_5"
 
         # HARD-PIN: ElevenLabs only for voice-call (see backend/docs/architecture/tts-policy.md)
         # Defence in depth — if a future contributor introduces a bypass that lets
@@ -1985,31 +2015,24 @@ async def create_voice_session(
                 extra={
                     "user_id": current_user.id,
                     "rejected_model": voice_chat_model,
-                    "fallback": "eleven_turbo_v2_5",
+                    "fallback": "eleven_flash_v2_5",
                 },
             )
-            voice_chat_model = "eleven_turbo_v2_5"
+            voice_chat_model = "eleven_flash_v2_5"
 
         # ── Build turn configuration from user preferences (Phase 1: PTT) ──
         from voice.preferences import get_voice_chat_speed_preset, CONCISENESS_INJECTION_FR, CONCISENESS_INJECTION_EN
 
-        # ElevenLabs turn config — API April 2026: mode is "turn" or "silence"
-        # "turn" = PTT-style (wait for user turn), "silence" = VAD auto-detect
-        # eagerness renamed to turn_eagerness enum: "patient"|"normal"|"eager"
-        eagerness_map = {"low": "patient", "medium": "normal", "high": "eager"}
-        mapped_eagerness = eagerness_map.get(user_prefs.turn_eagerness, user_prefs.turn_eagerness)
-        # ElevenLabs' TurnConfig has no `mode` any more: push-to-talk is done by
-        # the client (mic muted until the key is held), the server keeps its
-        # end-of-turn detection.
-        if user_prefs.input_mode == "ptt":
-            turn_config = {
-                "turn_timeout": user_prefs.turn_timeout,
-            }
-        else:
-            turn_config = {
-                "turn_eagerness": mapped_eagerness if mapped_eagerness in ("patient", "normal", "eager") else "normal",
-                "turn_timeout": user_prefs.turn_timeout,
-            }
+        # ElevenLabs turn config: turn_eagerness is "patient"|"normal"|"eager".
+        # TurnConfig has no `mode` any more: push-to-talk is done by the client
+        # (mic muted until the button is held) and the server keeps its
+        # end-of-turn detection, so eagerness also speeds up the answer after
+        # the button is released. The float slider (0.5 default) used to fall
+        # back to "normal" whatever its value.
+        turn_config = {
+            "turn_eagerness": _turn_eagerness(user_prefs.turn_eagerness),
+            "turn_timeout": user_prefs.turn_timeout,
+        }
 
         # ── Speed preset: override api_speed + inject conciseness prompt (Phase 2) ──
         speed_preset = get_voice_chat_speed_preset(user_prefs.voice_chat_speed_preset)
