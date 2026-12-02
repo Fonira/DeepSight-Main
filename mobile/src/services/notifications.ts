@@ -40,9 +40,22 @@ Notifications.setNotificationHandler({
     const data = notification.request.content.data as
       | Record<string, unknown>
       | undefined;
+    // Seulement pour une analyse suivie par l'app (en cours, ou celle de la
+    // notification) : une analyse lancée depuis le web garde sa bannière.
+    const summaryId =
+      data &&
+      (typeof data.summaryId === "string" || typeof data.summaryId === "number")
+        ? String(data.summaryId)
+        : null;
     const inApp =
       isAnalysisNotification(data) &&
-      useAnalysisTasksStore.getState().tasks.length > 0;
+      useAnalysisTasksStore
+        .getState()
+        .tasks.some(
+          (t) =>
+            t.status === "running" ||
+            (summaryId !== null && t.summaryId === summaryId),
+        );
     return {
       shouldShowAlert: !inApp,
       shouldPlaySound: !inApp,

@@ -236,8 +236,9 @@ function RootNavigator() {
   return (
     <View style={rootStyles.root}>
       <StatusBar style="light" backgroundColor={darkColors.bgPrimary} />
-      {/* Suit les analyses lancées, où que soit l'utilisateur. */}
-      {isAuthenticated ? <AnalysisTaskRunner /> : null}
+      {/* Suit les analyses lancées, où que soit l'utilisateur. Toujours monté :
+          il ne sonde que connecté, et vide la liste à la déconnexion. */}
+      <AnalysisTaskRunner />
       {/*
         DismissKeyboardView wraps the navigator so any tap that reaches the
         background (i.e. not absorbed by an interactive child) dismisses the
