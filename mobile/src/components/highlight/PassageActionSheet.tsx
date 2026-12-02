@@ -20,7 +20,7 @@ import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize } from "@/theme/typography";
 import { palette } from "@/theme/colors";
 import type { WithinMatchItem } from "@/services/api";
-import { conversationRoute } from "@/utils/appRoutes";
+import { conversationRoute, reviseRoute } from "@/utils/appRoutes";
 
 interface PassageActionSheetProps {
   match: WithinMatchItem | null;
@@ -82,10 +82,7 @@ export const PassageActionSheet: React.FC<PassageActionSheetProps> = ({
     if (match.tab === "chat") {
       router.push(conversationRoute(summaryId) as never);
     } else if (match.tab === "flashcards" || match.tab === "quiz") {
-      router.push({
-        pathname: "/(tabs)/study",
-        params: { summaryId: String(summaryId) },
-      } as never);
+      router.push(reviseRoute(summaryId, match.tab) as never);
     }
     // synthesis/digest/transcript = tab Résumé déjà actif → on ferme juste.
     onClose();

@@ -1,6 +1,6 @@
 /**
- * StatsCard - Carte statistiques globales du Study Hub
- * Affiche vidéos étudiées, score moyen, streak
+ * StatsCard - Carte statistiques globales de l'onglet Tuteur
+ * Affiche vidéos étudiées, score moyen aux quiz (si au moins un quiz), série
  */
 
 import React from "react";
@@ -22,6 +22,12 @@ import type { StudyStats } from "../../types/v2";
 
 interface StatsCardProps {
   stats: StudyStats;
+  /**
+   * Score moyen aux quiz (0-100), calculé par l'écran à partir de la
+   * progression. `null` : aucun quiz terminé, la colonne est masquée
+   * (`stats.averageScore` n'est jamais mis à jour par le store).
+   */
+  averageScore?: number | null;
 }
 
 const FlameIcon: React.FC<{ active: boolean }> = ({ active }) => {
@@ -30,13 +36,15 @@ const FlameIcon: React.FC<{ active: boolean }> = ({ active }) => {
 
   React.useEffect(() => {
     if (active) {
+      // Quelques pulsations puis repos : une boucle infinie faisait travailler
+      // le thread UI pendant tout le scroll de l'onglet.
       scale.value = withRepeat(
         withSequence(
           withTiming(1.2, { duration: duration.slow }),
           withTiming(1, { duration: duration.slow }),
         ),
-        -1,
-        true,
+        3,
+        false,
       );
     }
   }, [active, scale]);
@@ -103,7 +111,10 @@ const ScoreMini: React.FC<{ score: number }> = ({ score }) => {
   );
 };
 
-const StatsCardComponent: React.FC<StatsCardProps> = ({ stats }) => {
+const StatsCardComponent: React.FC<StatsCardProps> = ({
+  stats,
+  averageScore = null,
+}) => {
   const { colors } = useTheme();
   const hasStats = stats.totalStudied > 0;
 
@@ -135,14 +146,18 @@ const StatsCardComponent: React.FC<StatsCardProps> = ({ stats }) => {
 
         <View style={styles.divider} />
 
-        <View style={styles.stat}>
-          <ScoreMini score={Math.round(stats.averageScore)} />
-          <Text style={[styles.statLabel, { color: colors.textTertiary }]}>
-            score moyen
-          </Text>
-        </View>
+        {averageScore !== null ? (
+          <>
+            <View style={styles.stat}>
+              <ScoreMini score={Math.round(averageScore)} />
+              <Text style={[styles.statLabel, { color: colors.textTertiary }]}>
+                score moyen
+              </Text>
+            </View>
 
-        <View style={styles.divider} />
+            <View style={styles.divider} />
+          </>
+        ) : null}
 
         <View style={styles.stat}>
           <FlameIcon active={stats.streak > 0} />

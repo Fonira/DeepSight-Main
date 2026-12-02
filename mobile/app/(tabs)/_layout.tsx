@@ -42,6 +42,12 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
+        name="tutor"
+        options={{
+          title: "Tuteur",
+        }}
+      />
+      <Tabs.Screen
         name="subscription"
         options={{
           title: "Abonnement",
@@ -59,6 +65,13 @@ export default function TabsLayout() {
         options={{
           href: null,
           title: "Analyse",
+        }}
+      />
+      <Tabs.Screen
+        name="revise/[id]"
+        options={{
+          href: null,
+          title: "Réviser",
         }}
       />
     </Tabs>
