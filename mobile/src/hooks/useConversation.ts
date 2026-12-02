@@ -37,10 +37,10 @@ interface ConversationInput {
   /** URL vidéo fraîche → mode `explorer_streaming` (Quick Call V3). */
   videoUrl?: string;
   /**
-   * Agent vocal sans vidéo à la place du compagnon (ex. `knowledge_tutor`).
-   * Ignoré quand `videoUrl` est fourni.
+   * Agent vocal à la place de l'explorateur (ex. `tutor`, le Tuteur de la
+   * vidéo). Ignoré quand `videoUrl` est fourni.
    */
-  agentType?: "knowledge_tutor";
+  agentType?: "tutor";
   /** Mode initial : 'chat' (mic gris) ou 'call' (auto-start mic). */
   initialMode: "chat" | "call";
   /** Callback erreur (ex: pour afficher un toast). */

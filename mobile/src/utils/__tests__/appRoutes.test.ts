@@ -26,12 +26,10 @@ describe("conversationRoute", () => {
     });
   });
 
-  it("ouvre le Tuteur vocal sans vidéo", () => {
-    expect(
-      conversationRoute(null, { agent: "knowledge_tutor", mode: "call" }),
-    ).toEqual({
+  it("ouvre le Tuteur d'une vidéo, à l'oral", () => {
+    expect(conversationRoute(12, { agent: "tutor", mode: "call" })).toEqual({
       pathname: "/conversation",
-      params: { mode: "call", agent: "knowledge_tutor" },
+      params: { mode: "call", summaryId: "12", agent: "tutor" },
     });
   });
 });

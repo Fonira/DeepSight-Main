@@ -7,17 +7,16 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { View, Text, Pressable, StyleSheet, Alert } from "react-native";
+import { View, Text, Pressable, StyleSheet } from "react-native";
 import { FlashList } from "@shopify/flash-list";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
 
+import { AppHeader } from "@/components/navigation/AppHeader";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useAuth } from "@/contexts/AuthContext";
-import { useVoiceChatGate } from "@/contexts/PlanContext";
 import { useTabBarFootprint } from "@/hooks/useTabBarFootprint";
 import { useIsOffline } from "@/hooks/useNetworkStatus";
 import { useStudyStore } from "@/stores/studyStore";
@@ -27,11 +26,7 @@ import { normalizePlanId } from "@/config/planPrivileges";
 import { StatsCard } from "@/components/study/StatsCard";
 import { TutorVideoRow } from "@/components/tutor/TutorVideoRow";
 import { DeepSightSpinner } from "@/components/ui/DeepSightSpinner";
-import {
-  conversationRoute,
-  reviseRoute,
-  type ReviseMode,
-} from "@/utils/appRoutes";
+import { reviseRoute, type ReviseMode } from "@/utils/appRoutes";
 import {
   averageQuizScore,
   hasIncompleteDeck,
@@ -40,20 +35,17 @@ import {
 import type { AnalysisSummary } from "@/types";
 import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize, textStyles } from "@/theme/typography";
-import { palette } from "@/theme/colors";
 
 const CACHE_KEY = "study_summaries";
 const HISTORY_PAGE_SIZE = 50;
 
 export default function TutorScreen() {
   const router = useRouter();
-  const insets = useSafeAreaInsets();
   const tabBarFootprint = useTabBarFootprint();
   const { colors } = useTheme();
   const { tr } = useLanguage();
   const { user } = useAuth();
   const isOffline = useIsOffline();
-  const voiceGate = useVoiceChatGate();
   const progress = useStudyStore((s) => s.progress);
   const stats = useStudyStore((s) => s.stats);
 
@@ -116,39 +108,11 @@ export default function TutorScreen() {
     [router],
   );
 
-  const handleTalkToTutor = useCallback(() => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    if (voiceGate.requiresUpgrade) {
-      Alert.alert(
-        tr("Tuteur vocal", "Voice tutor"),
-        tr(
-          "L'appel avec le Tuteur est inclus dans les offres Pro et Expert.",
-          "Calling the Tutor is included in the Pro and Expert plans.",
-        ),
-        [
-          { text: tr("Plus tard", "Later"), style: "cancel" },
-          {
-            text: tr("Voir les offres", "See plans"),
-            onPress: () => router.push("/(tabs)/subscription" as never),
-          },
-        ],
-      );
-      return;
-    }
-    router.push(
-      conversationRoute(null, {
-        agent: "knowledge_tutor",
-        mode: "call",
-        title: tr("Tuteur", "Tutor"),
-      }) as never,
-    );
-  }, [voiceGate.requiresUpgrade, router, tr]);
-
   const labels = useMemo(
     () => ({
       flashcards: tr("Flashcards", "Flashcards"),
       quiz: tr("Quiz", "Quiz"),
-      dialogue: tr("Dialogue", "Dialogue"),
+      dialogue: tr("Tuteur", "Tutor"),
     }),
     [tr],
   );
@@ -171,58 +135,16 @@ export default function TutorScreen() {
 
   const header = (
     <View style={styles.headerBlock}>
-      <Text style={[styles.title, { color: colors.textPrimary }]}>
-        {tr("Tuteur", "Tutor")}
-      </Text>
       <Text style={[styles.subtitle, { color: colors.textTertiary }]}>
         {tr(
-          "Révise tes vidéos et approfondis avec le Tuteur.",
-          "Revise your videos and go deeper with the Tutor.",
+          "Choisis une vidéo : le Tuteur te fait réviser à partir de son analyse, par écrit ou à l'oral.",
+          "Pick a video: the Tutor helps you revise from its analysis, in writing or out loud.",
         )}
       </Text>
 
       <View style={styles.block}>
         <StatsCard stats={stats} averageScore={averageScore} />
       </View>
-
-      {voiceGate.available ? (
-        <Pressable
-          onPress={handleTalkToTutor}
-          style={({ pressed }) => [
-            styles.voiceCard,
-            {
-              backgroundColor: palette.gold + "14",
-              borderColor: palette.gold + "55",
-              opacity: pressed ? 0.85 : 1,
-            },
-          ]}
-          accessibilityRole="button"
-          accessibilityLabel={tr("Parler au Tuteur", "Talk to the Tutor")}
-          testID="tutor-voice-card"
-        >
-          <View style={[styles.voiceIcon, { backgroundColor: palette.gold }]}>
-            <Ionicons name="mic" size={20} color="#ffffff" />
-          </View>
-          <View style={styles.voiceText}>
-            <Text style={[styles.voiceTitle, { color: colors.textPrimary }]}>
-              {tr("Parler au Tuteur", "Talk to the Tutor")}
-            </Text>
-            <Text
-              style={[styles.voiceSubtitle, { color: colors.textSecondary }]}
-            >
-              {tr(
-                "Il connaît toutes tes analyses et te fait réviser à l'oral.",
-                "It knows all your analyses and quizzes you out loud.",
-              )}
-            </Text>
-          </View>
-          {voiceGate.requiresUpgrade ? (
-            <Ionicons name="lock-closed" size={18} color={palette.gold} />
-          ) : (
-            <Ionicons name="chevron-forward" size={18} color={palette.gold} />
-          )}
-        </Pressable>
-      ) : null}
 
       {lastIncomplete ? (
         <View style={styles.block}>
@@ -308,6 +230,7 @@ export default function TutorScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
+      <AppHeader title={tr("Tuteur", "Tutor")} />
       <FlashList
         data={summaries}
         renderItem={renderItem}
@@ -316,7 +239,7 @@ export default function TutorScreen() {
         ListHeaderComponent={header}
         ListEmptyComponent={empty}
         contentContainerStyle={{
-          paddingTop: insets.top + sp.lg,
+          paddingTop: sp.sm,
           paddingHorizontal: sp.lg,
           paddingBottom: tabBarFootprint + sp.lg,
         }}
@@ -334,13 +257,9 @@ const styles = StyleSheet.create({
     gap: sp.md,
     marginBottom: sp.md,
   },
-  title: {
-    ...textStyles.displaySm,
-  },
   subtitle: {
     fontFamily: fontFamily.body,
     fontSize: fontSize.sm,
-    marginTop: -sp.sm,
   },
   block: {
     gap: sp.sm,
@@ -349,33 +268,6 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.bodySemiBold,
     fontSize: fontSize.lg,
     marginTop: sp.sm,
-  },
-  voiceCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: sp.md,
-    padding: sp.lg,
-    borderRadius: borderRadius.lg,
-    borderWidth: 1,
-  },
-  voiceIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  voiceText: {
-    flex: 1,
-    gap: 2,
-  },
-  voiceTitle: {
-    fontFamily: fontFamily.bodySemiBold,
-    fontSize: fontSize.base,
-  },
-  voiceSubtitle: {
-    fontFamily: fontFamily.body,
-    fontSize: fontSize.xs,
   },
   resumeCard: {
     flexDirection: "row",

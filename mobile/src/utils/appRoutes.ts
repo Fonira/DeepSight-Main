@@ -8,13 +8,16 @@
 
 export type ConversationMode = "chat" | "call";
 
-/** Agents vocaux qu'on peut demander explicitement depuis l'UI. */
-export type ConversationAgent = "knowledge_tutor";
+/**
+ * Agents vocaux qu'on peut demander explicitement depuis l'UI.
+ * `tutor` : le Tuteur d'une vidéo, qui fait réviser à partir de son analyse.
+ */
+export type ConversationAgent = "tutor";
 
 export interface ConversationRouteOptions {
   /** `chat` (par défaut) ou `call` (l'appel démarre à l'ouverture). */
   mode?: ConversationMode;
-  /** Agent vocal sans vidéo (ex. le Tuteur qui connaît toutes les analyses). */
+  /** Agent vocal à la place de l'explorateur (ex. le Tuteur de la vidéo). */
   agent?: ConversationAgent;
   /** Texte pré-rempli dans la zone de saisie. */
   prefill?: string;

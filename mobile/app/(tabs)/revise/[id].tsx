@@ -1,13 +1,16 @@
 /**
  * mobile/app/(tabs)/revise/[id].tsx — réviser une vidéo.
  *
- * Trois façons de réviser : flashcards, quiz, dialogue avec le Tuteur.
+ * Réviser une vidéo : flashcards, quiz, et le Tuteur de cette vidéo — par
+ * écrit (dialogue) ou à l'oral (appel vocal, agent `tutor`). Le Tuteur part
+ * de l'analyse de la vidéo, pas de toute la bibliothèque.
  * Ouvert depuis l'onglet Tuteur, l'écran d'analyse (« Réviser ») ou un
  * passage surligné. Le paramètre `mode` ouvre directement un exercice ;
  * le fermer revient alors à l'écran précédent.
  *
  * Flashcards et quiz : tous les plans (comme le backend sur mobile).
  * Dialogue : Pro et Expert (fonction `companion_dialogue` côté serveur).
+ * Oral : offres avec appels vocaux (useVoiceChatGate).
  */
 
 import React, { useCallback, useRef, useState } from "react";
@@ -31,6 +34,8 @@ import * as Haptics from "expo-haptics";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useAuth } from "@/contexts/AuthContext";
+import { useVoiceChatGate } from "@/contexts/PlanContext";
+import { AppHeader } from "@/components/navigation/AppHeader";
 import { useTabBarFootprint } from "@/hooks/useTabBarFootprint";
 import { useTabBarStore } from "@/stores/tabBarStore";
 import { useStudyStore } from "@/stores/studyStore";
@@ -39,7 +44,7 @@ import { normalizePlanId } from "@/config/planPrivileges";
 import { FlashcardDeck } from "@/components/study/FlashcardDeck";
 import { MultiAnswerQuiz } from "@/components/study/MultiAnswerQuiz";
 import { TutorDialogue } from "@/components/tutor/TutorDialogue";
-import type { ReviseMode } from "@/utils/appRoutes";
+import { conversationRoute, type ReviseMode } from "@/utils/appRoutes";
 import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize } from "@/theme/typography";
 import { palette } from "@/theme/colors";
@@ -60,6 +65,7 @@ export default function ReviseScreen() {
   const { colors } = useTheme();
   const { tr } = useLanguage();
   const { user } = useAuth();
+  const voiceGate = useVoiceChatGate();
   const progress = useStudyStore((s) => s.progress[id]);
   const setTabBarHidden = useTabBarStore((s) => s.setTabBarHidden);
 
@@ -136,7 +142,7 @@ export default function ReviseScreen() {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
       if (mode === "dialogue" && isFree) {
         Alert.alert(
-          tr("Dialogue avec le Tuteur", "Dialogue with the Tutor"),
+          tr("Discuter avec le Tuteur", "Chat with the Tutor"),
           tr(
             "Le dialogue avec le Tuteur est inclus dans les offres Pro et Expert.",
             "The Tutor dialogue is included in the Pro and Expert plans.",
@@ -157,6 +163,35 @@ export default function ReviseScreen() {
     [isFree, openSubscription, tr],
   );
 
+  // Réviser à l'oral : appel vocal avec le Tuteur de cette vidéo.
+  const openVoiceTutor = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    if (voiceGate.requiresUpgrade) {
+      Alert.alert(
+        tr("Réviser à l'oral", "Revise out loud"),
+        tr(
+          "L'appel avec le Tuteur est inclus dans les offres Pro et Expert.",
+          "Calling the Tutor is included in the Pro and Expert plans.",
+        ),
+        [
+          { text: tr("Plus tard", "Later"), style: "cancel" },
+          {
+            text: tr("Voir les offres", "See plans"),
+            onPress: openSubscription,
+          },
+        ],
+      );
+      return;
+    }
+    router.push(
+      conversationRoute(id, {
+        agent: "tutor",
+        mode: "call",
+        title: summary?.title,
+      }) as never,
+    );
+  }, [voiceGate.requiresUpgrade, tr, openSubscription, router, id, summary]);
+
   // ── Exercices en plein écran ────────────────────────────────────────────
   if (active === "flashcards" && id) {
     return <FlashcardDeck summaryId={id} onClose={closeExercise} />;
@@ -175,7 +210,7 @@ export default function ReviseScreen() {
         >
           <Ionicons name="lock-closed" size={40} color={palette.gold} />
           <Text style={[styles.lockedTitle, { color: colors.textPrimary }]}>
-            {tr("Dialogue avec le Tuteur", "Dialogue with the Tutor")}
+            {tr("Discuter avec le Tuteur", "Chat with the Tutor")}
           </Text>
           <Text style={[styles.lockedText, { color: colors.textSecondary }]}>
             {tr(
@@ -248,31 +283,17 @@ export default function ReviseScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
+      <AppHeader showBack onBack={goBack} title={tr("Réviser", "Revise")} />
       <ScrollView
         contentContainerStyle={[
           styles.content,
           {
-            paddingTop: insets.top + sp.sm,
+            paddingTop: sp.sm,
             paddingBottom: tabBarFootprint + sp.lg,
           },
         ]}
         showsVerticalScrollIndicator={false}
       >
-        <View style={styles.header}>
-          <Pressable
-            onPress={goBack}
-            hitSlop={12}
-            style={styles.backBtn}
-            accessibilityRole="button"
-            accessibilityLabel={tr("Retour", "Back")}
-          >
-            <Ionicons name="arrow-back" size={24} color={colors.textPrimary} />
-          </Pressable>
-          <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>
-            {tr("Réviser", "Revise")}
-          </Text>
-        </View>
-
         <View
           style={[
             styles.videoCard,
@@ -333,17 +354,36 @@ export default function ReviseScreen() {
           onPress={() => openExercise("quiz")}
           testID="revise-open-quiz"
         />
+        <Text style={[styles.sectionLabel, { color: colors.textSecondary }]}>
+          {tr("Le Tuteur de cette vidéo", "This video's Tutor")}
+        </Text>
         <ExerciseCard
           icon="school-outline"
-          title={tr("Dialogue avec le Tuteur", "Dialogue with the Tutor")}
+          title={tr("Discuter avec le Tuteur", "Chat with the Tutor")}
           subtitle={tr(
-            "Le Tuteur te questionne pour approfondir",
-            "The Tutor asks you questions to go deeper",
+            "Il te questionne par écrit à partir de l'analyse de cette vidéo",
+            "It asks you questions in writing, from this video's analysis",
           )}
           locked={isFree}
           onPress={() => openExercise("dialogue")}
           testID="revise-open-dialogue"
         />
+        {voiceGate.available ? (
+          <ExerciseCard
+            icon="mic-outline"
+            title={tr(
+              "Réviser à l'oral avec le Tuteur",
+              "Revise out loud with the Tutor",
+            )}
+            subtitle={tr(
+              "Appel vocal : il t'interroge sur cette vidéo et corrige tes réponses",
+              "Voice call: it quizzes you on this video and corrects your answers",
+            )}
+            locked={voiceGate.requiresUpgrade}
+            onPress={openVoiceTutor}
+            testID="revise-open-voice-tutor"
+          />
+        ) : null}
 
         <Pressable
           onPress={() =>
@@ -482,6 +522,11 @@ const styles = StyleSheet.create({
   videoChannel: {
     fontFamily: fontFamily.body,
     fontSize: fontSize.xs,
+  },
+  sectionLabel: {
+    fontFamily: fontFamily.bodySemiBold,
+    fontSize: fontSize.sm,
+    marginTop: sp.sm,
   },
   exerciseCard: {
     flexDirection: "row",

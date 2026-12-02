@@ -32,8 +32,8 @@ type VoiceAgentType =
   | "companion"
   | "debate_moderator"
   | "explorer_streaming"
-  /** Tuteur : révise toutes les analyses de l'utilisateur (sans vidéo). */
-  | "knowledge_tutor";
+  /** Tuteur d'une vidéo : fait réviser à partir de son analyse. */
+  | "tutor";
 
 interface UseVoiceChatOptions {
   /**

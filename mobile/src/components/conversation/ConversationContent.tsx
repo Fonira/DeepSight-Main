@@ -56,11 +56,10 @@ export interface ConversationContentProps {
   summaryId?: string;
   /** URL vidéo fraîche (mode Quick Call V3 streaming). */
   videoUrl?: string;
-  /**
-   * Agent vocal sans vidéo à utiliser à la place du compagnon par défaut
-   * (ex. `knowledge_tutor`, le Tuteur qui connaît toutes les analyses).
-   */
-  agentType?: "knowledge_tutor";
+  /** Agent vocal à la place de l'explorateur (`tutor` : Tuteur de la vidéo). */
+  agentType?: "tutor";
+  /** Logo DeepSight de l'en-tête : retour à l'accueil. */
+  onHome?: () => void;
   /** Mode initial : 'chat' (mic gris) ou 'call' (auto-start mic). */
   initialMode: "chat" | "call";
   /** Title affiché dans le header. */
@@ -96,6 +95,7 @@ export const ConversationContent: React.FC<ConversationContentProps> = ({
   initialFavorite = false,
   onMenuPress,
   onClose,
+  onHome,
   prefillQuery,
   onPrefillConsumed,
 }) => {
@@ -230,6 +230,7 @@ export const ConversationContent: React.FC<ConversationContentProps> = ({
         onOpenAddon={handleOpenAddon}
         onMenuPress={onMenuPress}
         onClose={onClose}
+        onHome={onHome}
       />
 
       <KeyboardAvoidingView

@@ -8,14 +8,15 @@
  * Paramètres (voir `conversationRoute` dans src/utils/appRoutes.ts) :
  *   - summaryId : analyse concernée (absent pour le Tuteur vocal)
  *   - mode      : "chat" (défaut) ou "call" (l'appel démarre à l'ouverture)
- *   - agent     : "knowledge_tutor" pour le Tuteur vocal
+ *   - agent     : "tutor" pour le Tuteur de la vidéo (révision orale)
  *   - prefill   : texte pré-rempli dans la saisie
  *   - title     : titre affiché tant que l'analyse n'est pas chargée
  */
 
 import React, { useCallback, useState } from "react";
 import { View, StyleSheet } from "react-native";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter, useSegments } from "expo-router";
+import { goHome } from "@/utils/goHome";
 import { useQuery } from "@tanstack/react-query";
 import { ConversationContent } from "@/components/conversation";
 import { useTheme } from "@/contexts/ThemeContext";
@@ -36,8 +37,9 @@ export default function ConversationRouteScreen() {
 
   const summaryId = params.summaryId ? String(params.summaryId) : undefined;
   const initialMode = params.mode === "call" ? "call" : "chat";
+  // Le Tuteur a besoin d'une analyse : sans summaryId, agent par défaut.
   const agentType =
-    params.agent === "knowledge_tutor" ? "knowledge_tutor" : undefined;
+    params.agent === "tutor" && params.summaryId ? "tutor" : undefined;
 
   // Lu une seule fois : l'utilisateur peut ensuite modifier le brouillon.
   const [prefill, setPrefill] = useState<string | null>(
@@ -58,6 +60,10 @@ export default function ConversationRouteScreen() {
     if (router.canGoBack()) router.back();
     else router.replace("/(tabs)");
   }, [router]);
+
+  // Logo DeepSight : ferme la conversation et affiche l'accueil.
+  const segments = useSegments();
+  const handleHome = useCallback(() => goHome(segments), [segments]);
 
   const fallbackTitle = agentType
     ? tr("Tuteur", "Tutor")
@@ -82,6 +88,7 @@ export default function ConversationRouteScreen() {
         platform={platform}
         initialFavorite={summary?.isFavorite ?? false}
         onClose={handleClose}
+        onHome={handleHome}
         prefillQuery={prefill}
         onPrefillConsumed={handlePrefillConsumed}
       />
