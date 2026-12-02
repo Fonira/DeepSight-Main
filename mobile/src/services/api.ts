@@ -2651,6 +2651,52 @@ export const tutorApi = {
   },
 };
 
+// ============================================
+// Tournesol — florilège de l'accueil
+// ============================================
+
+/** Vidéo recommandée par la communauté Tournesol (format brut de l'API). */
+export interface TournesolRecommendation {
+  entity: {
+    uid: string;
+    metadata: {
+      name: string;
+      video_id: string;
+      uploader?: string;
+      duration?: number;
+      publication_date?: string;
+      language?: string;
+    };
+  };
+  collective_rating: {
+    tournesol_score: number;
+    n_comparisons: number;
+    n_contributors: number;
+  };
+}
+
+export const tournesolApi = {
+  /**
+   * Vidéos recommandées par Tournesol, via le proxy du backend (pré-cache
+   * Redis par langue, sinon appel direct à api.tournesol.app). Requête
+   * authentifiée : le serveur refuse les appels anonymes.
+   */
+  async getRecommendations(options: {
+    limit: number;
+    offset: number;
+    language: "fr" | "en";
+  }): Promise<{ results?: TournesolRecommendation[] }> {
+    const params = new URLSearchParams({
+      limit: String(options.limit),
+      offset: String(options.offset),
+      // `language` : clé du pré-cache ; `metadata[language]` : filtre Tournesol.
+      language: options.language,
+      "metadata[language]": options.language,
+    });
+    return request(`/api/tournesol/recommendations/raw?${params.toString()}`);
+  },
+};
+
 export default {
   authApi,
   userApi,
@@ -2668,5 +2714,6 @@ export default {
   searchApi,
   reliabilityApi,
   tutorApi,
+  tournesolApi,
   ApiError,
 };

@@ -1,9 +1,10 @@
 /**
- * Accueil — coller un lien, c'est tout.
+ * Accueil — coller un lien, découvrir le florilège Tournesol.
  *
- * Pas de recherche de vidéos ni de recommandations : on analyse une vidéo en
- * collant son lien ici, ou depuis le bouton « Partager » de l'app vidéo.
- * En dessous : crédits, astuce de partage, analyses récentes.
+ * On analyse une vidéo en collant son lien ici, ou depuis le bouton
+ * « Partager » de l'app vidéo. En dessous : crédits, analyses en cours,
+ * florilège de vidéos recommandées par la communauté Tournesol, astuce de
+ * partage, analyses récentes.
  */
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -13,46 +14,43 @@ import {
   ScrollView,
   RefreshControl,
   StyleSheet,
-  Pressable,
 } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { router } from "expo-router";
 import { useTabBarFootprint } from "@/hooks/useTabBarFootprint";
 import type { SimpleBottomSheetRef } from "@/components/ui/SimpleBottomSheet";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useLanguage } from "@/contexts/LanguageContext";
-import { useAuthStore } from "@/stores/authStore";
 import { historyApi } from "@/services/api";
 import { OfflineCache, CachePriority } from "@/services/OfflineCache";
 import { useIsOffline } from "@/hooks/useNetworkStatus";
-import { Avatar } from "@/components/ui/Avatar";
+import { AppHeader, SettingsButton } from "@/components/navigation/AppHeader";
+import { PlatformLogoRow, PoweredByRow } from "@/components/brand/BrandLogos";
 import { URLInput } from "@/components/home/URLInput";
 import { CreditBar } from "@/components/home/CreditBar";
 import { RecentCarousel } from "@/components/home/RecentCarousel";
 import { OptionsSheet } from "@/components/home/OptionsSheet";
 import { ShareTipCard } from "@/components/home/ShareTipCard";
 import { ActiveAnalyses } from "@/components/home/ActiveAnalyses";
+import { TournesolRecommendations } from "@/components/tournesol/TournesolRecommendations";
 import { useAnalysisTasksStore } from "@/stores/analysisTasksStore";
 import { DoodleBackground } from "@/components/ui/DoodleBackground";
-import { supportedPlatformsText } from "@/constants/platforms";
 import type { AnalysisSummary } from "@/types";
-import { textStyles, fontFamily, fontSize } from "@/theme/typography";
+import { fontFamily, fontSize } from "@/theme/typography";
 import { sp } from "@/theme/spacing";
 
 const RECENTS_CACHE_KEY = "home_recents";
 
 export default function HomeScreen() {
-  const insets = useSafeAreaInsets();
   const tabBarFootprint = useTabBarFootprint();
   const { colors } = useTheme();
-  const { tr } = useLanguage();
-  const user = useAuthStore((s) => s.user);
+  const { tr, language } = useLanguage();
   const isOffline = useIsOffline();
   const optionsRef = useRef<SimpleBottomSheetRef>(null);
 
   const [recents, setRecents] = useState<AnalysisSummary[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  // Changer la clé tire un nouveau florilège Tournesol.
+  const [tournesolRefreshKey, setTournesolRefreshKey] = useState(0);
 
   const loadData = useCallback(async () => {
     // Hors ligne : analyses récentes en cache (rien si le cache est vide)
@@ -103,6 +101,7 @@ export default function HomeScreen() {
 
   const handleRefresh = useCallback(() => {
     setRefreshing(true);
+    setTournesolRefreshKey((key) => key + 1);
     loadData();
   }, [loadData]);
 
@@ -117,14 +116,12 @@ export default function HomeScreen() {
   return (
     <View style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
       <DoodleBackground variant="default" density="low" />
+      <AppHeader showWordmark right={<SettingsButton />} />
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={[
           styles.scrollContent,
-          {
-            paddingTop: insets.top + sp.md,
-            paddingBottom: tabBarFootprint,
-          },
+          { paddingBottom: tabBarFootprint },
         ]}
         refreshControl={
           <RefreshControl
@@ -136,27 +133,17 @@ export default function HomeScreen() {
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        {/* Header */}
-        <View style={styles.header}>
-          <Text style={[textStyles.displaySm, { color: colors.textPrimary }]}>
-            DeepSight
-          </Text>
-          <Pressable
-            onPress={() => router.push("/(tabs)/profile")}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel={tr("Ouvrir le profil", "Open the profile")}
-          >
-            <Avatar uri={user?.avatar_url} name={user?.username} size="sm" />
-          </Pressable>
-        </View>
-
         <Text style={[styles.lead, { color: colors.textSecondary }]}>
           {tr(
-            `Colle le lien d'une vidéo ${supportedPlatformsText(tr)} pour l'analyser.`,
-            `Paste a ${supportedPlatformsText(tr)} video link to analyse it.`,
+            "Colle le lien d'une vidéo pour l'analyser :",
+            "Paste a video link to analyse it:",
           )}
         </Text>
+
+        <View style={styles.brands}>
+          <PlatformLogoRow />
+          <PoweredByRow style={styles.poweredBy} />
+        </View>
 
         <URLInput onOptionsPress={handleOptionsPress} />
 
@@ -165,6 +152,11 @@ export default function HomeScreen() {
         <View style={styles.sectionSpacing}>
           <ActiveAnalyses />
         </View>
+
+        <TournesolRecommendations
+          language={language === "en" ? "en" : "fr"}
+          refreshTrigger={tournesolRefreshKey}
+        />
 
         <View style={styles.sectionSpacing}>
           <ShareTipCard />
@@ -195,17 +187,19 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     paddingHorizontal: sp.lg,
-  },
-  header: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: sp.md,
+    paddingTop: sp.sm,
   },
   lead: {
     fontFamily: fontFamily.body,
     fontSize: fontSize.base,
+    marginBottom: sp.md,
+  },
+  brands: {
     marginBottom: sp.lg,
+  },
+  poweredBy: {
+    marginTop: sp.md,
+    opacity: 0.8,
   },
   sectionSpacing: {
     marginTop: sp.lg,
