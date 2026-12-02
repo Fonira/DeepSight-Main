@@ -13,7 +13,7 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { View, Text, Pressable, StyleSheet } from "react-native";
+import { View, Text, ScrollView, Pressable, StyleSheet } from "react-native";
 import Markdown, {
   MarkdownIt,
   type MarkdownProps,
@@ -61,9 +61,6 @@ interface AnalysisContentDisplayProps {
   /** Désactive le ScrollView interne (utilisé quand le parent gère déjà le
    *  scroll, par ex. BottomSheetScrollView dans HubAnalysisSheet). */
   disableScroll?: boolean;
-  /** Gestionnaire de scroll Reanimated (thread UI) : l'écran d'analyse
-   *  replie la vidéo et les barres du bas pendant la lecture. */
-  onScroll?: React.ComponentProps<typeof Animated.ScrollView>["onScroll"];
 }
 
 // ── Epistemic Markers ──────────────────────────────────────────────────────
@@ -262,7 +259,6 @@ const AnalysisContentDisplayComponent: React.FC<
   bottomPadding = 120,
   footer,
   disableScroll = false,
-  onScroll,
 }) => {
   const { colors, isDark } = useTheme();
   const displayText = isStreaming ? streamingText : content || "";
@@ -749,15 +745,13 @@ const AnalysisContentDisplayComponent: React.FC<
           {footer}
         </View>
       ) : (
-        <Animated.ScrollView
+        <ScrollView
           style={localStyles.scroll}
           contentContainerStyle={[
             localStyles.scrollContent,
             { paddingBottom: bottomPadding },
           ]}
           showsVerticalScrollIndicator={false}
-          onScroll={onScroll}
-          scrollEventThrottle={16}
         >
           <View>
             {documentBlocks}
@@ -769,7 +763,7 @@ const AnalysisContentDisplayComponent: React.FC<
             )}
           </View>
           {footer}
-        </Animated.ScrollView>
+        </ScrollView>
       )}
     </View>
   );

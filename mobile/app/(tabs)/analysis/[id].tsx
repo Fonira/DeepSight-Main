@@ -14,9 +14,7 @@ import { useQuery } from "@tanstack/react-query";
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
-  useAnimatedScrollHandler,
   withSpring,
-  withTiming,
 } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
 import { AppHeader, HeaderIconButton } from "@/components/navigation/AppHeader";
@@ -153,11 +151,6 @@ function AnalysisDetailScreenInner() {
   const [searchBarVisible, setSearchBarVisible] = useState(Boolean(q));
   const [tabBarWidth, setTabBarWidth] = useState(0);
   const scrollY = useSharedValue(0);
-  // Mode lecture (voir handleContentScroll) : barres du bas repliées ou non.
-  const barsHidden = useSharedValue(0);
-  const barsTarget = useSharedValue(0);
-  const barsHeight = useSharedValue(0);
-  const lastScrollY = useSharedValue(0);
   const tabIndicatorX = useSharedValue(initialTabIndex);
   const { plan } = usePlan();
   const { language } = useLanguage();
@@ -177,12 +170,8 @@ function AnalysisDetailScreenInner() {
           "completed",
       );
       setIsFullscreen(false);
-      scrollY.value = 0;
-      lastScrollY.value = 0;
-      barsTarget.value = 0;
-      barsHidden.value = 0;
     }
-  }, [id, scrollY, lastScrollY, barsTarget, barsHidden]);
+  }, [id]);
 
   const isProcessing = task?.status === "running";
   const effectiveId = task
@@ -279,13 +268,8 @@ function AnalysisDetailScreenInner() {
     (index: number) => {
       setActiveTab(index);
       tabIndicatorX.value = withSpring(index, springs.slide);
-      // Seul le résumé pilote le mode lecture : chaque page repart en haut.
-      scrollY.value = 0;
-      lastScrollY.value = 0;
-      barsTarget.value = 0;
-      barsHidden.value = 0;
     },
-    [tabIndicatorX, scrollY, lastScrollY, barsTarget, barsHidden],
+    [tabIndicatorX],
   );
 
   /** Quitter l'écran : l'analyse continue (suivi global + push à la fin). */
@@ -349,34 +333,6 @@ function AnalysisDetailScreenInner() {
     }, [isFullscreen, setTabBarHidden]),
   );
 
-  // ── Mode lecture ──────────────────────────────────────────────────────
-  // En descendant dans le texte, la vignette vidéo (VideoPlayer, via scrollY)
-  // et les barres du bas se replient pour agrandir la zone de lecture ; elles
-  // reviennent dès qu'on remonte ou qu'on revient en haut. Tout se passe sur
-  // le thread UI : le défilement ne dépend pas du thread JS.
-  const handleContentScroll = useAnimatedScrollHandler({
-    onScroll: (event) => {
-      const y = event.contentOffset.y;
-      const dy = y - lastScrollY.value;
-      lastScrollY.value = y;
-      scrollY.value = y;
-      let target = barsTarget.value;
-      if (y < 80) target = 0;
-      else if (dy > 6) target = 1;
-      else if (dy < -6) target = 0;
-      if (target !== barsTarget.value) {
-        barsTarget.value = target;
-        barsHidden.value = withTiming(target, { duration: 180 });
-      }
-    },
-  });
-  const bottomBarsStyle = useAnimatedStyle(() => {
-    if (barsHeight.value === 0) return {};
-    return {
-      height: barsHeight.value * (1 - barsHidden.value),
-      opacity: 1 - barsHidden.value,
-    };
-  });
   const tabWidth = tabBarWidth > 0 ? tabBarWidth / TAB_COUNT : 0;
   const tabIndicatorStyle = useAnimatedStyle(() => ({
     width: tabWidth,
@@ -497,7 +453,6 @@ function AnalysisDetailScreenInner() {
             // du content peut donc se contenter d'une marge respiration.
             bottomPadding={isFullscreen ? insets.bottom + sp.lg : sp["2xl"]}
             footer={summaryFooter}
-            onScroll={handleContentScroll}
           />
         </View>
       ) : activeTab === 1 ? (
@@ -775,25 +730,20 @@ function AnalysisDetailScreenInner() {
 
         {Pages}
 
-        {/* Actions + question — masquées en fullscreen, repliées pendant
-            la lecture (mode lecture ci-dessus). */}
+        {/* Actions + question — masquées en plein écran. Pas de repli au
+            scroll : redimensionner des vues autour du texte pendant le
+            défilement bloquait le doigt (iOS compense le déplacement). */}
         {!isFullscreen && summary ? (
-          <Animated.View style={[styles.bottomBars, bottomBarsStyle]}>
-            <View
-              onLayout={(e) => {
-                barsHeight.value = e.nativeEvent.layout.height;
-              }}
-            >
-              <ActionBar
-                summaryId={summary.id}
-                title={summary.title}
-                videoId={summary.videoId}
-                isFavorite={isFavorite}
-                onFavoriteChange={setIsFavorite}
-              />
-              <AskBar summaryId={summary.id} videoTitle={summary.title} />
-            </View>
-          </Animated.View>
+          <View>
+            <ActionBar
+              summaryId={summary.id}
+              title={summary.title}
+              videoId={summary.videoId}
+              isFavorite={isFavorite}
+              onFavoriteChange={setIsFavorite}
+            />
+            <AskBar summaryId={summary.id} videoTitle={summary.title} />
+          </View>
         ) : null}
 
         {/* Export Menu */}
@@ -890,7 +840,6 @@ const styles = StyleSheet.create({
   },
   // Pages
   pages: { flex: 1 },
-  bottomBars: { overflow: "hidden" },
   page: { flex: 1, paddingTop: sp.md },
   // Sources tab
   sourcesScrollContent: {
