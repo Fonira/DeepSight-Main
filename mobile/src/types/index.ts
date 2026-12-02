@@ -99,7 +99,12 @@ export interface VideoInfo {
   likeCount?: number;
 }
 
-export type VideoPlatform = "youtube" | "tiktok" | "text";
+export type VideoPlatform =
+  | "youtube"
+  | "tiktok"
+  | "instagram"
+  | "facebook"
+  | "text";
 
 export interface AnalysisSummary {
   id: string;

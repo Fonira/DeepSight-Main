@@ -43,8 +43,9 @@ const ThumbnailImageComponent: React.FC<ThumbnailImageProps> = ({
     if (uri && uri.length > 0) {
       list.push(uri);
     }
-    // Priority 2: YouTube fallbacks from videoId
-    if (videoId && videoId.length > 0 && videoId !== "undefined") {
+    // Priority 2: YouTube fallbacks from videoId (YouTube ids only: TikTok,
+    // Instagram or Facebook ids only produced 404s)
+    if (videoId && /^[A-Za-z0-9_-]{11}$/.test(videoId)) {
       list.push(...getYouTubeFallbacks(videoId));
     }
     return list;

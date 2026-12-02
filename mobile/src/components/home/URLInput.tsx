@@ -26,7 +26,7 @@ import { useLanguage } from "@/contexts/LanguageContext";
 import { useLaunchAnalysis } from "@/hooks/useLaunchAnalysis";
 import { normalizeVideoUrl } from "@/utils/urlNormalizer";
 import { getYouTubeThumbnail } from "@/utils/formatters";
-import { supportedPlatformsText } from "@/constants/platforms";
+import { platformDisplay, supportedPlatformsText } from "@/constants/platforms";
 import { palette } from "@/theme/colors";
 import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize } from "@/theme/typography";
@@ -53,6 +53,7 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
   const video = useMemo(() => normalizeVideoUrl(url), [url]);
   const isValid = video !== null;
   const isTikTok = video?.platform === "tiktok";
+  const display = platformDisplay(video?.platform);
   const thumbnailUri =
     video && video.platform === "youtube"
       ? getYouTubeThumbnail(video.videoId, "medium")
@@ -257,31 +258,20 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
             />
           ) : (
             <View style={[styles.previewThumbnail, styles.platformIconBox]}>
-              <Ionicons
-                name={isTikTok ? "musical-notes" : "logo-youtube"}
-                size={18}
-                color={isTikTok ? "#06b6d4" : "#FF0000"}
-              />
+              <Ionicons name={display.icon} size={18} color={display.color} />
             </View>
           )}
           <View style={styles.previewMeta}>
             <View
               style={[
                 styles.platformBadge,
-                {
-                  backgroundColor: isTikTok
-                    ? "rgba(6,182,212,0.15)"
-                    : "rgba(255,0,0,0.10)",
-                },
+                { backgroundColor: display.color + "1F" },
               ]}
             >
               <Text
-                style={[
-                  styles.platformBadgeText,
-                  { color: isTikTok ? "#06b6d4" : "#FF0000" },
-                ]}
+                style={[styles.platformBadgeText, { color: display.color }]}
               >
-                {isTikTok ? "🎵 TikTok" : "▶ YouTube"}
+                {display.label}
               </Text>
             </View>
             <Text

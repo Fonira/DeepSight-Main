@@ -109,7 +109,7 @@ export function useDeepSightShareIntent(): void {
       }
       Alert.alert(
         "Lien non pris en charge",
-        "DeepSight analyse les vidéos YouTube et TikTok. Partage une vidéo depuis l'une de ces apps.",
+        "DeepSight analyse les vidéos YouTube, TikTok, Instagram et Facebook. Partage une vidéo depuis l'une de ces apps.",
       );
       return;
     }

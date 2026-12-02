@@ -38,7 +38,7 @@ import { sp, borderRadius } from "../../theme/spacing";
 import { fontFamily, fontSize } from "../../theme/typography";
 import { haptics } from "../../utils/haptics";
 
-type Platform_ = "youtube" | "tiktok" | "live";
+type Platform_ = "youtube" | "tiktok" | "instagram" | "facebook" | "live";
 
 interface ConversationHeaderProps {
   videoTitle: string;
@@ -55,6 +55,10 @@ interface ConversationHeaderProps {
 
 const platformBadge = (p: Platform_) => {
   if (p === "tiktok") return { label: "TikTok", bg: "#010101", border: "#333" };
+  if (p === "instagram")
+    return { label: "IG", bg: "#E1306C", border: "#E1306C" };
+  if (p === "facebook")
+    return { label: "FB", bg: "#1877F2", border: "#1877F2" };
   if (p === "live")
     return { label: "Live", bg: "rgba(245,180,0,0.20)", border: "#f5b400" };
   return { label: "YT", bg: "#FF0000", border: "#FF0000" };

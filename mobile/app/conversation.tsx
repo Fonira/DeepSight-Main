@@ -64,7 +64,12 @@ export default function ConversationRouteScreen() {
     : tr("Conversation", "Conversation");
   const title =
     summary?.title || (params.title ? String(params.title) : fallbackTitle);
-  const platform = summary?.platform === "tiktok" ? "tiktok" : "youtube";
+  const platform =
+    summary?.platform === "tiktok" ||
+    summary?.platform === "instagram" ||
+    summary?.platform === "facebook"
+      ? summary.platform
+      : "youtube";
 
   return (
     <View style={[styles.root, { backgroundColor: colors.bgPrimary }]}>

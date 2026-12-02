@@ -23,6 +23,7 @@ import type {
   PlaylistDetailsResponse,
   CorpusChatMessage,
   CorpusChatResponse,
+  VideoPlatform,
 } from "../types";
 import type {
   ReauthAudience,
@@ -1228,7 +1229,7 @@ export const historyApi = {
       channel: item.video_channel,
       duration: item.video_duration,
       platform: item.platform
-        ? (item.platform as "youtube" | "tiktok" | "text")
+        ? (item.platform as VideoPlatform)
         : item.video_url?.startsWith("text://")
           ? "text"
           : item.video_url?.includes("tiktok")

@@ -40,6 +40,18 @@ const PLATFORM_CONFIG: Record<
     bgColor: "rgba(37, 244, 238, 0.15)",
     borderColor: "rgba(37, 244, 238, 0.30)",
   },
+  instagram: {
+    label: "Instagram",
+    color: "#E1306C",
+    bgColor: "rgba(225, 48, 108, 0.15)",
+    borderColor: "rgba(225, 48, 108, 0.30)",
+  },
+  facebook: {
+    label: "Facebook",
+    color: "#1877F2",
+    bgColor: "rgba(24, 119, 242, 0.15)",
+    borderColor: "rgba(24, 119, 242, 0.30)",
+  },
   text: {
     label: "Texte",
     color: "#9ca3af",
@@ -94,6 +106,12 @@ const PlatformBadgeComponent: React.FC<PlatformBadgeProps> = ({
   // Pick the right image source or icon
   const isYoutube = platform === "youtube";
   const isText = platform === "text";
+  const metaIcon: keyof typeof Ionicons.glyphMap | null =
+    platform === "instagram"
+      ? "logo-instagram"
+      : platform === "facebook"
+        ? "logo-facebook"
+        : null;
   const imageSource = isYoutube
     ? YOUTUBE_ICON_RED
     : overlay
@@ -115,9 +133,9 @@ const PlatformBadgeComponent: React.FC<PlatformBadgeProps> = ({
         style,
       ]}
     >
-      {isText ? (
+      {isText || metaIcon ? (
         <Ionicons
-          name="document-text-outline"
+          name={metaIcon ?? "document-text-outline"}
           size={iconSize}
           color={overlay ? "#FFFFFF" : config.color}
         />

@@ -108,6 +108,16 @@ const CarouselItem = React.memo(({ item }: { item: AnalysisSummary }) => {
             <View style={styles.tiktokBadgeLarge}>
               <Text style={styles.tiktokBadgeText}>TikTok</Text>
             </View>
+          ) : item.platform === "instagram" || item.platform === "facebook" ? (
+            <Ionicons
+              name={
+                item.platform === "instagram"
+                  ? "logo-instagram"
+                  : "logo-facebook"
+              }
+              size={28}
+              color={colors.textMuted}
+            />
           ) : (
             <Ionicons
               name="play-circle-outline"

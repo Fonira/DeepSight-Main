@@ -68,7 +68,7 @@ export interface ConversationContentProps {
   /** Channel name optionnel. */
   channelName?: string;
   /** Plateforme de la vidéo. 'live' = Quick Call streaming non encore résolu. */
-  platform?: "youtube" | "tiktok" | "live";
+  platform?: "youtube" | "tiktok" | "instagram" | "facebook" | "live";
   /** Initial favorite state (UI optimistic toggle). */
   initialFavorite?: boolean;
   /** Hub tab : burger ouvre ConversationsDrawer. Si null/absent : pas de burger. */
@@ -216,7 +216,7 @@ export const ConversationContent: React.FC<ConversationContentProps> = ({
         : `${userMessageCount} question${userMessageCount > 1 ? "s" : ""}`;
 
   // Detect platform pour header (Live si Quick Call sans summary résolu)
-  const headerPlatform: "youtube" | "tiktok" | "live" =
+  const headerPlatform: NonNullable<ConversationContentProps["platform"]> =
     conv.streaming && !conv.summaryId ? "live" : platform;
 
   return (

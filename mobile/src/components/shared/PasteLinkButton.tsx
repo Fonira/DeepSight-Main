@@ -18,6 +18,7 @@ interface Labels {
   title: string;
   youtube: string;
   tiktok: string;
+  other: string;
   raw: string;
   empty: string;
   denied: string;
@@ -27,6 +28,7 @@ const LABELS_FR: Labels = {
   title: "Coller le lien",
   youtube: "Lien YouTube détecté",
   tiktok: "Lien TikTok détecté",
+  other: "Lien vidéo détecté",
   raw: "Pas un lien vidéo reconnu",
   empty: "Presse-papiers vide",
   denied: "Accès au presse-papiers refusé",
@@ -36,6 +38,7 @@ const LABELS_EN: Labels = {
   title: "Paste link",
   youtube: "YouTube link detected",
   tiktok: "TikTok link detected",
+  other: "Video link detected",
   raw: "Not a recognized video link",
   empty: "Clipboard is empty",
   denied: "Clipboard access denied",
@@ -93,7 +96,11 @@ export const PasteLinkButton: React.FC<PasteLinkButtonProps> = ({
     if (normalized) {
       onPaste(normalized.canonicalUrl);
       flashTooltip(
-        normalized.platform === "youtube" ? t.youtube : t.tiktok,
+        normalized.platform === "youtube"
+          ? t.youtube
+          : normalized.platform === "tiktok"
+            ? t.tiktok
+            : t.other,
         true,
       );
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(

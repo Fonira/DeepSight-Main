@@ -31,6 +31,7 @@ import { useAnalysisStore } from "@/stores/analysisStore";
 import { useLaunchAnalysis } from "@/hooks/useLaunchAnalysis";
 import { normalizeVideoUrl } from "@/utils/urlNormalizer";
 import { conversationRoute } from "@/utils/appRoutes";
+import { isMetaPlatform, platformDisplay } from "@/constants/platforms";
 import { getYouTubeThumbnail } from "@/utils/formatters";
 import { palette } from "@/theme/colors";
 
@@ -137,7 +138,7 @@ function describeError(err: unknown): ShareError {
       title: "Vidéo non prise en charge",
       message:
         message ??
-        "Ce lien ne correspond pas à une vidéo YouTube ou TikTok analysable.",
+        "Ce lien ne correspond pas à une vidéo YouTube, TikTok, Instagram ou Facebook analysable.",
       canRetry: false,
       canChat: false,
       showPlans: false,
@@ -176,10 +177,15 @@ export default function ShareTargetScreen() {
     [rawUrl],
   );
   const isTikTok = video?.platform === "tiktok";
-  const platformLabel = isTikTok ? "TikTok" : "YouTube";
-  const platformColor = isTikTok ? "#06b6d4" : "#FF0000";
+  const display = platformDisplay(video?.platform);
+  const platformLabel = display.label;
+  const platformColor = display.color;
+  // Pas de chat rapide pour Instagram et Facebook (l'API le refuse).
+  const quickChatAvailable = !isMetaPlatform(video?.platform);
   const thumbnailUri =
-    video && !isTikTok ? getYouTubeThumbnail(video.videoId, "high") : null;
+    video && video.platform === "youtube"
+      ? getYouTubeThumbnail(video.videoId, "high")
+      : null;
 
   const launchAnalysis = useLaunchAnalysis();
   const optionsHydrated = useAnalysisOptionsHydrated();
@@ -284,7 +290,7 @@ export default function ShareTargetScreen() {
         ) : (
           <View style={[styles.thumbnail, styles.thumbnailFallback]}>
             <Ionicons
-              name={isTikTok ? "musical-notes" : "logo-youtube"}
+              name={display.icon}
               size={36}
               color={platformColor}
             />
@@ -297,7 +303,7 @@ export default function ShareTargetScreen() {
           ]}
         >
           <Text style={[styles.platformBadgeText, { color: platformColor }]}>
-            {isTikTok ? "🎵" : "▶"} {platformLabel}
+            {platformLabel}
           </Text>
         </View>
       </View>
@@ -340,7 +346,7 @@ export default function ShareTargetScreen() {
               </Pressable>
             )}
 
-            {error.canChat && (
+            {error.canChat && quickChatAvailable && (
               <Pressable
                 onPress={() => void startQuickChat()}
                 style={({ pressed }) => [

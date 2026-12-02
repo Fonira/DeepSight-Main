@@ -31,6 +31,7 @@ import { useTabBarStore } from "@/stores/tabBarStore";
 import type { AnalysisSummary } from "@/types";
 import { AnalysisSkeleton } from "@/components/ui/SkeletonLoader";
 import { VideoPlayer } from "@/components/analysis/VideoPlayer";
+import { ExternalVideoLink } from "@/components/analysis/ExternalVideoLink";
 import { StreamingOverlay } from "@/components/analysis/StreamingOverlay";
 import { AnalysisContentDisplay } from "@/components/analysis/AnalysisContentDisplay";
 import { ActionBar } from "@/components/analysis/ActionBar";
@@ -774,13 +775,24 @@ function AnalysisDetailScreenInner() {
           thumbnail TikTok dispo) est gérée DANS VideoPlayer pour garantir un
           rendu null systématique si le contenu n'est pas affichable. */}
         {!isFullscreen && summary ? (
-          <VideoPlayer
-            videoId={summary.videoId}
-            title={summary.title}
-            scrollY={scrollY}
-            platform={summary.platform}
-            thumbnail={summary.thumbnail}
-          />
+          summary.platform === "instagram" ||
+          summary.platform === "facebook" ? (
+            // Pas de lecteur intégré pour Meta : lien vers la vidéo d'origine.
+            summary.video_url ? (
+              <ExternalVideoLink
+                platform={summary.platform}
+                url={summary.video_url}
+              />
+            ) : null
+          ) : (
+            <VideoPlayer
+              videoId={summary.videoId}
+              title={summary.title}
+              scrollY={scrollY}
+              platform={summary.platform}
+              thumbnail={summary.thumbnail}
+            />
+          )
         ) : null}
 
         {TabBar}
