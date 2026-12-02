@@ -11,8 +11,9 @@ _Version 3.0 — Mars 2026_
 > seulement). L'app est épurée : 4 onglets (Accueil · Bibliothèque · Tuteur ·
 > Profil), une analyse se lance en collant un lien ou depuis le bouton
 > « Partager » de YouTube, TikTok, Instagram ou Facebook, et elle continue en
-> arrière-plan (notification à la fin). Pas de recherche de vidéos dans l'app,
-> pas de Hub : les révisions (flashcards, quiz) vivent dans l'onglet Tuteur.
+> arrière-plan (notification à la fin). Pas de recherche de vidéos dans l'app
+> (seul un florilège Tournesol est proposé sur l'accueil), pas de Hub : les
+> révisions (flashcards, quiz, Tuteur de chaque vidéo) vivent dans l'onglet Tuteur.
 > Détails : `mobile/CLAUDE.md`.
 
 ```
@@ -36,7 +37,7 @@ Chaque requête API porte le header : `?platform=web|mobile|extension`
 ### Rôle de chaque plateforme
 
 - **Extension Chrome** : hameçon d'acquisition. Analyse + synthèse + chat compact + Quick Chat. Tout le reste → CTA "Ouvrir dans l'app". Ne pas bloquer, convertir.
-- **App Mobile** (produit principal depuis décembre 2026) : coller un lien ou partager une vidéo, lire l'analyse, discuter avec la vidéo (texte ou voix), réviser avec le Tuteur (flashcards, quiz, dialogue, Tuteur vocal). Features complexes (cartes mentales, playlists, débat) → absentes de l'UI.
+- **App Mobile** (produit principal depuis décembre 2026) : coller un lien ou partager une vidéo, lire l'analyse, discuter avec la vidéo (texte ou voix), réviser avec le Tuteur de chaque vidéo (flashcards, quiz, dialogue écrit ou oral), florilège Tournesol sur l'accueil. Features complexes (cartes mentales, playlists, débat) → absentes de l'UI.
 - **App Web** : plateforme complète. Playlists, recherche web, exports, gestion compte, Stripe, académique, mind maps. C'est là que se monétise.
 
 ---
@@ -812,7 +813,7 @@ export const GOOGLE_IOS_CLIENT_ID = "ios-client-id";
 | Export PDF      | ✅ Pro    | ✅ Pro | ❌ CTA         |
 | Web Search      | ✅ Pro+   | ❌ CTA | ❌ CTA         |
 | Academic Search | ✅        | ✅     | ❌             |
-| Tournesol       | ✅        | ❌     | ❌             |
+| Tournesol       | ✅        | ✅     | ❌             |
 | Recherche vidéo | ✅        | ❌     | ❌             |
 | Insta/Facebook  | ❌        | ✅     | ❌             |
 | History         | ✅        | ✅     | ✅ (local)     |

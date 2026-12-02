@@ -10,19 +10,24 @@ Déployé via EAS Build (App Store ascAppId: 6758403428 + Play Store).
 Depuis décembre 2026, l'app mobile est le **produit principal** (web et extension en maintenance).
 Principe : une app épurée. On analyse en collant un lien ou depuis le bouton « Partager » de
 YouTube, TikTok, Instagram ou Facebook ; l'analyse continue en arrière-plan ; on révise avec le Tuteur.
-Pas de recherche ni de recommandations de vidéos, pas de Hub. Features complexes (mind maps, playlists,
-debate) → absentes de l'UI.
+Pas de recherche de vidéos ni de Hub ; seule recommandation : le florilège Tournesol de l'accueil
+(`components/tournesol/TournesolRecommendations`, proxy `/api/tournesol/recommendations/raw`, requête
+authentifiée). Features complexes (mind maps, playlists, debate) → absentes de l'UI.
+
+Chaque écran a l'en-tête commun `components/navigation/AppHeader` : logo DeepSight en haut à gauche
+(retour à l'accueil, `utils/goHome`), flèche de retour sur les sous-pages, actions à droite
+(« Paramètres » sur l'accueil). Logos des plateformes : `components/brand/BrandLogos`.
 
 ### Navigation (4 onglets)
 
 | Route | Rôle |
 | --- | --- |
-| `(tabs)/index` | Accueil : coller un lien, « En cours », astuce Partager, récentes |
+| `(tabs)/index` | Accueil : logos, coller un lien, « En cours », florilège Tournesol, astuce Partager, récentes |
 | `(tabs)/library` | Bibliothèque : liste, filtres, recherche titres + contenu (recherche sémantique) |
-| `(tabs)/tutor` | Tuteur : stats, reprendre, Tuteur vocal (`knowledge_tutor`), vidéos à réviser |
-| `(tabs)/profile` | Profil (lien vers l'abonnement) |
-| `(tabs)/analysis/[id]` (cachée) | Analyse : Résumé · Sources · Visuel, barre « Pose une question » + micro |
-| `(tabs)/revise/[id]` (cachée) | Réviser une vidéo : flashcards, quiz, dialogue avec le Tuteur |
+| `(tabs)/tutor` | Tuteur : stats, reprendre, vidéos à réviser (le Tuteur part de l'analyse de chaque vidéo) |
+| `(tabs)/profile` | Profil et paramètres (lien vers l'abonnement) |
+| `(tabs)/analysis/[id]` (cachée) | Analyse : Résumé · Sources · Visuel, barre « Pose une question » + micro ; en lisant, la vidéo et les barres du bas se replient |
+| `(tabs)/revise/[id]` (cachée) | Réviser une vidéo : flashcards, quiz, Tuteur de la vidéo par écrit (dialogue) ou à l'oral (agent vocal `tutor`) |
 | `(tabs)/subscription` (cachée) | Abonnement (ouvert depuis Profil et les offres) |
 | `conversation` (modale) | Chat + appel vocal (`src/utils/appRoutes.ts` → `conversationRoute`) |
 | `share-target` (modale) | Arrivée d'un partage : lance l'analyse |
