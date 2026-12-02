@@ -7,9 +7,32 @@ Déployé via EAS Build (App Store ascAppId: 6758403428 + Play Store).
 
 ## Rôle stratégique
 
-L'app mobile est le **compagnon de rétention**. Révision en déplacement.
-Features : analyse vidéo, flashcards, quiz, chat rapide, Quick Chat, Tournesol, historique.
-Features complexes (mind maps, export, playlists, web search, debate) → absentes de l'UI ou CTA vers web.
+Depuis décembre 2026, l'app mobile est le **produit principal** (web et extension en maintenance).
+Principe : une app épurée. On analyse en collant un lien ou depuis le bouton « Partager » de
+YouTube, TikTok, Instagram ou Facebook ; l'analyse continue en arrière-plan ; on révise avec le Tuteur.
+Pas de recherche ni de recommandations de vidéos, pas de Hub. Features complexes (mind maps, playlists,
+debate) → absentes de l'UI.
+
+### Navigation (4 onglets)
+
+| Route | Rôle |
+| --- | --- |
+| `(tabs)/index` | Accueil : coller un lien, « En cours », astuce Partager, récentes |
+| `(tabs)/library` | Bibliothèque : liste, filtres, recherche titres + contenu (recherche sémantique) |
+| `(tabs)/tutor` | Tuteur : stats, reprendre, Tuteur vocal (`knowledge_tutor`), vidéos à réviser |
+| `(tabs)/profile` | Profil (lien vers l'abonnement) |
+| `(tabs)/analysis/[id]` (cachée) | Analyse : Résumé · Sources · Visuel, barre « Pose une question » + micro |
+| `(tabs)/revise/[id]` (cachée) | Réviser une vidéo : flashcards, quiz, dialogue avec le Tuteur |
+| `(tabs)/subscription` (cachée) | Abonnement (ouvert depuis Profil et les offres) |
+| `conversation` (modale) | Chat + appel vocal (`src/utils/appRoutes.ts` → `conversationRoute`) |
+| `share-target` (modale) | Arrivée d'un partage : lance l'analyse |
+
+### Analyse en arrière-plan
+
+`useLaunchAnalysis` lance l'analyse et l'inscrit dans `stores/analysisTasksStore` (persisté).
+`components/analysis/AnalysisTaskRunner` (monté à la racine) suit chaque tâche avec `statusPoller`
+au premier plan ; le serveur envoie une notification push à la fin (`useNotificationNavigation`
+ouvre l'analyse au tap). L'écran de progression (`StreamingOverlay`) ne fait plus de polling.
 
 ## Structure
 
