@@ -1,9 +1,16 @@
 import React, { useCallback, useRef, useState } from "react";
-import { View, Text, Pressable, StatusBar, StyleSheet } from "react-native";
+import {
+  View,
+  Text,
+  Pressable,
+  StatusBar,
+  StyleSheet,
+  Alert,
+} from "react-native";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTabBarFootprint } from "@/hooks/useTabBarFootprint";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -15,11 +22,11 @@ import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize } from "@/theme/typography";
 import { palette } from "@/theme/colors";
 import { springs } from "@/theme/animations";
-import { videoApi, historyApi } from "@/services/api";
-import { resetCircuitBreaker } from "@/services/RetryService";
+import { videoApi } from "@/services/api";
 import { OfflineCache, CachePriority } from "@/services/OfflineCache";
 import { useIsOffline } from "@/hooks/useNetworkStatus";
-import { useAnalysisStore } from "@/stores/analysisStore";
+import { useAnalysisTasksStore, selectTask } from "@/stores/analysisTasksStore";
+import { useLaunchAnalysis } from "@/hooks/useLaunchAnalysis";
 import { useTabBarStore } from "@/stores/tabBarStore";
 import type { AnalysisSummary } from "@/types";
 import { AnalysisSkeleton } from "@/components/ui/SkeletonLoader";
@@ -117,13 +124,18 @@ function AnalysisDetailScreenInner() {
     highlight?: string;
   }>();
   const router = useRouter();
-  const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
   const tabBarFootprint = useTabBarFootprint();
   const { colors, isDark } = useTheme();
-  const storeStatus = useAnalysisStore((s) => s.status);
-  const streamingText = useAnalysisStore((s) => s.streamingText);
-  const resetAnalysis = useAnalysisStore((s) => s.resetAnalysis);
+  // `id` est soit un task_id (analyse lancée depuis l'app, suivie par
+  // AnalysisTaskRunner), soit un summary_id (bibliothèque, notification…).
+  const task = useAnalysisTasksStore(
+    useCallback((state) => selectTask(state, id), [id]),
+  );
+  const setViewing = useAnalysisTasksStore((s) => s.setViewing);
+  const markSeen = useAnalysisTasksStore((s) => s.markSeen);
+  const removeTask = useAnalysisTasksStore((s) => s.removeTask);
+  const launchAnalysis = useLaunchAnalysis();
   const isOffline = useIsOffline();
 
   const initialTabIndex = Math.min(
@@ -131,12 +143,6 @@ function AnalysisDetailScreenInner() {
     TAB_COUNT - 1,
   );
 
-  // Track whether we started from a new analysis (id = task_id) or library (id = summary_id).
-  // Refs are stable and evaluated once on mount — store.status is 'processing'/'pending' only
-  // when the user just submitted a new analysis.
-  const startedStreaming = useRef(
-    storeStatus === "processing" || storeStatus === "pending",
-  );
   const [activeTab, setActiveTab] = useState(initialTabIndex);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isExportVisible, setIsExportVisible] = useState(false);
@@ -147,38 +153,50 @@ function AnalysisDetailScreenInner() {
   const { plan } = usePlan();
   const { language } = useLanguage();
 
-  const [resolvedSummaryId, setResolvedSummaryId] = useState<string | null>(
-    null,
+  // Overlay de progression : visible pendant l'analyse, puis le temps de
+  // l'animation de fin. Une analyse déjà terminée à l'ouverture s'affiche
+  // directement.
+  const [overlayDone, setOverlayDone] = useState(
+    () => task?.status === "completed",
   );
-  const [summaryNotFound, setSummaryNotFound] = useState(false);
-
-  // Reset local state when the route param `id` changes (navigating to a different analysis).
-  // Without this, resolvedSummaryId from the previous analysis persists and effectiveId
-  // keeps pointing to the old summary → user is "stuck" on the previous analysis.
   const prevIdRef = useRef(id);
   React.useEffect(() => {
     if (id !== prevIdRef.current) {
       prevIdRef.current = id;
-      setResolvedSummaryId(null);
+      setOverlayDone(
+        selectTask(useAnalysisTasksStore.getState(), id)?.status ===
+          "completed",
+      );
       setIsFullscreen(false);
-      startedStreaming.current =
-        storeStatus === "processing" || storeStatus === "pending";
     }
-  }, [id, storeStatus]);
+  }, [id]);
 
-  // If we started from a new analysis (task_id navigation), NEVER use id directly
-  // as summary_id — wait until resolvedSummaryId is set by handleStreamingComplete.
-  // If we came from the library (id = summary_id), use id directly.
-  const effectiveId =
-    resolvedSummaryId ?? (!startedStreaming.current ? id : null);
+  const isProcessing = task?.status === "running";
+  const effectiveId = task
+    ? task.status === "completed"
+      ? (task.summaryId ?? null)
+      : null
+    : (id ?? null);
+  const showStreamingOverlay =
+    !!task &&
+    (task.status === "running" ||
+      task.status === "failed" ||
+      (task.status === "completed" && !overlayDone));
+  // Terminée sans summary_id retrouvé (rare) : l'analyse est dans la bibliothèque.
+  const summaryNotFound = task?.status === "completed" && !task.summaryId;
+  const canFetchSummary = !!effectiveId;
 
-  const isProcessing =
-    storeStatus === "processing" || storeStatus === "pending";
-  const isStreaming = storeStatus === "streaming";
-  // En mode "failed", on garde l'overlay visible pour ne pas déclencher le query avec le task_id
-  const showStreamingOverlay = isProcessing || storeStatus === "failed";
-  const canFetchSummary =
-    !!effectiveId && !isProcessing && storeStatus !== "failed";
+  // Pas de toast « Analyse prête » pour l'analyse affichée ; ouverte = vue.
+  useFocusEffect(
+    useCallback(() => {
+      if (!id) return undefined;
+      setViewing(id);
+      return () => setViewing(null);
+    }, [id, setViewing]),
+  );
+  React.useEffect(() => {
+    if (task?.status === "completed" && id) markSeen(id);
+  }, [task?.status, id, markSeen]);
 
   const {
     data: summary,
@@ -228,7 +246,6 @@ function AnalysisDetailScreenInner() {
   }, [summary]);
 
   const handleBack = useCallback(() => {
-    resetAnalysis();
     if (backTo === "library") {
       router.replace("/(tabs)/library");
     } else if (backTo === "tutor") {
@@ -238,13 +255,12 @@ function AnalysisDetailScreenInner() {
     } else {
       router.back();
     }
-  }, [router, resetAnalysis, backTo]);
+  }, [router, backTo]);
 
   /** Lance une nouvelle analyse depuis l'accueil */
   const handleNewAnalysis = useCallback(() => {
-    resetAnalysis();
     router.replace("/(tabs)");
-  }, [router, resetAnalysis]);
+  }, [router]);
 
   const handleTabPress = useCallback(
     (index: number) => {
@@ -254,6 +270,12 @@ function AnalysisDetailScreenInner() {
     [tabIndicatorX],
   );
 
+  /** Quitter l'écran : l'analyse continue (suivi global + push à la fin). */
+  const handleBackground = useCallback(() => {
+    if (router.canGoBack()) router.back();
+    else router.replace("/(tabs)");
+  }, [router]);
+
   const handleCancelAnalysis = useCallback(async () => {
     // Notify backend to stop processing
     if (id) {
@@ -262,53 +284,36 @@ function AnalysisDetailScreenInner() {
       } catch (err) {
         if (__DEV__) console.warn("[CANCEL] Error cancelling task:", err);
       }
+      removeTask(id);
     }
-    resetAnalysis();
-    router.back();
-  }, [resetAnalysis, router, id]);
+    handleBackground();
+  }, [removeTask, handleBackground, id]);
 
-  const handleStreamingComplete = useCallback(
-    async (summaryId?: string) => {
-      // Normalize: backend may send integer (number) or string
-      const sid =
-        summaryId != null && summaryId !== "" ? String(summaryId) : null;
+  /** Relance l'analyse après un échec (nouvelle tâche, même vidéo). */
+  const handleRetryAnalysis = useCallback(async () => {
+    if (!task) return;
+    try {
+      const newTaskId = await launchAnalysis({
+        url: task.url,
+        platform: task.platform,
+        thumbnail: task.thumbnail,
+      });
+      removeTask(task.taskId);
+      router.replace({
+        pathname: "/(tabs)/analysis/[id]",
+        params: { id: newTaskId },
+      });
+    } catch (err) {
+      Alert.alert(
+        "L'analyse n'a pas démarré",
+        err instanceof Error ? err.message : "Réessaie dans un instant.",
+      );
+    }
+  }, [task, launchAnalysis, removeTask, router]);
 
-      if (sid) {
-        // Reset circuit breaker for this endpoint — previous failed attempts (if any)
-        // during analysis must not block the first legitimate fetch.
-        resetCircuitBreaker(`/api/videos/summary/${sid}`);
-        setResolvedSummaryId(sid);
-        resetAnalysis();
-        queryClient.invalidateQueries({ queryKey: ["summary"] });
-      } else {
-        // Backend did not return summary_id (edge case) — poll history to find latest.
-        // Reset store first so the overlay closes, then resolve the id.
-        resetAnalysis();
-        let foundId: string | null = null;
-        for (let attempt = 0; attempt < 4; attempt++) {
-          await new Promise<void>((r) => setTimeout(r, 1500 * (attempt + 1)));
-          try {
-            const hist = await historyApi.getHistory(1, 1);
-            const latestId = hist.items[0]?.id;
-            if (latestId) {
-              foundId = latestId;
-              break;
-            }
-          } catch {
-            /* silent — retry */
-          }
-        }
-        if (foundId) {
-          resetCircuitBreaker(`/api/videos/summary/${foundId}`);
-          setResolvedSummaryId(foundId);
-        } else {
-          setSummaryNotFound(true);
-        }
-        queryClient.invalidateQueries({ queryKey: ["summary"] });
-      }
-    },
-    [resetAnalysis, queryClient],
-  );
+  const handleOverlayComplete = useCallback(() => {
+    setOverlayDone(true);
+  }, []);
 
   const handleToggleFullscreen = useCallback(() => {
     setIsFullscreen((prev) => !prev);
@@ -387,7 +392,7 @@ function AnalysisDetailScreenInner() {
     </View>
   );
 
-  const effectiveSummaryIdStr = resolvedSummaryId || (id as string) || "";
+  const effectiveSummaryIdStr = effectiveId ?? "";
   const canExport = !!summary && !isProcessing;
   const sourcesEnabled = !!summary && !!effectiveSummaryIdStr;
 
@@ -403,8 +408,6 @@ function AnalysisDetailScreenInner() {
         <View style={styles.page}>
           <AnalysisContentDisplay
             content={summary?.content}
-            isStreaming={isStreaming}
-            streamingText={streamingText}
             isLoading={isLoading && canFetchSummary}
             error={error && !isProcessing ? "Erreur de chargement" : null}
             onRetry={() => refetch()}
@@ -558,7 +561,7 @@ function AnalysisDetailScreenInner() {
   }
 
   // Error state
-  if (error && !isProcessing && storeStatus !== "failed" && !summary) {
+  if (error && !task && !summary) {
     const isOfflineNoCache =
       isOffline || (error as Error)?.message === "OFFLINE_NO_CACHE";
     return (
@@ -648,11 +651,16 @@ function AnalysisDetailScreenInner() {
         <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
 
         {/* Streaming Overlay */}
-        {showStreamingOverlay && id && (
+        {showStreamingOverlay && task && (
           <StreamingOverlay
-            taskId={id}
+            progress={task.progress}
+            status={task.status}
+            errorMessage={task.error}
+            onComplete={handleOverlayComplete}
+            onBackground={handleBackground}
             onCancel={handleCancelAnalysis}
-            onComplete={handleStreamingComplete}
+            onRetry={handleRetryAnalysis}
+            bottomInset={tabBarFootprint}
           />
         )}
 

@@ -23,8 +23,7 @@ import { router } from "expo-router";
 import NetInfo from "@react-native-community/netinfo";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useLanguage } from "@/contexts/LanguageContext";
-import { useAnalysisStore } from "@/stores/analysisStore";
-import { videoApi } from "@/services/api";
+import { useLaunchAnalysis } from "@/hooks/useLaunchAnalysis";
 import { normalizeVideoUrl } from "@/utils/urlNormalizer";
 import { getYouTubeThumbnail } from "@/utils/formatters";
 import { supportedPlatformsText } from "@/constants/platforms";
@@ -42,8 +41,7 @@ const HINT_MIN_LENGTH = 8;
 export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
   const { colors } = useTheme();
   const { tr } = useLanguage();
-  const options = useAnalysisStore((s) => s.options);
-  const startAnalysisAction = useAnalysisStore((s) => s.startAnalysis);
+  const launchAnalysis = useLaunchAnalysis();
   const inputRef = useRef<TextInput>(null);
 
   const [url, setUrl] = useState("");
@@ -114,17 +112,13 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
     setError(null);
 
     try {
-      const response = await videoApi.analyze({
+      // Suivie en arrière-plan : l'utilisateur peut quitter l'écran de
+      // progression, l'analyse continue.
+      const taskId = await launchAnalysis({
         url: video.canonicalUrl,
-        mode: options.mode,
-        language: options.language,
-        category: "auto",
+        platform: video.platform,
+        thumbnail: thumbnailUri ?? undefined,
       });
-
-      const taskId = response.task_id;
-      if (!taskId) throw new Error("Pas de task_id retourné");
-
-      startAnalysisAction(taskId);
       setUrl("");
       router.push({
         pathname: "/(tabs)/analysis/[id]",
@@ -139,7 +133,7 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
     } finally {
       setIsAnalyzing(false);
     }
-  }, [video, isAnalyzing, options, startAnalysisAction, tr]);
+  }, [video, isAnalyzing, launchAnalysis, thumbnailUri, tr]);
 
   const canAnalyze = isValid && !isAnalyzing;
   const platformsText = supportedPlatformsText(tr);

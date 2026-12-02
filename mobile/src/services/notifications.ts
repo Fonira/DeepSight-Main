@@ -7,6 +7,8 @@ import * as Notifications from "expo-notifications";
 import * as Device from "expo-device";
 import { Platform } from "react-native";
 import Constants from "expo-constants";
+import { isAnalysisNotification } from "../utils/notificationRoutes";
+import { useAnalysisTasksStore } from "../stores/analysisTasksStore";
 
 // Expo Go doesn't support remote push notifications (SDK 53+)
 const IS_EXPO_GO = Constants.appOwnership === "expo";
@@ -30,15 +32,25 @@ export interface NotificationPayload {
   data?: Record<string, unknown>;
 }
 
-// Configure notification handler
+// Configure notification handler (appelé seulement quand l'app est ouverte).
+// Fin d'une analyse suivie par l'app : le toast « Analyse prête — Voir »
+// d'AnalysisTaskRunner suffit, pas de bannière système en double.
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowAlert: true,
-    shouldPlaySound: true,
-    shouldSetBadge: true,
-    shouldShowBanner: true,
-    shouldShowList: true,
-  }),
+  handleNotification: async (notification) => {
+    const data = notification.request.content.data as
+      | Record<string, unknown>
+      | undefined;
+    const inApp =
+      isAnalysisNotification(data) &&
+      useAnalysisTasksStore.getState().tasks.length > 0;
+    return {
+      shouldShowAlert: !inApp,
+      shouldPlaySound: !inApp,
+      shouldSetBadge: !inApp,
+      shouldShowBanner: !inApp,
+      shouldShowList: true,
+    };
+  },
 });
 
 /**

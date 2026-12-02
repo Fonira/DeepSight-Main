@@ -28,6 +28,7 @@ import * as Haptics from "expo-haptics";
 
 import { videoApi, ApiError } from "@/services/api";
 import { useAnalysisStore } from "@/stores/analysisStore";
+import { useLaunchAnalysis } from "@/hooks/useLaunchAnalysis";
 import { normalizeVideoUrl } from "@/utils/urlNormalizer";
 import { conversationRoute } from "@/utils/appRoutes";
 import { getYouTubeThumbnail } from "@/utils/formatters";
@@ -180,7 +181,7 @@ export default function ShareTargetScreen() {
   const thumbnailUri =
     video && !isTikTok ? getYouTubeThumbnail(video.videoId, "high") : null;
 
-  const startAnalysisAction = useAnalysisStore((s) => s.startAnalysis);
+  const launchAnalysis = useLaunchAnalysis();
   const optionsHydrated = useAnalysisOptionsHydrated();
 
   const [phase, setPhase] = useState<Phase>("starting");
@@ -192,21 +193,18 @@ export default function ShareTargetScreen() {
     if (!video) return;
     setPhase("starting");
     setError(null);
-    const { options } = useAnalysisStore.getState();
     try {
-      const response = await videoApi.analyze({
+      // Suivie en arrière-plan : on peut revenir dans l'app vidéo, l'analyse
+      // continue et une notification prévient à la fin.
+      const taskId = await launchAnalysis({
         url: video.canonicalUrl,
-        mode: options.mode,
-        language: options.language,
-        category: "auto",
+        platform: video.platform,
+        thumbnail: thumbnailUri ?? undefined,
       });
-      const taskId = response.task_id;
-      if (!taskId) throw new Error("Pas de task_id retourné.");
       if (closed.current) return;
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
         () => {},
       );
-      startAnalysisAction(taskId);
       router.replace({
         pathname: "/(tabs)/analysis/[id]",
         params: { id: taskId },
@@ -219,7 +217,7 @@ export default function ShareTargetScreen() {
       setError(describeError(err));
       setPhase("error");
     }
-  }, [video, router, startAnalysisAction]);
+  }, [video, router, launchAnalysis, thumbnailUri]);
 
   const startQuickChat = useCallback(async () => {
     if (!video) return;
@@ -313,8 +311,8 @@ export default function ShareTargetScreen() {
               : "Lancement de l'analyse…"}
           </Text>
           <Text style={styles.statusSub}>
-            Tu peux revenir sur {platformLabel} : l'analyse continue et reste
-            dans ta bibliothèque.
+            Tu peux revenir sur {platformLabel} : l'analyse continue en
+            arrière-plan et t'attendra dans ta bibliothèque.
           </Text>
         </View>
       ) : (

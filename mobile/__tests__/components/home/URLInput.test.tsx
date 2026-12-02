@@ -10,7 +10,6 @@ import React from "react";
 import { render, fireEvent, waitFor } from "@testing-library/react-native";
 import * as Clipboard from "expo-clipboard";
 import { URLInput } from "../../../src/components/home/URLInput";
-import { videoApi } from "../../../src/services/api";
 
 const mockPush = jest.fn();
 jest.mock("expo-router", () => ({
@@ -21,8 +20,9 @@ jest.mock("@react-native-community/netinfo", () => ({
   fetch: jest.fn().mockResolvedValue({ isConnected: true }),
 }));
 
-jest.mock("../../../src/services/api", () => ({
-  videoApi: { analyze: jest.fn() },
+const mockLaunch = jest.fn();
+jest.mock("../../../src/hooks/useLaunchAnalysis", () => ({
+  useLaunchAnalysis: () => mockLaunch,
 }));
 
 jest.mock("../../../src/contexts/ThemeContext", () => ({
@@ -46,15 +46,6 @@ jest.mock("../../../src/contexts/LanguageContext", () => ({
   useLanguage: () => ({ tr: (fr: string) => fr }),
 }));
 
-const mockStartAnalysis = jest.fn();
-jest.mock("../../../src/stores/analysisStore", () => ({
-  useAnalysisStore: (selector: (s: unknown) => unknown) =>
-    selector({
-      options: { mode: "standard", language: "fr" },
-      startAnalysis: mockStartAnalysis,
-    }),
-}));
-
 const clipboard = Clipboard as unknown as {
   hasStringAsync: jest.Mock;
   getStringAsync: jest.Mock;
@@ -68,7 +59,7 @@ describe("URLInput", () => {
   });
 
   it("lance l'analyse avec l'URL canonique d'un lien YouTube", async () => {
-    (videoApi.analyze as jest.Mock).mockResolvedValueOnce({ task_id: "t1" });
+    mockLaunch.mockResolvedValueOnce("t1");
     const { getByTestId } = render(<URLInput onOptionsPress={jest.fn()} />);
 
     fireEvent.changeText(
@@ -77,11 +68,11 @@ describe("URLInput", () => {
     );
     fireEvent.press(getByTestId("url-input-analyze"));
 
-    await waitFor(() => expect(videoApi.analyze).toHaveBeenCalledTimes(1));
-    const payload = (videoApi.analyze as jest.Mock).mock.calls[0][0];
+    await waitFor(() => expect(mockLaunch).toHaveBeenCalledTimes(1));
+    const payload = mockLaunch.mock.calls[0][0];
     expect(payload.url).toContain("dQw4w9WgXcQ");
     expect(payload.url).not.toContain("tracking123");
-    expect(mockStartAnalysis).toHaveBeenCalledWith("t1");
+    expect(payload.platform).toBe("youtube");
     expect(mockPush).toHaveBeenCalledWith({
       pathname: "/(tabs)/analysis/[id]",
       params: { id: "t1" },
@@ -98,7 +89,7 @@ describe("URLInput", () => {
 
     expect(getByTestId("url-input-unsupported")).toBeTruthy();
     fireEvent.press(getByTestId("url-input-analyze"));
-    expect(videoApi.analyze).not.toHaveBeenCalled();
+    expect(mockLaunch).not.toHaveBeenCalled();
   });
 
   it("ne lit le presse-papier qu'à l'appui sur Coller", async () => {

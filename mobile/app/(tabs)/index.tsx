@@ -31,6 +31,8 @@ import { CreditBar } from "@/components/home/CreditBar";
 import { RecentCarousel } from "@/components/home/RecentCarousel";
 import { OptionsSheet } from "@/components/home/OptionsSheet";
 import { ShareTipCard } from "@/components/home/ShareTipCard";
+import { ActiveAnalyses } from "@/components/home/ActiveAnalyses";
+import { useAnalysisTasksStore } from "@/stores/analysisTasksStore";
 import { DoodleBackground } from "@/components/ui/DoodleBackground";
 import { supportedPlatformsText } from "@/constants/platforms";
 import type { AnalysisSummary } from "@/types";
@@ -87,6 +89,17 @@ export default function HomeScreen() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Une analyse suivie en arrière-plan vient de se terminer : elle rejoint
+  // les récentes.
+  const completedCount = useAnalysisTasksStore(
+    (s) => s.tasks.filter((t) => t.status === "completed").length,
+  );
+  const lastCompletedCount = useRef(completedCount);
+  useEffect(() => {
+    if (completedCount > lastCompletedCount.current) loadData();
+    lastCompletedCount.current = completedCount;
+  }, [completedCount, loadData]);
 
   const handleRefresh = useCallback(() => {
     setRefreshing(true);
@@ -148,6 +161,10 @@ export default function HomeScreen() {
         <URLInput onOptionsPress={handleOptionsPress} />
 
         <CreditBar />
+
+        <View style={styles.sectionSpacing}>
+          <ActiveAnalyses />
+        </View>
 
         <View style={styles.sectionSpacing}>
           <ShareTipCard />

@@ -15,7 +15,9 @@ import { PlanProvider } from "../src/contexts/PlanContext";
 import { LanguageProvider } from "../src/contexts/LanguageContext";
 import { ErrorProvider } from "../src/contexts/ErrorContext";
 import { OfflineProvider } from "../src/contexts/OfflineContext";
-import { BackgroundAnalysisProvider } from "../src/contexts/BackgroundAnalysisContext";
+import { ToastProvider } from "../src/components/ui/Toast";
+import { AnalysisTaskRunner } from "../src/components/analysis/AnalysisTaskRunner";
+import { useNotificationNavigation } from "../src/hooks/useNotificationNavigation";
 // Avant le SDK ElevenLabs : il décode le JWT LiveKit (base64url) avec atob.
 // Doit rester avant l'import de VoiceProvider, qui charge le SDK.
 import "../src/polyfills/atobBase64Url";
@@ -166,13 +168,13 @@ export default function RootLayout() {
                     <AuthProvider>
                       <OfflineProvider>
                         <PlanProvider>
-                          <BackgroundAnalysisProvider>
-                            <VoiceProvider>
-                              <TTSProvider>
+                          <VoiceProvider>
+                            <TTSProvider>
+                              <ToastProvider>
                                 <RootNavigator />
-                              </TTSProvider>
-                            </VoiceProvider>
-                          </BackgroundAnalysisProvider>
+                              </ToastProvider>
+                            </TTSProvider>
+                          </VoiceProvider>
                         </PlanProvider>
                       </OfflineProvider>
                     </AuthProvider>
@@ -199,6 +201,9 @@ function RootNavigator() {
   // ping /api/auth/me pour valider la session JWT. Si 401, forceLogout() clear
   // les tokens et RootNavigator redirige automatiquement vers /(auth).
   useAuthResumeHandler({ isAuthenticated, forceLogout });
+
+  // Toucher la notification « Analyse terminée » ouvre l'analyse.
+  useNotificationNavigation(isAuthenticated && !isLoading);
 
   useEffect(() => {
     if (isLoading) return;
@@ -231,6 +236,8 @@ function RootNavigator() {
   return (
     <View style={rootStyles.root}>
       <StatusBar style="light" backgroundColor={darkColors.bgPrimary} />
+      {/* Suit les analyses lancées, où que soit l'utilisateur. */}
+      {isAuthenticated ? <AnalysisTaskRunner /> : null}
       {/*
         DismissKeyboardView wraps the navigator so any tap that reaches the
         background (i.e. not absorbed by an interactive child) dismisses the
