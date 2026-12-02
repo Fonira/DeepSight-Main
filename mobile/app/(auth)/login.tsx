@@ -25,11 +25,12 @@ import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize, textStyles } from "@/theme/typography";
 import { palette } from "@/theme/colors";
 import { DoodleBackground } from "@/components/ui/DoodleBackground";
+import { PlatformLogoRow, PoweredByRow } from "@/components/brand/BrandLogos";
 import { TwoFactorStep } from "@/components/auth/TwoFactorStep";
 
 export default function LoginScreen() {
   const router = useRouter();
-  const { colors, isDark } = useTheme();
+  const { colors } = useTheme();
   const {
     login: contextLogin,
     pendingMfaToken,
@@ -132,58 +133,13 @@ export default function LoginScreen() {
             Connexion
           </Text>
           <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-            Analysez vos vidéos YouTube & TikTok en profondeur
+            Analysez vos vidéos YouTube, TikTok, Instagram et Facebook en
+            profondeur
           </Text>
 
-          {/* Platform logos — YouTube & TikTok prominent */}
-          <View style={styles.platformLogos}>
-            <Image
-              source={
-                isDark
-                  ? require("@/assets/platforms/youtube-logo-white.png")
-                  : require("@/assets/platforms/youtube-logo-dark.png")
-              }
-              style={styles.platformLogoYt}
-              resizeMode="contain"
-            />
-            <View
-              style={[
-                styles.platformDivider,
-                { backgroundColor: colors.border },
-              ]}
-            />
-            <Image
-              source={
-                isDark
-                  ? require("@/assets/platforms/tiktok-logo-white.png")
-                  : require("@/assets/platforms/tiktok-logo-black.png")
-              }
-              style={styles.platformLogoTk}
-              resizeMode="contain"
-            />
-          </View>
-          {/* Mistral + Tournesol — separate row, smaller */}
-          <View style={styles.poweredRow}>
-            <Text style={[styles.poweredText, { color: colors.textMuted }]}>
-              Propulsé par
-            </Text>
-            <Image
-              source={require("@/assets/platforms/mistral-logo-white.png")}
-              style={[styles.mistralLogo, !isDark && { tintColor: "#1a1a2e" }]}
-              resizeMode="contain"
-            />
-            <View
-              style={[styles.poweredSep, { backgroundColor: colors.border }]}
-            />
-            <Image
-              source={require("@/assets/platforms/tournesol-logo.png")}
-              style={styles.tournesolLogo}
-              resizeMode="contain"
-            />
-            <Text style={[styles.tournesolLabel, { color: colors.textMuted }]}>
-              Tournesol
-            </Text>
-          </View>
+          {/* Plateformes analysées, puis « Propulsé par » Mistral · Tournesol */}
+          <PlatformLogoRow style={styles.platformLogos} />
+          <PoweredByRow style={styles.poweredRow} />
 
           {/* Double authentification : saisie du code après le mot de passe */}
           {pendingMfaToken ? (
@@ -305,56 +261,11 @@ const styles = StyleSheet.create({
     marginBottom: sp["3xl"],
   },
   platformLogos: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: sp.lg,
     marginBottom: sp.lg,
-    opacity: 0.9,
   },
   poweredRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: sp.sm,
     marginBottom: sp.xl,
-    opacity: 0.5,
-  },
-  poweredText: {
-    fontFamily: fontFamily.body,
-    fontSize: fontSize.xs,
-    textTransform: "uppercase",
-    letterSpacing: 1,
-  },
-  mistralLogo: {
-    height: 18,
-    width: 70,
-  },
-  poweredSep: {
-    width: 1,
-    height: 14,
-    opacity: 0.3,
-  },
-  tournesolLogo: {
-    width: 18,
-    height: 18,
-  },
-  tournesolLabel: {
-    fontFamily: fontFamily.body,
-    fontSize: fontSize.xs,
-  },
-  platformLogoYt: {
-    height: 28,
-    width: 120,
-  },
-  platformLogoTk: {
-    height: 28,
-    width: 105,
-  },
-  platformDivider: {
-    width: 1,
-    height: 20,
-    opacity: 0.3,
+    opacity: 0.6,
   },
   form: {
     gap: 0,

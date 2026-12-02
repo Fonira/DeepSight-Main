@@ -13,6 +13,11 @@ jest.mock("expo-router", () => ({
 
 jest.mock("@expo/vector-icons", () => ({ Ionicons: "Ionicons" }));
 
+// Logos des plateformes (BrandLogos) : libellés FR.
+jest.mock("@/contexts/LanguageContext", () => ({
+  useLanguage: () => ({ language: "fr", tr: (fr: string) => fr }),
+}));
+
 jest.mock("@/components/ui/DoodleBackground", () => ({
   DoodleBackground: () => null,
 }));
