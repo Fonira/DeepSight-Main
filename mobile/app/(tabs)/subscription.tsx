@@ -27,6 +27,7 @@ import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 
+import { AppHeader } from "@/components/navigation/AppHeader";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { billingApi, type BillingCycle } from "@/services/api";
@@ -450,36 +451,26 @@ export default function SubscriptionScreen() {
   return (
     <View style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
       <DoodleBackground variant="default" density="low" />
+      <AppHeader
+        showBack
+        onBack={() => {
+          if (router.canGoBack()) router.back();
+          else router.replace("/(tabs)/profile");
+        }}
+        title={tr("Abonnement", "Subscription")}
+      />
 
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={[
           styles.scrollContent,
           {
-            paddingTop: insets.top + sp.lg,
+            paddingTop: sp.sm,
             paddingBottom: 90 + Math.max(insets.bottom, sp.sm),
           },
         ]}
         showsVerticalScrollIndicator={false}
       >
-        {/* ── Header ── (écran ouvert depuis Profil ou une offre) */}
-        <View style={styles.headerRow}>
-          <Pressable
-            onPress={() => {
-              if (router.canGoBack()) router.back();
-              else router.replace("/(tabs)/profile");
-            }}
-            hitSlop={12}
-            style={styles.backButton}
-            accessibilityRole="button"
-            accessibilityLabel="Retour"
-          >
-            <Ionicons name="arrow-back" size={24} color={colors.textPrimary} />
-          </Pressable>
-          <Text style={[styles.title, { color: colors.textPrimary }]}>
-            Abonnement
-          </Text>
-        </View>
         <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
           🇫🇷 IA 100% Française — Propulsé par Mistral AI
         </Text>

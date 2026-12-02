@@ -32,11 +32,14 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
+import { Image } from "expo-image";
 import { useTheme } from "../../contexts/ThemeContext";
 import { VoiceQuotaBadge } from "../voice/VoiceQuotaBadge";
 import { sp, borderRadius } from "../../theme/spacing";
 import { fontFamily, fontSize } from "../../theme/typography";
 import { haptics } from "../../utils/haptics";
+
+const DEEPSIGHT_LOGO = require("../../../assets/images/deepsight-logo.png");
 
 type Platform_ = "youtube" | "tiktok" | "instagram" | "facebook" | "live";
 
@@ -49,8 +52,10 @@ interface ConversationHeaderProps {
   onOpenAddon: () => void;
   /** Hub tab : burger ouvre ConversationsDrawer. Si null/absent : pas de burger. */
   onMenuPress?: () => void;
-  /** Modal mode : close button. Si null/absent : pas de close. */
+  /** Route modale : flèche de retour (page précédente). Absent : pas de retour. */
   onClose?: () => void;
+  /** Logo DeepSight : retour à l'accueil. Absent : pas de logo. */
+  onHome?: () => void;
 }
 
 const platformBadge = (p: Platform_) => {
@@ -73,6 +78,7 @@ export const ConversationHeader: React.FC<ConversationHeaderProps> = ({
   onOpenAddon,
   onMenuPress,
   onClose,
+  onHome,
 }) => {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
@@ -118,6 +124,11 @@ export const ConversationHeader: React.FC<ConversationHeaderProps> = ({
     onClose?.();
   };
 
+  const handleHome = () => {
+    haptics.light();
+    onHome?.();
+  };
+
   const handleMenu = () => {
     haptics.light();
     onMenuPress?.();
@@ -152,6 +163,38 @@ export const ConversationHeader: React.FC<ConversationHeaderProps> = ({
         },
       ]}
     >
+      {onClose ? (
+        <Animated.View style={closeStyle}>
+          <Pressable
+            onPress={handleClose}
+            onPressIn={handleClosePressIn}
+            onPressOut={handleClosePressOut}
+            hitSlop={12}
+            testID="header-close"
+            style={styles.backBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Retour"
+          >
+            <Ionicons name="arrow-back" size={24} color={colors.textPrimary} />
+          </Pressable>
+        </Animated.View>
+      ) : null}
+      {onHome ? (
+        <Pressable
+          onPress={handleHome}
+          hitSlop={8}
+          testID="header-logo"
+          accessibilityRole="button"
+          accessibilityLabel="DeepSight — retour à l'accueil"
+        >
+          <Image
+            source={DEEPSIGHT_LOGO}
+            style={styles.logo}
+            contentFit="cover"
+            accessible={false}
+          />
+        </Pressable>
+      ) : null}
       {onMenuPress ? (
         <Pressable
           onPress={handleMenu}
@@ -233,28 +276,6 @@ export const ConversationHeader: React.FC<ConversationHeaderProps> = ({
           />
         </Animated.View>
       </Pressable>
-      {onClose ? (
-        <Animated.View style={closeStyle}>
-          <Pressable
-            onPress={handleClose}
-            onPressIn={handleClosePressIn}
-            onPressOut={handleClosePressOut}
-            hitSlop={12}
-            testID="header-close"
-            style={({ pressed }) => [
-              styles.iconBtn,
-              {
-                backgroundColor: colors.bgTertiary,
-                opacity: pressed ? 0.7 : 1,
-              },
-            ]}
-            accessibilityRole="button"
-            accessibilityLabel="Fermer"
-          >
-            <Ionicons name="close" size={20} color={colors.textSecondary} />
-          </Pressable>
-        </Animated.View>
-      ) : null}
     </View>
   );
 };
@@ -294,6 +315,18 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.bodySemiBold,
     fontSize: 10,
     letterSpacing: 0.3,
+  },
+  backBtn: {
+    width: 32,
+    height: 32,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  logo: {
+    width: 28,
+    height: 28,
+    borderRadius: borderRadius.md,
+    marginRight: sp.xs,
   },
   iconBtn: {
     width: 32,

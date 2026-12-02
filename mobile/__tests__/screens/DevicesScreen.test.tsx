@@ -37,7 +37,13 @@ jest.mock("expo-router", () => {
   return {
     __esModule: true,
     Stack: { Screen: () => null },
-    useRouter: () => ({ back: mockBack, push: jest.fn(), replace: jest.fn() }),
+    useRouter: () => ({
+      back: mockBack,
+      push: jest.fn(),
+      replace: jest.fn(),
+      canGoBack: () => true,
+    }),
+    useSegments: () => ["devices"],
   };
 });
 
@@ -47,6 +53,11 @@ jest.mock("react-native-safe-area-context", () => ({
 
 jest.mock("@expo/vector-icons", () => ({
   Ionicons: "Ionicons",
+}));
+
+// En-tête commun (AppHeader) : libellés FR.
+jest.mock("@/contexts/LanguageContext", () => ({
+  useLanguage: () => ({ language: "fr", tr: (fr: string) => fr }),
 }));
 
 jest.mock("@/contexts/ThemeContext", () => ({

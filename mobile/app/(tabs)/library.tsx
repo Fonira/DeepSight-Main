@@ -7,12 +7,12 @@ import {
   Alert,
   StyleSheet,
 } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTabBarFootprint } from "@/hooks/useTabBarFootprint";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { FlashList } from "@shopify/flash-list";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
+import { AppHeader, HeaderIconButton } from "@/components/navigation/AppHeader";
 import { useTheme } from "@/contexts/ThemeContext";
 import { historyApi } from "@/services/api";
 import { OfflineCache, CachePriority } from "@/services/OfflineCache";
@@ -40,7 +40,6 @@ const NO_FILTERS = {};
 
 export default function LibraryScreen() {
   const { colors } = useTheme();
-  const insets = useSafeAreaInsets();
   const tabBarFootprint = useTabBarFootprint();
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -229,26 +228,22 @@ export default function LibraryScreen() {
   return (
     <View style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
       <DoodleBackground variant="video" density="low" />
-      {/* Header */}
-      <View style={[styles.header, { paddingTop: insets.top + sp.sm }]}>
-        <Text style={[styles.headerTitle, { color: colors.textPrimary }]}>
-          {"Ma Biblioth\u00E8que"}
-        </Text>
-        <Pressable
-          onPress={() => {
-            setSearchVisible((v) => !v);
-            setSearchScope("titles");
-          }}
-          hitSlop={8}
-          accessibilityLabel="Rechercher"
-        >
-          <Ionicons
-            name={searchVisible ? "close" : "search"}
-            size={24}
+      <AppHeader
+        title={"Ma Biblioth\u00E8que"}
+        right={
+          <HeaderIconButton
+            icon={searchVisible ? "close" : "search"}
+            onPress={() => {
+              setSearchVisible((v) => !v);
+              setSearchScope("titles");
+            }}
+            accessibilityLabel={
+              searchVisible ? "Fermer la recherche" : "Rechercher"
+            }
             color={colors.textPrimary}
           />
-        </Pressable>
-      </View>
+        }
+      />
 
       {/* Search bar */}
       {searchVisible && (

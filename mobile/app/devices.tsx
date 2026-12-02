@@ -30,6 +30,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Stack, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
+import { AppHeader } from "@/components/navigation/AppHeader";
 import { useTheme } from "@/contexts/ThemeContext";
 import { authApi, ApiError } from "@/services/api";
 import type { UserSession } from "@/types/auth";
@@ -343,36 +344,8 @@ export default function DevicesScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
-      <Stack.Screen
-        options={{
-          headerShown: true,
-          title: "Mes appareils",
-          headerStyle: { backgroundColor: colors.bgPrimary },
-          headerTitleStyle: {
-            color: colors.textPrimary,
-            fontFamily: fontFamily.bodySemiBold,
-          },
-          headerTintColor: colors.accentPrimary,
-          headerLeft: () => (
-            <Pressable
-              onPress={() => router.back()}
-              accessibilityRole="button"
-              accessibilityLabel="Retour"
-              testID="devices-back-btn"
-              style={({ pressed }) => [
-                styles.headerBtn,
-                { opacity: pressed ? 0.6 : 1 },
-              ]}
-            >
-              <Ionicons
-                name="chevron-back"
-                size={26}
-                color={colors.accentPrimary}
-              />
-            </Pressable>
-          ),
-        }}
-      />
+      <Stack.Screen options={{ headerShown: false }} />
+      <AppHeader showBack title="Mes appareils" />
 
       <FlatList
         data={sessions}

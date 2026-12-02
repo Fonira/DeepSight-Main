@@ -1,10 +1,10 @@
 import React from "react";
 import { View, Text, ScrollView, StyleSheet, Alert } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTabBarFootprint } from "@/hooks/useTabBarFootprint";
 import { useRouter } from "expo-router";
 import Constants from "expo-constants";
 import * as Haptics from "expo-haptics";
+import { AppHeader } from "@/components/navigation/AppHeader";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLanguage } from "@/contexts/LanguageContext";
@@ -35,7 +35,6 @@ const PLAN_BADGE_VARIANT: Record<
 };
 
 export default function ProfileScreen() {
-  const insets = useSafeAreaInsets();
   const tabBarFootprint = useTabBarFootprint();
   const { colors } = useTheme();
   const { user, logout } = useAuth();
@@ -69,22 +68,18 @@ export default function ProfileScreen() {
   return (
     <View style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
       <DoodleBackground variant="default" density="low" />
+      <AppHeader title={tr("Profil et paramètres", "Profile and settings")} />
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={[
           styles.scrollContent,
           {
-            paddingTop: insets.top + sp.lg,
+            paddingTop: sp.sm,
             paddingBottom: tabBarFootprint,
           },
         ]}
         showsVerticalScrollIndicator={false}
       >
-        {/* Header */}
-        <Text style={[styles.title, { color: colors.textPrimary }]}>
-          Profil
-        </Text>
-
         {/* Section Profil */}
         <View style={styles.profileSection}>
           <Avatar uri={user?.avatar_url} name={user?.username} size="xl" />

@@ -28,6 +28,7 @@ import * as Haptics from "expo-haptics";
 
 import { videoApi, ApiError } from "@/services/api";
 import { useAnalysisStore } from "@/stores/analysisStore";
+import { AppHeader } from "@/components/navigation/AppHeader";
 import { useLaunchAnalysis } from "@/hooks/useLaunchAnalysis";
 import { normalizeVideoUrl } from "@/utils/urlNormalizer";
 import { conversationRoute } from "@/utils/appRoutes";
@@ -265,19 +266,13 @@ export default function ShareTargetScreen() {
 
   return (
     <SafeAreaView style={styles.root}>
-      <View style={styles.header}>
-        <Pressable
-          onPress={close}
-          hitSlop={12}
-          style={styles.closeBtn}
-          accessibilityRole="button"
-          accessibilityLabel="Fermer"
-        >
-          <Ionicons name="close" size={22} color="#ffffff" />
-        </Pressable>
-        <Text style={styles.title}>Vidéo partagée</Text>
-        <View style={styles.closeBtn} />
-      </View>
+      <AppHeader
+        showBack
+        onBack={close}
+        title="Vidéo partagée"
+        tintColor="#ffffff"
+        safeTop={false}
+      />
 
       <View style={styles.preview}>
         {thumbnailUri ? (
