@@ -45,6 +45,11 @@ interface VoiceControlsProps {
   remainingMinutes: number;
   onToggleMute: () => void;
   onEnd: () => void;
+  /** Push-to-talk : le micro s'ouvre tant que le bouton est maintenu. */
+  pushToTalk?: boolean;
+  isTalking?: boolean;
+  onTalkStart?: () => void;
+  onTalkEnd?: () => void;
 }
 
 const formatTime = (totalSeconds: number): string => {
@@ -189,6 +194,10 @@ export const VoiceControls: React.FC<VoiceControlsProps> = ({
   remainingMinutes,
   onToggleMute,
   onEnd,
+  pushToTalk = false,
+  isTalking = false,
+  onTalkStart,
+  onTalkEnd,
 }) => {
   const { colors } = useTheme();
   const [addonVisible, setAddonVisible] = useState(false);
@@ -318,33 +327,93 @@ export const VoiceControls: React.FC<VoiceControlsProps> = ({
           glowStyle,
         ]}
       />
-      {/* Mute */}
-      <Pressable
-        onPress={handleMuteToggle}
-        style={({ pressed }) => [
-          styles.iconBtn,
-          {
-            backgroundColor: isMuted ? colors.bgTertiary : colors.bgSecondary,
-            opacity: pressed ? 0.7 : 1,
-          },
-        ]}
-        accessibilityRole="button"
-        accessibilityLabel={isMuted ? "Réactiver micro" : "Couper micro"}
-      >
-        <PulsingMicIcon
-          isMuted={isMuted}
-          iconColor={isMuted ? palette.red : colors.textPrimary}
-        />
-      </Pressable>
+      {pushToTalk ? (
+        /* Push-to-talk : maintenir pour parler */
+        <Pressable
+          onPressIn={() => {
+            haptics.medium();
+            onTalkStart?.();
+          }}
+          onPressOut={() => {
+            haptics.light();
+            onTalkEnd?.();
+          }}
+          style={[
+            styles.talkBtn,
+            {
+              backgroundColor: isTalking
+                ? colors.accentPrimary
+                : colors.bgSecondary,
+              borderColor: colors.accentPrimary,
+            },
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel="Maintenir pour parler"
+          accessibilityState={{ selected: isTalking }}
+          testID="voice-push-to-talk"
+        >
+          <Ionicons
+            name={isTalking ? "mic" : "mic-outline"}
+            size={20}
+            color={isTalking ? palette.white : colors.accentPrimary}
+          />
+          <View style={styles.talkText}>
+            <Text
+              style={[
+                styles.talkLabel,
+                { color: isTalking ? palette.white : colors.textPrimary },
+              ]}
+            >
+              {isTalking ? "Je t'écoute…" : "Maintenir pour parler"}
+            </Text>
+            <Text
+              style={[
+                styles.talkTimer,
+                {
+                  color: isTalking
+                    ? "rgba(255,255,255,0.8)"
+                    : colors.textTertiary,
+                },
+              ]}
+            >
+              {formatTime(elapsedSeconds)} ·{" "}
+              {Math.max(0, Math.floor(remainingMinutes))} min
+            </Text>
+          </View>
+        </Pressable>
+      ) : (
+        <>
+          {/* Mute */}
+          <Pressable
+            onPress={handleMuteToggle}
+            style={({ pressed }) => [
+              styles.iconBtn,
+              {
+                backgroundColor: isMuted
+                  ? colors.bgTertiary
+                  : colors.bgSecondary,
+                opacity: pressed ? 0.7 : 1,
+              },
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel={isMuted ? "Réactiver micro" : "Couper micro"}
+          >
+            <PulsingMicIcon
+              isMuted={isMuted}
+              iconColor={isMuted ? palette.red : colors.textPrimary}
+            />
+          </Pressable>
 
-      {/* Waveform + timer */}
-      <View style={styles.centerInfo}>
-        <Waveform color={colors.accentPrimary} />
-        <Text style={[styles.timer, { color: colors.textSecondary }]}>
-          {formatTime(elapsedSeconds)} ·{" "}
-          {Math.max(0, Math.floor(remainingMinutes))} min
-        </Text>
-      </View>
+          {/* Waveform + timer */}
+          <View style={styles.centerInfo}>
+            <Waveform color={colors.accentPrimary} />
+            <Text style={[styles.timer, { color: colors.textSecondary }]}>
+              {formatTime(elapsedSeconds)} ·{" "}
+              {Math.max(0, Math.floor(remainingMinutes))} min
+            </Text>
+          </View>
+        </>
+      )}
 
       {/* End */}
       <Pressable
@@ -401,6 +470,27 @@ const styles = StyleSheet.create({
   upgradeBtnText: {
     fontFamily: fontFamily.bodySemiBold,
     fontSize: fontSize.sm,
+  },
+  talkBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: sp.sm,
+    paddingVertical: sp.sm,
+    paddingHorizontal: sp.md,
+    borderRadius: borderRadius.full,
+    borderWidth: 1,
+  },
+  talkText: {
+    flex: 1,
+  },
+  talkLabel: {
+    fontFamily: fontFamily.bodySemiBold,
+    fontSize: fontSize.sm,
+  },
+  talkTimer: {
+    fontFamily: fontFamily.body,
+    fontSize: fontSize.xs,
   },
   iconBtn: {
     width: 40,

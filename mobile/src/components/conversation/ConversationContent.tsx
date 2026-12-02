@@ -258,6 +258,10 @@ export const ConversationContent: React.FC<ConversationContentProps> = ({
           remainingMinutes={conv.remainingMinutes}
           onToggleMute={conv.toggleMute}
           onEnd={conv.endCall}
+          pushToTalk={conv.pushToTalk}
+          isTalking={conv.isTalking}
+          onTalkStart={conv.talkStart}
+          onTalkEnd={conv.talkEnd}
         />
 
         {conv.error ? (

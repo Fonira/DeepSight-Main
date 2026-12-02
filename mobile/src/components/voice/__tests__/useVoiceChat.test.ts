@@ -529,6 +529,78 @@ describe("useVoiceChat", () => {
 
   // ── Prevents double start ──
 
+  // ── Appel coupé : dire qui a raccroché (2026-12-02) ──
+  it("dit que l'agent a raccroché quand l'appel se coupe tout seul", async () => {
+    const { result } = renderHook(() => useVoiceChat({ summaryId: "42" }));
+    await act(async () => {
+      await result.current.start();
+    });
+    act(() => {
+      capturedCallbacks.onConnect?.();
+    });
+
+    act(() => {
+      capturedCallbacks.onDisconnect?.({ reason: "agent" });
+    });
+
+    expect(result.current.status).toBe("error");
+    expect(result.current.error).toContain("L'agent a raccroché");
+  });
+
+  it("ne signale rien quand l'utilisateur raccroche", async () => {
+    mockEndSession.mockImplementation(async () => {
+      capturedCallbacks.onDisconnect?.({ reason: "user" });
+    });
+    const { result } = renderHook(() => useVoiceChat({ summaryId: "42" }));
+    await act(async () => {
+      await result.current.start();
+    });
+    act(() => {
+      capturedCallbacks.onConnect?.();
+    });
+
+    await act(async () => {
+      await result.current.stop();
+    });
+
+    expect(result.current.status).toBe("idle");
+    expect(result.current.error).toBeNull();
+    mockEndSession.mockReset();
+  });
+
+  it("garde l'appel ouvert après une erreur du SDK pendant la conversation", async () => {
+    const { result } = renderHook(() => useVoiceChat({ summaryId: "42" }));
+    await act(async () => {
+      await result.current.start();
+    });
+    act(() => {
+      capturedCallbacks.onConnect?.();
+    });
+
+    act(() => {
+      capturedCallbacks.onError?.("Client tool with name x is not defined on client");
+    });
+
+    expect(result.current.status).toBe("listening");
+    expect(result.current.error).toBeNull();
+  });
+
+  it("coupe et rouvre le micro pour le push-to-talk", async () => {
+    const { result } = renderHook(() => useVoiceChat({ summaryId: "42" }));
+
+    act(() => {
+      result.current.setMuted(true);
+    });
+    expect(mockSetMicMuted).toHaveBeenLastCalledWith(true);
+    expect(result.current.isMuted).toBe(true);
+
+    act(() => {
+      result.current.setMuted(false);
+    });
+    expect(mockSetMicMuted).toHaveBeenLastCalledWith(false);
+    expect(result.current.isMuted).toBe(false);
+  });
+
   it("empêche le double démarrage", async () => {
     const { result } = renderHook(() => useVoiceChat({ summaryId: "42" }));
 

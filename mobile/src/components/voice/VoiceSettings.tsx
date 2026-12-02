@@ -28,6 +28,7 @@ import { fontSize } from "../../theme/typography";
 // We still need the types for local use.
 // eslint-disable-next-line @typescript-eslint/consistent-type-imports
 import { voiceApi } from "../../services/api";
+import { useVoiceUiStore } from "../../stores/voiceUiStore";
 
 // ─── Local types (avoid circular / missing import issues) ──────────────────
 
@@ -66,11 +67,24 @@ interface VoiceSettingsProps {
 
 const SNAP_POINTS: BottomSheetProps["snapPoints"] = ["65%", "90%"];
 
+// Presets du serveur (voice_chat_speed_preset). La voix d'un agent
+// ElevenLabs plafonne à 1,2× ; « ×2 » y ajoute des réponses très courtes
+// (deux fois moins à écouter). Le serveur remplaçait la vitesse simple par
+// le preset par défaut : choisir 1,2× ici n'avait aucun effet.
 const SPEED_PRESETS = [
-  { value: 0.9, label: "0.9x", hint: "Lent" },
-  { value: 1.0, label: "1.0x", hint: "Normal" },
-  { value: 1.2, label: "1.2x", hint: "Rapide" },
+  { id: "1x", label: "1×", hint: "Normale" },
+  { id: "2x", label: "1,2×", hint: "Rapide (max)" },
+  { id: "3x", label: "×2", hint: "1,2× + réponses courtes" },
 ] as const;
+
+type SpeedPresetId = (typeof SPEED_PRESETS)[number]["id"];
+
+/** Presets plus rapides du web : même rendu sur mobile (voix 1,2× max). */
+function toMobilePreset(value: unknown): SpeedPresetId {
+  if (value === "2x" || value === "1.5x") return "2x";
+  if (value === "3x" || value === "4x") return "3x";
+  return "1x";
+}
 
 // Typed shape for the partial voiceApi surface we might call.
 interface VoiceApiMaybe {
@@ -92,7 +106,9 @@ const VoiceSettingsInner: React.FC<VoiceSettingsProps> = ({
   const [catalog, setCatalog] = useState<VoiceCatalogLocal | null>(null);
   const [prefs, setPrefs] = useState<VoicePrefsLocal | null>(null);
   const [selectedVoiceId, setSelectedVoiceId] = useState<string | null>(null);
-  const [playbackRate, setPlaybackRate] = useState<number>(1.0);
+  const [speedPreset, setSpeedPreset] = useState<SpeedPresetId>("1x");
+  const pushToTalk = useVoiceUiStore((s) => s.pushToTalk);
+  const setPushToTalk = useVoiceUiStore((s) => s.setPushToTalk);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -138,9 +154,7 @@ const VoiceSettingsInner: React.FC<VoiceSettingsProps> = ({
       setCatalog(fetchedCatalog);
       setPrefs(fetchedPrefs);
       setSelectedVoiceId(fetchedPrefs?.voice_id ?? null);
-      const loadedSpeed =
-        typeof fetchedPrefs?.speed === "number" ? fetchedPrefs.speed : 1.0;
-      setPlaybackRate(loadedSpeed);
+      setSpeedPreset(toMobilePreset(fetchedPrefs?.voice_chat_speed_preset));
 
       if (
         fetchedCatalog.voices.length === 0 &&
@@ -184,7 +198,8 @@ const VoiceSettingsInner: React.FC<VoiceSettingsProps> = ({
       );
       await api.updatePreferences({
         voice_id: selectedVoiceId,
-        speed: playbackRate,
+        voice_chat_speed_preset: speedPreset,
+        input_mode: pushToTalk ? "ptt" : "vad",
       });
       onClose?.();
       bottomSheetRef.current?.close();
@@ -196,16 +211,16 @@ const VoiceSettingsInner: React.FC<VoiceSettingsProps> = ({
     } finally {
       setSaving(false);
     }
-  }, [bottomSheetRef, onClose, playbackRate, selectedVoiceId]);
+  }, [bottomSheetRef, onClose, speedPreset, selectedVoiceId, pushToTalk]);
 
   const handleSelectVoice = useCallback((voiceId: string) => {
     Haptics.selectionAsync().catch(() => undefined);
     setSelectedVoiceId(voiceId);
   }, []);
 
-  const handleSelectSpeed = useCallback((value: number) => {
+  const handleSelectSpeed = useCallback((value: SpeedPresetId) => {
     Haptics.selectionAsync().catch(() => undefined);
-    setPlaybackRate(value);
+    setSpeedPreset(value);
   }, []);
 
   const handleSheetChange = useCallback(
@@ -358,11 +373,11 @@ const VoiceSettingsInner: React.FC<VoiceSettingsProps> = ({
           </Text>
           <View style={styles.speedRow}>
             {SPEED_PRESETS.map((preset) => {
-              const isSelected = Math.abs(playbackRate - preset.value) < 0.01;
+              const isSelected = speedPreset === preset.id;
               return (
                 <Pressable
-                  key={preset.value}
-                  onPress={() => handleSelectSpeed(preset.value)}
+                  key={preset.id}
+                  onPress={() => handleSelectSpeed(preset.id)}
                   style={[
                     styles.speedBtn,
                     {
@@ -394,6 +409,77 @@ const VoiceSettingsInner: React.FC<VoiceSettingsProps> = ({
                     style={[styles.speedHint, { color: colors.textTertiary }]}
                   >
                     {preset.hint}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+
+        <Text style={[styles.speedNote, { color: colors.textTertiary }]}>
+          La voix ElevenLabs va jusqu'à 1,2×. « ×2 » garde cette vitesse et
+          demande à l'agent des réponses deux fois plus courtes. S'applique au
+          prochain appel.
+        </Text>
+
+        {/* Mode micro */}
+        <View style={styles.section}>
+          <Text style={[styles.sectionLabel, { color: colors.textSecondary }]}>
+            Micro
+          </Text>
+          <View style={styles.speedRow}>
+            {[
+              {
+                ptt: false,
+                label: "Mains libres",
+                hint: "Parle quand tu veux",
+              },
+              {
+                ptt: true,
+                label: "Appui pour parler",
+                hint: "Maintiens le bouton",
+              },
+            ].map((mode) => {
+              const isSelected = pushToTalk === mode.ptt;
+              return (
+                <Pressable
+                  key={mode.label}
+                  onPress={() => {
+                    Haptics.selectionAsync().catch(() => undefined);
+                    setPushToTalk(mode.ptt);
+                  }}
+                  style={[
+                    styles.speedBtn,
+                    {
+                      backgroundColor: isSelected
+                        ? `${colors.accentPrimary}1F`
+                        : colors.bgTertiary,
+                      borderColor: isSelected
+                        ? colors.accentPrimary
+                        : colors.border,
+                    },
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isSelected }}
+                  accessibilityLabel={mode.label}
+                  testID={mode.ptt ? "voice-mode-ptt" : "voice-mode-handsfree"}
+                >
+                  <Text
+                    style={[
+                      styles.speedLabel,
+                      {
+                        color: isSelected
+                          ? colors.accentPrimary
+                          : colors.textPrimary,
+                      },
+                    ]}
+                  >
+                    {mode.label}
+                  </Text>
+                  <Text
+                    style={[styles.speedHint, { color: colors.textTertiary }]}
+                  >
+                    {mode.hint}
                   </Text>
                 </Pressable>
               );
@@ -514,6 +600,11 @@ const styles = StyleSheet.create({
   speedLabel: {
     fontSize: fontSize.base,
     fontWeight: "700",
+  },
+  speedNote: {
+    fontSize: fontSize.xs,
+    marginTop: -sp.sm,
+    marginBottom: sp.md,
   },
   speedHint: {
     fontSize: fontSize.xs,

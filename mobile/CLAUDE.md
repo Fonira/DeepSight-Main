@@ -32,6 +32,27 @@ Chaque écran a l'en-tête commun `components/navigation/AppHeader` : logo DeepS
 | `conversation` (modale) | Chat + appel vocal (`src/utils/appRoutes.ts` → `conversationRoute`) |
 | `share-target` (modale) | Arrivée d'un partage : lance l'analyse |
 
+### Options avant chaque analyse
+
+Chaque lancement (lien collé, partage, florilège Tournesol) passe par « Options de l'analyse »
+(`components/analysis/LaunchOptionsForm` ; feuille `LaunchOptionsSheet` sur l'accueil, intégrée à
+`share-target`) : mode, langue de la synthèse, recherche approfondie (`deep_research`, Expert) et
+options exécutées après l'analyse — sources scientifiques OpenAlex/Semantic Scholar/arXiv, vérification
+des faits, définitions enrichies (`utils/launchOptions`, `services/analysisExtras`,
+`stores/analysisExtrasStore`). L'onglet Sources les affiche sans attendre le bouton. Les derniers
+choix servent de valeurs par défaut (analysisStore).
+
+### Appels vocaux
+
+- Vitesse : presets serveur `voice_chat_speed_preset` (1×, 1,2× = maximum d'un agent ElevenLabs,
+  « ×2 » = 1,2× + réponses courtes). Pas de lecture accélérée côté client (audio WebRTC).
+- Push-to-talk (`stores/voiceUiStore`, réglages vocaux) : micro coupé, bouton « Maintenir pour
+  parler » dans `VoiceControls`.
+- Une erreur du SDK pendant l'appel ne le coupe plus ; une coupure inattendue affiche qui a
+  raccroché (agent / connexion) et au bout de combien de secondes.
+- Écran d'analyse : aucune vue autour du texte ne doit changer de taille pendant le scroll (iOS
+  compense le déplacement et le défilement se bloque).
+
 ### Analyse en arrière-plan
 
 `useLaunchAnalysis` lance l'analyse et l'inscrit dans `stores/analysisTasksStore` (persisté).

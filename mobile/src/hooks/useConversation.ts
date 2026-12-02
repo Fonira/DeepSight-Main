@@ -11,6 +11,7 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { Alert } from "react-native";
 import { useChat } from "./useChat";
+import { useVoiceUiStore } from "../stores/voiceUiStore";
 import {
   useVoiceChat,
   type VoiceErrorCode,
@@ -202,6 +203,36 @@ export function useConversation(input: ConversationInput) {
     [voiceMode, voice, chat, resolvedSummaryId],
   );
 
+  // ─── 9b. Push-to-talk : micro coupé, on maintient le bouton pour parler ──
+  const pushToTalk = useVoiceUiStore((s) => s.pushToTalk);
+  const [isTalking, setIsTalking] = useState(false);
+  const callLive = voiceMode === "live" && voice.status !== "connecting";
+  // Le micro a été coupé par le push-to-talk (et non par l'utilisateur).
+  const wasPttMutedRef = useRef(false);
+  useEffect(() => {
+    if (!callLive) {
+      setIsTalking(false);
+      return;
+    }
+    // Réappliqué à chaque changement : le SDK publie le micro ouvert à la
+    // connexion.
+    if (pushToTalk && !isTalking && !voice.isMuted) voice.setMuted(true);
+    if (!pushToTalk && voice.isMuted && wasPttMutedRef.current) {
+      voice.setMuted(false);
+    }
+    wasPttMutedRef.current = pushToTalk;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [callLive, pushToTalk, isTalking, voice.isMuted, voice.status]);
+
+  const talkStart = useCallback(() => {
+    setIsTalking(true);
+    voice.setMuted(false);
+  }, [voice]);
+  const talkEnd = useCallback(() => {
+    setIsTalking(false);
+    voice.setMuted(true);
+  }, [voice]);
+
   // ─── 10. Charger l'historique au mount + quand resolvedSummaryId arrive ──
   const loadedSummaryIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -221,6 +252,10 @@ export function useConversation(input: ConversationInput) {
     endCall: voice.stop,
     toggleMute: voice.toggleMute,
     isMuted: voice.isMuted,
+    pushToTalk,
+    isTalking,
+    talkStart,
+    talkEnd,
     isSpeaking: voice.isSpeaking,
     elapsedSeconds: voice.elapsedSeconds,
     remainingMinutes: voice.remainingMinutes,

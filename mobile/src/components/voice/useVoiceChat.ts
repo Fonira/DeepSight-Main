@@ -97,6 +97,8 @@ interface UseVoiceChatReturn {
   stop: () => Promise<void>;
   /** Toggle mute micro */
   toggleMute: () => void;
+  /** Coupe ou rouvre le micro (push-to-talk). */
+  setMuted: (muted: boolean) => void;
   /**
    * Spec #3 — Injecte un message texte dans la conversation vocale en cours.
    * L'agent répond à l'oral. No-op si pas de session active.
@@ -346,7 +348,8 @@ function sdkErrorText(err: unknown): string {
 
 interface SdkHandlers {
   onConnect: () => void;
-  onDisconnect: () => void;
+  /** `details.reason` : "user" (on a raccroché), "agent", ou autre. */
+  onDisconnect: (details?: unknown) => void;
   onMessage: (message: { message: string; source: "user" | "ai" }) => void;
   onError: (err: unknown) => void;
   onStatusChange: (statusInfo: { status: string }) => void;
@@ -364,7 +367,8 @@ let activeCall: { current: SdkHandlers } | null = null;
 
 const SDK_RELAYS = {
   onConnect: () => activeCall?.current.onConnect(),
-  onDisconnect: () => activeCall?.current.onDisconnect(),
+  onDisconnect: (details?: unknown) =>
+    activeCall?.current.onDisconnect(details),
   onMessage: (message: { message: string; source: "user" | "ai" }) =>
     activeCall?.current.onMessage(message),
   onError: (err: unknown) => activeCall?.current.onError(err),
@@ -376,7 +380,9 @@ const SDK_RELAYS = {
 function claimCall(handlers: { current: SdkHandlers }): void {
   const previous = activeCall;
   activeCall = handlers;
-  if (previous && previous !== handlers) previous.current.onDisconnect();
+  // « replaced » : l'écran précédent repasse au repos, sans message d'erreur.
+  if (previous && previous !== handlers)
+    previous.current.onDisconnect({ reason: "replaced" });
 }
 
 function releaseCall(handlers: { current: SdkHandlers }): boolean {
@@ -456,11 +462,39 @@ export function useVoiceChat(
         setStatus("listening");
       }
     },
-    onDisconnect: () => {
+    onDisconnect: (details?: unknown) => {
+      // Raccroché sans que l'utilisateur le demande (stop() remet
+      // isActiveRef à false avant endSession) : on dit qui a coupé et quand,
+      // au lieu d'un retour silencieux à l'écran de chat.
+      const droppedUnexpectedly = isActiveRef.current;
+      const reason =
+        details && typeof details === "object" && "reason" in details
+          ? String((details as { reason?: unknown }).reason ?? "")
+          : "";
+      const startedAt = sessionStartedAtRef.current;
       stopTimer();
       isActiveRef.current = false;
       isConnectedRef.current = false;
       releaseCall(handlersRef);
+      if (
+        droppedUnexpectedly &&
+        reason !== "user" &&
+        reason !== "replaced" &&
+        isMountedRef.current
+      ) {
+        const seconds = startedAt
+          ? Math.max(1, Math.round((Date.now() - startedAt) / 1000))
+          : 0;
+        const who =
+          reason === "agent"
+            ? "L'agent a raccroché"
+            : "La connexion a été coupée";
+        reportError(
+          seconds
+            ? `${who} au bout de ${seconds} s. Relance l'appel ; si ça recommence, signale-le.`
+            : `${who}. Relance l'appel ; si ça recommence, signale-le.`,
+        );
+      }
       if (isMountedRef.current) {
         // Une coupure qui suit une erreur garde l'erreur à l'écran.
         setStatus((prev) =>
@@ -503,6 +537,14 @@ export function useVoiceChat(
     },
     onError: (err) => {
       if (!isMountedRef.current) return;
+      // Pendant l'appel, une erreur du SDK (outil client, message mal formé…)
+      // ne coupe pas la conversation : l'écran restait bloqué sur « erreur »
+      // alors que l'agent parlait encore. Une vraie coupure passe par
+      // onDisconnect.
+      if (isConnectedRef.current) {
+        if (__DEV__) console.warn("[voice] SDK error during call:", err);
+        return;
+      }
       const reason = sdkErrorText(err);
       const base = isConnectedRef.current
         ? ERROR_MESSAGES.CALL_INTERRUPTED
@@ -816,6 +858,18 @@ export function useVoiceChat(
     setIsMuted(nextMuted);
   }, [isMuted, conversation]);
 
+  const setMuted = useCallback(
+    (muted: boolean) => {
+      try {
+        conversation.setMicMuted(muted);
+      } catch {
+        // Ignorer — l'état local suit quand même
+      }
+      setIsMuted(muted);
+    },
+    [conversation],
+  );
+
   // ─────────────────────────────────────────────────────────────────────────
   // AppState — auto-stop quand l'app passe en background
   // ─────────────────────────────────────────────────────────────────────────
@@ -884,6 +938,7 @@ export function useVoiceChat(
     start,
     stop,
     toggleMute,
+    setMuted,
     sendUserMessage,
     clearError,
     status,
