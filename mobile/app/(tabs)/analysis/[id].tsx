@@ -240,8 +240,8 @@ function AnalysisDetailScreenInner() {
     store.resetAnalysis();
     if (backTo === "library") {
       router.replace("/(tabs)/library");
-    } else if (backTo === "study") {
-      router.replace("/(tabs)/study");
+    } else if (backTo === "tutor") {
+      router.replace("/(tabs)/tutor");
     } else if (backTo === "home") {
       router.replace("/(tabs)");
     } else {

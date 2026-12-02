@@ -362,7 +362,7 @@ export default function ShareTargetScreen() {
 
             {error.showPlans && (
               <Pressable
-                onPress={() => router.push("/upgrade" as never)}
+                onPress={() => router.push("/(tabs)/subscription" as never)}
                 style={({ pressed }) => [
                   styles.cta,
                   styles.ctaSecondary,

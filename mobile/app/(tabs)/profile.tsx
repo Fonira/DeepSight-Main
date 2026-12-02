@@ -1,17 +1,13 @@
-import React, { useState } from "react";
+import React from "react";
 import { View, Text, ScrollView, StyleSheet, Alert } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTabBarFootprint } from "@/hooks/useTabBarFootprint";
 import { useRouter } from "expo-router";
 import Constants from "expo-constants";
-import * as WebBrowser from "expo-web-browser";
 import * as Haptics from "expo-haptics";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useAuth } from "@/contexts/AuthContext";
-import { billingApi } from "@/services/api";
 import { useLanguage } from "@/contexts/LanguageContext";
-import { showBillingError } from "@/utils/billingErrors";
-import { WEB_ACCOUNT_URL } from "@/constants/config";
 import { Avatar } from "@/components/ui/Avatar";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -45,31 +41,13 @@ export default function ProfileScreen() {
   const { user, logout } = useAuth();
   const { tr, language } = useLanguage();
   const router = useRouter();
-  const [manageLoading, setManageLoading] = useState(false);
 
   const planId = normalizePlanId(user?.plan);
   const planLabel = getPlanInfo(planId).name[language];
 
-  const handleManageSubscription = async () => {
-    setManageLoading(true);
-    try {
-      const { url } = await billingApi.getPortalUrl();
-      await WebBrowser.openBrowserAsync(url);
-    } catch (err) {
-      showBillingError({
-        error: err,
-        tr,
-        fallbackTitle: tr("Erreur", "Error"),
-        fallbackMessage: tr(
-          "Impossible d'ouvrir le portail",
-          "Could not open the billing portal",
-        ),
-        webUrl: WEB_ACCOUNT_URL,
-      });
-    } finally {
-      setManageLoading(false);
-    }
-  };
+  // L'écran Abonnement (route cachée) regroupe offres, essai, portail de
+  // gestion, packs de crédits et option voix.
+  const openSubscription = () => router.push("/(tabs)/subscription");
 
   const handleLogout = () => {
     Alert.alert("Se déconnecter", "Es-tu sûr de vouloir te déconnecter ?", [
@@ -139,21 +117,20 @@ export default function ProfileScreen() {
           </View>
         </View>
 
-        {/* Action abonnement */}
+        {/* Abonnement */}
         {planId !== "free" ? (
           <Button
-            title="Gérer l'abonnement"
+            title={tr("Mon abonnement", "My subscription")}
             variant="secondary"
-            onPress={handleManageSubscription}
-            loading={manageLoading}
+            onPress={openSubscription}
             fullWidth
             style={styles.subscriptionButton}
           />
         ) : (
           <Button
-            title="Passer à Premium"
+            title={tr("Passer à Pro", "Upgrade to Pro")}
             variant="primary"
-            onPress={() => router.push("/upgrade")}
+            onPress={openSubscription}
             fullWidth
             style={styles.subscriptionButton}
           />

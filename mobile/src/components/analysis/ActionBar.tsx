@@ -13,6 +13,7 @@ import { sp, borderRadius } from "../../theme/spacing";
 import { fontFamily, fontSize } from "../../theme/typography";
 import { springs } from "../../theme/animations";
 import { historyApi, shareApi } from "../../services/api";
+import { reviseRoute } from "../../utils/appRoutes";
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
@@ -96,8 +97,8 @@ export const ActionBar: React.FC<ActionBarProps> = ({
       studyScale.value = withSpring(1, springs.button);
     }, 100);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    router.push("/(tabs)/study");
-  }, [router, studyScale]);
+    router.push(reviseRoute(summaryId) as never);
+  }, [router, studyScale, summaryId]);
 
   return (
     <View
@@ -142,12 +143,12 @@ export const ActionBar: React.FC<ActionBarProps> = ({
       <AnimatedPressable
         onPress={handleStudy}
         style={[styles.actionButton, studyAnimStyle]}
-        accessibilityLabel="Outils d'étude"
+        accessibilityLabel="Réviser cette vidéo"
         accessibilityRole="button"
       >
-        <Ionicons name="book-outline" size={22} color={colors.textSecondary} />
+        <Ionicons name="school-outline" size={22} color={colors.textSecondary} />
         <Text style={[styles.actionLabel, { color: colors.textSecondary }]}>
-          Étudier
+          Réviser
         </Text>
       </AnimatedPressable>
     </View>

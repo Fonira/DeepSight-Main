@@ -20,6 +20,7 @@ import {
   ActivityIndicator,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import * as WebBrowser from "expo-web-browser";
 import * as Haptics from "expo-haptics";
@@ -285,6 +286,7 @@ const PlanCard: React.FC<PlanCardProps> = ({
 
 export default function SubscriptionScreen() {
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const { colors } = useTheme();
   const { user } = useAuth();
   const { tr } = useLanguage();
@@ -460,10 +462,24 @@ export default function SubscriptionScreen() {
         ]}
         showsVerticalScrollIndicator={false}
       >
-        {/* ── Header ── */}
-        <Text style={[styles.title, { color: colors.textPrimary }]}>
-          Abonnement
-        </Text>
+        {/* ── Header ── (écran ouvert depuis Profil ou une offre) */}
+        <View style={styles.headerRow}>
+          <Pressable
+            onPress={() => {
+              if (router.canGoBack()) router.back();
+              else router.replace("/(tabs)/profile");
+            }}
+            hitSlop={12}
+            style={styles.backButton}
+            accessibilityRole="button"
+            accessibilityLabel="Retour"
+          >
+            <Ionicons name="arrow-back" size={24} color={colors.textPrimary} />
+          </Pressable>
+          <Text style={[styles.title, { color: colors.textPrimary }]}>
+            Abonnement
+          </Text>
+        </View>
         <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
           🇫🇷 IA 100% Française — Propulsé par Mistral AI
         </Text>
@@ -812,10 +828,22 @@ const styles = StyleSheet.create({
   scrollContent: { paddingHorizontal: sp.lg },
 
   // Header
+  headerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: sp.sm,
+    marginBottom: sp.xs,
+  },
+  backButton: {
+    width: 36,
+    height: 36,
+    alignItems: "center",
+    justifyContent: "center",
+    marginLeft: -sp.xs,
+  },
   title: {
     fontFamily: fontFamily.bodySemiBold,
     fontSize: fontSize["3xl"],
-    marginBottom: sp.xs,
   },
   subtitle: {
     fontFamily: fontFamily.body,

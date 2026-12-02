@@ -7,7 +7,4 @@
 export { SearchBar } from "./SearchBar";
 export { SearchResultCard } from "./SearchResultCard";
 export { SearchResultsList } from "./SearchResultsList";
-export { SearchEmptyState } from "./SearchEmptyState";
-export { SearchFiltersSheet } from "./SearchFiltersSheet";
 export { useSemanticSearch } from "./useSemanticSearch";
-export { useRecentQueries } from "./useRecentQueries";
