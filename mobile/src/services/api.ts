@@ -1031,59 +1031,6 @@ export const videoApi = {
     });
   },
 
-  // Video discovery - returns sorted list of videos
-  async discoverSearch(
-    query: string,
-    options?: {
-      limit?: number;
-      language?: string;
-      sort_by?: "quality" | "views" | "date" | "academic";
-      platform?: "youtube" | "tiktok";
-    },
-  ): Promise<{
-    videos: Array<{
-      video_id: string;
-      title: string;
-      channel: string;
-      thumbnail_url: string;
-      duration: number;
-      view_count: number;
-      quality_score: number;
-      tournesol_score: number;
-      published_at: string | null;
-      is_tournesol_pick: boolean;
-      platform?: "youtube" | "tiktok";
-      video_url?: string;
-      like_count?: number;
-      comment_count?: number;
-      share_count?: number;
-    }>;
-    total: number;
-    query: string;
-    platform?: "youtube" | "tiktok";
-    timeout?: boolean;
-    /** Platform not offered right now (e.g. TikTok search without Brave). */
-    unavailable?: boolean;
-    message?: string;
-  }> {
-    const langs = options?.language || "fr,en";
-    const params = new URLSearchParams({
-      query,
-      languages: langs,
-      limit: String(options?.limit || 20),
-      sort_by: options?.sort_by || "quality",
-      platform: options?.platform || "youtube",
-    });
-    // Backend has a 25s backstop (returns 200 with timeout:true). We keep a 30s
-    // client timeout for headroom + network latency, then surface the timeout
-    // signal to the UI for a clear error message rather than the legacy
-    // 120s "loads forever" experience.
-    return request(`/api/videos/discover/search?${params.toString()}`, {
-      method: "POST",
-      timeout: 30000,
-    });
-  },
-
   // Categories
   async getCategories(): Promise<{
     categories: Array<{ id: string; name: string; icon: string }>;
@@ -2099,51 +2046,6 @@ export const usageApi = {
   },
 };
 
-// ============================================
-// Tournesol API
-// ============================================
-export const tournesolApi = {
-  async getVideoScore(videoId: string): Promise<{
-    tournesol_score: number | null;
-    criteria_scores: Record<string, number>;
-    n_comparisons: number;
-    n_contributors: number;
-    is_rated: boolean;
-  }> {
-    return request(`/api/tournesol/video/${videoId}`);
-  },
-
-  async searchRecommendations(
-    query: string,
-    limit: number = 10,
-  ): Promise<{
-    videos: Array<{
-      video_id: string;
-      title: string;
-      channel: string;
-      tournesol_score: number;
-      thumbnail_url: string;
-    }>;
-  }> {
-    return request("/api/tournesol/search", {
-      method: "POST",
-      body: { query, limit },
-    });
-  },
-
-  async getRecommendations(limit: number = 10): Promise<{
-    videos: Array<{
-      video_id: string;
-      title: string;
-      channel: string;
-      tournesol_score: number;
-      thumbnail_url: string;
-    }>;
-  }> {
-    return request(`/api/tournesol/recommendations?limit=${limit}`);
-  },
-};
-
 export const contactApi = {
   async submit(data: {
     name: string;
@@ -2482,42 +2384,6 @@ export const exportsApi = {
 };
 
 // ============================================
-// Trending API (public)
-// ============================================
-export interface TrendingVideo {
-  video_id: string;
-  title: string;
-  channel: string;
-  thumbnail_url: string | null;
-  category: string | null;
-  duration: number | null;
-  analysis_count: number;
-  unique_users: number;
-  avg_reliability_score: number | null;
-  latest_analyzed_at: string;
-  is_cached: boolean;
-}
-
-export interface TrendingResponse {
-  videos: TrendingVideo[];
-  period: string;
-  total_cached_videos: number;
-  generated_at: string;
-}
-
-export const trendingApi = {
-  async getTrending(
-    period: "7d" | "30d" | "all" = "30d",
-    category?: string,
-    limit: number = 20,
-  ): Promise<TrendingResponse> {
-    const params = new URLSearchParams({ period, limit: String(limit) });
-    if (category) params.set("category", category);
-    return request(`/api/trending?${params}`, { requiresAuth: false });
-  },
-};
-
-// ============================================
 // Search API V1 — Semantic Search (auth required)
 // ============================================
 
@@ -2793,13 +2659,11 @@ export default {
   billingApi,
   studyApi,
   usageApi,
-  tournesolApi,
   contactApi,
   notificationsApi,
   shareApi,
   voiceApi,
   exportsApi,
-  trendingApi,
   searchApi,
   reliabilityApi,
   tutorApi,

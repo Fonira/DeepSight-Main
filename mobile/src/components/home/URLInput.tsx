@@ -1,4 +1,10 @@
-import React, { useState, useCallback, useEffect, useRef } from "react";
+import React, {
+  useState,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+} from "react";
 import {
   View,
   TextInput,
@@ -16,9 +22,12 @@ import { Image } from "expo-image";
 import { router } from "expo-router";
 import NetInfo from "@react-native-community/netinfo";
 import { useTheme } from "@/contexts/ThemeContext";
+import { useLanguage } from "@/contexts/LanguageContext";
 import { useAnalysisStore } from "@/stores/analysisStore";
 import { videoApi } from "@/services/api";
-import { validateYouTubeUrl, getYouTubeThumbnail } from "@/utils/formatters";
+import { normalizeVideoUrl } from "@/utils/urlNormalizer";
+import { getYouTubeThumbnail } from "@/utils/formatters";
+import { supportedPlatformsText } from "@/constants/platforms";
 import { palette } from "@/theme/colors";
 import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize } from "@/theme/typography";
@@ -27,8 +36,12 @@ interface URLInputProps {
   onOptionsPress: () => void;
 }
 
+/** À partir de cette longueur, un texte non reconnu affiche l'aide. */
+const HINT_MIN_LENGTH = 8;
+
 export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
   const { colors } = useTheme();
+  const { tr } = useLanguage();
   const options = useAnalysisStore((s) => s.options);
   const startAnalysisAction = useAnalysisStore((s) => s.startAnalysis);
   const inputRef = useRef<TextInput>(null);
@@ -36,40 +49,44 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
   const [url, setUrl] = useState("");
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [clipboardUrl, setClipboardUrl] = useState<string | null>(null);
+  const [clipboardHasText, setClipboardHasText] = useState(false);
 
-  const validation = validateYouTubeUrl(url);
-  const videoId = validation.videoId;
-  const platform = validation.platform || "youtube";
-  const isTikTok = platform === "tiktok";
+  // Vérifie l'hôte (liste blanche) et retire les paramètres de suivi.
+  const video = useMemo(() => normalizeVideoUrl(url), [url]);
+  const isValid = video !== null;
+  const isTikTok = video?.platform === "tiktok";
   const thumbnailUri =
-    videoId && !isTikTok ? getYouTubeThumbnail(videoId, "medium") : null;
+    video && video.platform === "youtube"
+      ? getYouTubeThumbnail(video.videoId, "medium")
+      : null;
+  const showUnsupportedHint = !isValid && url.trim().length >= HINT_MIN_LENGTH;
 
-  // Check clipboard for YouTube URL
+  // Présence d'un texte dans le presse-papier, SANS le lire : lire le
+  // presse-papier à l'ouverture déclenche l'alerte « Autoriser le collage »
+  // d'iOS. Il n'est lu que sur appui de « Coller ».
   const checkClipboard = useCallback(async () => {
     try {
-      const text = await Clipboard.getStringAsync();
-      if (text && validateYouTubeUrl(text).isValid && text !== url) {
-        setClipboardUrl(text);
-      } else {
-        setClipboardUrl(null);
-      }
+      setClipboardHasText(await Clipboard.hasStringAsync());
     } catch {
-      // Clipboard access may fail silently
+      setClipboardHasText(false);
     }
-  }, [url]);
+  }, []);
 
   useEffect(() => {
     checkClipboard();
   }, [checkClipboard]);
 
-  const handlePaste = useCallback(() => {
-    if (clipboardUrl) {
-      setUrl(clipboardUrl);
-      setClipboardUrl(null);
+  const handlePaste = useCallback(async () => {
+    try {
+      const text = (await Clipboard.getStringAsync()).trim();
+      if (!text) return;
+      setUrl(text);
       setError(null);
+      Haptics.selectionAsync();
+    } catch {
+      // Accès refusé : l'utilisateur peut coller à la main.
     }
-  }, [clipboardUrl]);
+  }, []);
 
   const handleChangeText = useCallback((text: string) => {
     setUrl(text);
@@ -77,13 +94,18 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
   }, []);
 
   const handleAnalyze = useCallback(async () => {
-    if (!validation.isValid || isAnalyzing) return;
+    if (!video || isAnalyzing) return;
 
     Keyboard.dismiss();
 
     const netState = await NetInfo.fetch();
     if (!netState.isConnected) {
-      setError("Pas de connexion internet. Vérifiez votre réseau.");
+      setError(
+        tr(
+          "Pas de connexion internet. Vérifie ton réseau.",
+          "No internet connection. Check your network.",
+        ),
+      );
       return;
     }
 
@@ -93,7 +115,7 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
 
     try {
       const response = await videoApi.analyze({
-        url,
+        url: video.canonicalUrl,
         mode: options.mode,
         language: options.language,
         category: "auto",
@@ -103,20 +125,24 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
       if (!taskId) throw new Error("Pas de task_id retourné");
 
       startAnalysisAction(taskId);
+      setUrl("");
       router.push({
         pathname: "/(tabs)/analysis/[id]",
         params: { id: taskId },
       });
     } catch (err: unknown) {
       const message =
-        err instanceof Error ? err.message : "Erreur lors de l'analyse";
+        err instanceof Error
+          ? err.message
+          : tr("Erreur lors de l'analyse", "Analysis error");
       setError(message);
     } finally {
       setIsAnalyzing(false);
     }
-  }, [url, validation.isValid, isAnalyzing, options, startAnalysisAction]);
+  }, [video, isAnalyzing, options, startAnalysisAction, tr]);
 
-  const canAnalyze = validation.isValid && !isAnalyzing;
+  const canAnalyze = isValid && !isAnalyzing;
+  const platformsText = supportedPlatformsText(tr);
 
   return (
     <View style={styles.wrapper}>
@@ -126,11 +152,11 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
           styles.inputContainer,
           {
             backgroundColor: colors.glassBg,
-            borderColor: validation.isValid
+            borderColor: isValid
               ? isTikTok
                 ? "#06b6d4"
                 : palette.indigo
-              : url.length > 0 && !validation.isValid
+              : showUnsupportedHint
                 ? colors.accentError
                 : colors.glassBorder,
           },
@@ -139,14 +165,14 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
         <Ionicons
           name="link-outline"
           size={20}
-          color={validation.isValid ? palette.indigo : colors.textMuted}
+          color={isValid ? palette.indigo : colors.textMuted}
           style={styles.linkIcon}
         />
 
         <TextInput
           ref={inputRef}
           style={[styles.input, { color: colors.textPrimary }]}
-          placeholder="Colle un lien YouTube ou TikTok"
+          placeholder={tr("Colle le lien d'une vidéo", "Paste a video link")}
           placeholderTextColor={colors.textMuted}
           value={url}
           onChangeText={handleChangeText}
@@ -156,18 +182,26 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
           returnKeyType="go"
           onSubmitEditing={canAnalyze ? handleAnalyze : undefined}
           onFocus={checkClipboard}
-          accessibilityLabel="Lien YouTube ou TikTok"
+          accessibilityLabel={tr(
+            `Lien d'une vidéo ${platformsText}`,
+            `Link to a ${platformsText} video`,
+          )}
+          testID="url-input"
         />
 
         {/* Clipboard paste button */}
-        {clipboardUrl && !url && (
+        {clipboardHasText && !url && (
           <Pressable
             onPress={handlePaste}
             style={[styles.pasteButton, { backgroundColor: colors.bgElevated }]}
-            accessibilityLabel="Coller le lien vidéo du presse-papier"
+            accessibilityLabel={tr(
+              "Coller le lien du presse-papier",
+              "Paste the link from the clipboard",
+            )}
+            testID="url-input-paste"
           >
             <Text style={[styles.pasteText, { color: palette.indigo }]}>
-              Coller
+              {tr("Coller", "Paste")}
             </Text>
           </Pressable>
         )}
@@ -177,7 +211,8 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
           onPress={handleAnalyze}
           disabled={!canAnalyze}
           style={styles.analyzeButton}
-          accessibilityLabel="Analyser la vidéo"
+          accessibilityLabel={tr("Analyser la vidéo", "Analyse the video")}
+          testID="url-input-analyze"
         >
           <LinearGradient
             colors={
@@ -201,7 +236,7 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
                   { color: canAnalyze ? "#ffffff" : colors.textMuted },
                 ]}
               >
-                Analyser
+                {tr("Analyser", "Analyse")}
               </Text>
             )}
           </LinearGradient>
@@ -209,7 +244,7 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
       </View>
 
       {/* Mini preview when URL is valid */}
-      {videoId && (
+      {video && (
         <View
           style={[
             styles.preview,
@@ -259,10 +294,23 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
               style={[styles.previewId, { color: colors.textTertiary }]}
               numberOfLines={1}
             >
-              {videoId}
+              {video.videoId}
             </Text>
           </View>
         </View>
+      )}
+
+      {/* Lien non reconnu */}
+      {showUnsupportedHint && !error && (
+        <Text
+          style={[styles.error, { color: colors.textTertiary }]}
+          testID="url-input-unsupported"
+        >
+          {tr(
+            `Ce lien n'est pas une vidéo ${platformsText} reconnue.`,
+            `This link is not a recognised ${platformsText} video.`,
+          )}
+        </Text>
       )}
 
       {/* Error message */}
@@ -275,7 +323,7 @@ export const URLInput: React.FC<URLInputProps> = ({ onOptionsPress }) => {
       {/* Options link */}
       <Pressable onPress={onOptionsPress} style={styles.optionsLink}>
         <Text style={[styles.optionsText, { color: colors.textTertiary }]}>
-          Options avancées
+          {tr("Options avancées", "Advanced options")}
         </Text>
         <Ionicons
           name="chevron-forward"
