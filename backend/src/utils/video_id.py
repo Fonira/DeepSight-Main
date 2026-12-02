@@ -70,16 +70,18 @@ _YOUTUBE_HOSTS = frozenset(
 
 
 def is_supported_video_url(url: str) -> bool:
-    """Vrai si l'URL pointe vers YouTube ou TikTok (nom d'hôte vérifié).
+    """Vrai si l'URL pointe vers YouTube, TikTok, Instagram ou Facebook (nom
+    d'hôte vérifié).
 
     Remplace les tests « "youtube.com" in url » qui acceptaient n'importe quel
     hôte contenant ces mots (ex. https://evil.example/?youtube.com).
     """
+    from utils.social_url import is_social_video_url
     from utils.tiktok_url import is_tiktok_host_url
 
     if not url or not isinstance(url, str):
         return False
-    if is_tiktok_host_url(url):
+    if is_tiktok_host_url(url) or is_social_video_url(url):
         return True
     raw = normalize_url(url.strip())
     if "://" not in raw:

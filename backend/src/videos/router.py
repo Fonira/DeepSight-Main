@@ -187,6 +187,14 @@ from transcripts.tiktok import (
     resolve_tiktok_url,
 )
 
+# 📸 Instagram & Facebook (Supadata uniquement)
+from utils.social_url import SOCIAL_PLATFORMS, parse_social_url
+from transcripts.social import (
+    get_social_transcript,
+    get_social_video_info,
+    social_analysis_enabled,
+)
+
 # 🔔 Import du système de notifications (SSE)
 try:
     from notifications.router import notify_analysis_complete, notify_analysis_failed
@@ -350,6 +358,16 @@ async def quick_chat_prepare(
     # TikTok), paramètres de suivi retirés. L'ID numérique permet de retrouver
     # une analyse existante même si la vidéo arrive par un autre lien court.
     resolved_url = url
+    if platform in SOCIAL_PLATFORMS:
+        # Le chat rapide lit la transcription sans analyse : pour Instagram et
+        # Facebook, elle passe par l'analyse (Supadata, coût contrôlé).
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "unsupported_platform",
+                "message": "Le chat rapide n'est pas disponible pour Instagram et Facebook : lance l'analyse de la vidéo.",
+            },
+        )
     if platform == "tiktok":
         tiktok_ref = await resolve_tiktok_url(url)
         if not tiktok_ref:
@@ -876,6 +894,25 @@ async def analyze_video(
         request.url = tiktok_ref.canonical_url
         video_id = tiktok_ref.video_id
         logger.info(f"🎵 [TIKTOK] Detected TikTok video: {video_id}")
+    elif platform in SOCIAL_PLATFORMS:
+        # Hôte vérifié, sans paramètres de suivi ; Supadata résout les liens
+        # de partage (aucune requête de DeepSight vers Meta).
+        if not social_analysis_enabled():
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "platform_disabled",
+                    "message": "L'analyse des vidéos Instagram et Facebook est momentanément indisponible.",
+                },
+            )
+        social_ref = parse_social_url(request.url)
+        if not social_ref:
+            raise HTTPException(
+                status_code=400, detail={"code": "invalid_url", "message": "Lien Instagram ou Facebook invalide."}
+            )
+        request.url = social_ref.canonical_url
+        video_id = social_ref.video_id
+        logger.info(f"📸 [SOCIAL] Detected {platform} video: {video_id}")
     else:
         video_id = extract_video_id(request.url)
         if not video_id:
@@ -2944,6 +2981,8 @@ async def _analyze_video_background_v6(
             logger.info(f"📺 Fetching video info for {video_id} (platform={platform})...")
             if platform == "tiktok":
                 video_info = await get_tiktok_video_info(url)
+            elif platform in SOCIAL_PLATFORMS:
+                video_info = await get_social_video_info(url, platform, video_id)
             else:
                 video_info = await get_video_info(video_id)
             if not video_info:
@@ -2956,7 +2995,10 @@ async def _analyze_video_background_v6(
             # Imports lazy : évitent les coûts de chargement quand la feature ne tire pas.
             _channel_external_id: Optional[str] = None
             try:
-                if platform == "tiktok":
+                if platform in SOCIAL_PLATFORMS:
+                    # Contexte de chaîne : YouTube et TikTok seulement.
+                    _channel_external_id = None
+                elif platform == "tiktok":
                     from transcripts.tiktok import (
                         extract_tiktok_username_from_video_metadata as _extract_chan_id,
                     )
@@ -3032,6 +3074,12 @@ async def _analyze_video_background_v6(
                 elif platform == "tiktok":
                     transcript, transcript_timestamped, detected_lang = await get_tiktok_transcript(
                         url, video_id, duration=int(video_info.get("duration", 0) or 0), user_plan=user_plan
+                    )
+                elif platform in SOCIAL_PLATFORMS:
+                    # Supadata seul (natif puis IA, plafonné) ; lève une erreur
+                    # lisible si rien n'est disponible.
+                    transcript, transcript_timestamped, detected_lang = await get_social_transcript(
+                        url, platform, duration=int(video_info.get("duration", 0) or 0)
                     )
                 else:
                     _duration = int(video_info.get("duration", 0) or 0)

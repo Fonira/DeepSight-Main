@@ -1085,10 +1085,15 @@ async def _transcribe_safely(
 def detect_platform(url: str) -> str:
     """
     Détecte la plateforme d'une URL.
-    Retourne "tiktok" ou "youtube" (défaut).
+    Retourne "tiktok", "instagram", "facebook" (hôte vérifié) ou "youtube" (défaut).
     """
     if is_tiktok_url(url):
         return "tiktok"
+    from utils.social_url import parse_social_url
+
+    social = parse_social_url(url)
+    if social is not None:
+        return social.platform
     return "youtube"
 
 

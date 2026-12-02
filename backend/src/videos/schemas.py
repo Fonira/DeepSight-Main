@@ -552,14 +552,14 @@ class HybridAnalyzeRequest(BaseModel):
         if self.input_type:
             return self.input_type
 
-        # URL YouTube ou TikTok ? (nom d'hôte vérifié, pas une sous-chaîne)
+        # URL YouTube, TikTok, Instagram ou Facebook ? (nom d'hôte vérifié)
         if self.url:
             from utils.video_id import is_supported_video_url
 
             if is_supported_video_url(self.url):
                 return InputType.URL
             if not self.search_query and not (self.raw_text and len(self.raw_text) > 100):
-                raise ValueError("Seules les vidéos YouTube et TikTok peuvent être analysées.")
+                raise ValueError("Seules les vidéos YouTube, TikTok, Instagram et Facebook peuvent être analysées.")
 
         # Texte brut ?
         if self.raw_text and len(self.raw_text) > 100:
