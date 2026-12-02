@@ -42,6 +42,7 @@ import { palette } from "@/theme/colors";
 import { DoodleBackground } from "@/components/ui/DoodleBackground";
 import { TournesolRecommendations } from "@/components/tournesol/TournesolRecommendations";
 import { DeepSightSpinner } from "@/components/ui/DeepSightSpinner";
+import { conversationRoute } from "@/utils/appRoutes";
 
 // Platform logos HD
 const YOUTUBE_ICON = require("@/assets/platforms/youtube-icon-red.png");
@@ -92,13 +93,9 @@ export default function HomeScreen() {
     try {
       const result = await videoApi.quickChat(url);
       setQuickCallUrl("");
-      router.push({
-        pathname: "/(tabs)/hub",
-        params: {
-          summaryId: String(result.summary_id),
-          initialMode: "call",
-        },
-      } as any);
+      router.push(
+        conversationRoute(result.summary_id, { mode: "call" }) as never,
+      );
     } catch (err: any) {
       Alert.alert(
         "Erreur Quick Call",

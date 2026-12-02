@@ -1,8 +1,6 @@
 /**
- * ConversationContent — Contenu unifié (chat + voice) du mode conversation,
- * sans wrapper Modal. Utilisable :
- *   - embedded en tab (Hub) — passer `onMenuPress` pour le burger
- *   - dans un Modal (via wrapper `ConversationScreen`) — passer `onClose`
+ * ConversationContent — Contenu unifié (chat + voice) du mode conversation.
+ * Rendu par la route modale `app/conversation.tsx` (passer `onClose`).
  *
  * Layout two-pane :
  *   - Header
@@ -43,7 +41,7 @@ import {
 } from "../voice/voiceErrorMessages";
 import { VoiceSettings } from "../voice/VoiceSettings";
 import VoiceAddonModal from "../voice/VoiceAddonModal";
-import { HubAnalysisSheet } from "../hub/HubAnalysisSheet";
+import { AnalysisSheet } from "./AnalysisSheet";
 import { ConversationHeader } from "./ConversationHeader";
 import { ConversationFeed } from "./ConversationFeed";
 import { ConversationInput } from "./ConversationInput";
@@ -58,6 +56,11 @@ export interface ConversationContentProps {
   summaryId?: string;
   /** URL vidéo fraîche (mode Quick Call V3 streaming). */
   videoUrl?: string;
+  /**
+   * Agent vocal sans vidéo à utiliser à la place du compagnon par défaut
+   * (ex. `knowledge_tutor`, le Tuteur qui connaît toutes les analyses).
+   */
+  agentType?: "knowledge_tutor";
   /** Mode initial : 'chat' (mic gris) ou 'call' (auto-start mic). */
   initialMode: "chat" | "call";
   /** Title affiché dans le header. */
@@ -85,6 +88,7 @@ export interface ConversationContentProps {
 export const ConversationContent: React.FC<ConversationContentProps> = ({
   summaryId,
   videoUrl,
+  agentType,
   initialMode,
   videoTitle,
   channelName,
@@ -118,6 +122,7 @@ export const ConversationContent: React.FC<ConversationContentProps> = ({
   const conv = useConversation({
     summaryId,
     videoUrl,
+    agentType,
     initialMode,
     // Les erreurs de l'appel vocal n'étaient affichées nulle part (console seulement) :
     // micro refusé, quota, et surtout service vocal indisponible (503) restaient muets.
@@ -290,7 +295,7 @@ export const ConversationContent: React.FC<ConversationContentProps> = ({
         onClose={() => setAddonVisible(false)}
       />
 
-      <HubAnalysisSheet
+      <AnalysisSheet
         ref={summarySheetRef}
         summaryId={conv.summaryId ?? null}
         onClose={handleCloseSummary}

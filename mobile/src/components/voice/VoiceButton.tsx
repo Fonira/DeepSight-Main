@@ -37,7 +37,11 @@ import { useTabBarFootprint } from "../../hooks/useTabBarFootprint";
 import { palette } from "../../theme/colors";
 import { shadows } from "../../theme/shadows";
 
-export type VoiceAgentType = "explorer" | "companion" | "debate_moderator";
+export type VoiceAgentType =
+  | "explorer"
+  | "companion"
+  | "debate_moderator"
+  | "knowledge_tutor";
 
 interface VoiceButtonProps {
   /** ID de l'analyse vidéo. Optionnel pour le mode `companion` (chat libre). */

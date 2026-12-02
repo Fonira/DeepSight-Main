@@ -2313,7 +2313,8 @@ export const voiceApi = {
             | "explorer"
             | "companion"
             | "debate_moderator"
-            | "explorer_streaming";
+            | "explorer_streaming"
+            | "knowledge_tutor";
           language?: string;
           debate_id?: number;
           /** URL YouTube/TikTok pour mode `explorer_streaming` (Quick Voice Call mobile V3). */

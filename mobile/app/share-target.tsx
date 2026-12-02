@@ -29,6 +29,7 @@ import * as Haptics from "expo-haptics";
 import { videoApi, ApiError } from "@/services/api";
 import { useAnalysisStore } from "@/stores/analysisStore";
 import { normalizeVideoUrl } from "@/utils/urlNormalizer";
+import { conversationRoute } from "@/utils/appRoutes";
 import { getYouTubeThumbnail } from "@/utils/formatters";
 import { palette } from "@/theme/colors";
 
@@ -231,13 +232,7 @@ export default function ShareTargetScreen() {
       );
       if (!result?.summary_id) throw new Error("Pas de summary_id retourné.");
       if (closed.current) return;
-      router.replace({
-        pathname: "/(tabs)/hub",
-        params: {
-          summaryId: String(result.summary_id),
-          initialMode: "chat",
-        },
-      } as never);
+      router.replace(conversationRoute(result.summary_id) as never);
     } catch (err) {
       if (closed.current) return;
       setError({ ...describeError(err), canChat: false });

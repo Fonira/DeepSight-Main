@@ -253,6 +253,13 @@ function RootNavigator() {
             name="share-target"
             options={{ presentation: "modal", animation: "slide_from_bottom" }}
           />
+          <Stack.Screen
+            name="conversation"
+            options={{
+              presentation: "fullScreenModal",
+              animation: "slide_from_bottom",
+            }}
+          />
         </Stack>
       </DismissKeyboardView>
     </View>

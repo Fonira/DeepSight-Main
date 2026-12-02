@@ -39,7 +39,7 @@ import { DoodleBackground } from "@/components/ui/DoodleBackground";
 import { DeepSightSpinner } from "@/components/ui/DeepSightSpinner";
 import { VoiceButton } from "@/components/voice/VoiceButton";
 import { ConversationScreen } from "@/components/conversation";
-import { hubChatRoute } from "@/utils/studyNavigation";
+import { conversationRoute } from "@/utils/appRoutes";
 import type { AnalysisSummary } from "@/types";
 
 type SubTab = "chat" | "reviser";
@@ -85,13 +85,7 @@ export default function StudyScreen() {
     try {
       const result = await videoApi.quickChat(url);
       setQuickChatUrl("");
-      router.push({
-        pathname: "/(tabs)/hub",
-        params: {
-          summaryId: String(result.summary_id),
-          initialMode: "chat",
-        },
-      } as any);
+      router.push(conversationRoute(result.summary_id) as never);
     } catch (err: any) {
       Alert.alert(
         "Erreur",
@@ -437,7 +431,7 @@ export default function StudyScreen() {
                       ]}
                       onPress={() => {
                         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                        router.push(hubChatRoute(summary.id));
+                        router.push(conversationRoute(summary.id) as never);
                       }}
                     >
                       {/* Miniature vidéo */}
@@ -658,7 +652,9 @@ export default function StudyScreen() {
                             },
                           } as any)
                         }
-                        onChatIA={() => router.push(hubChatRoute(summary.id))}
+                        onChatIA={() =>
+                          router.push(conversationRoute(summary.id) as never)
+                        }
                         locked={isFree}
                         onLockedPress={handleLockedPress}
                       />

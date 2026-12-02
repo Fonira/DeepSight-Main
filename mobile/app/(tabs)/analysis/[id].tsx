@@ -28,7 +28,7 @@ import { VideoPlayer } from "@/components/analysis/VideoPlayer";
 import { StreamingOverlay } from "@/components/analysis/StreamingOverlay";
 import { AnalysisContentDisplay } from "@/components/analysis/AnalysisContentDisplay";
 import { ActionBar } from "@/components/analysis/ActionBar";
-import { ConversationScreen } from "@/components/conversation";
+import { conversationRoute } from "@/utils/appRoutes";
 import { DoodleBackground } from "@/components/ui/DoodleBackground";
 import { VoiceButton } from "@/components/voice/VoiceButton";
 import { TutorButton } from "@/components/tutor/TutorButton";
@@ -138,7 +138,6 @@ function AnalysisDetailScreenInner() {
   );
   const [activeTab, setActiveTab] = useState(initialTabIndex);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [isVoiceVisible, setIsVoiceVisible] = useState(false);
   const [isExportVisible, setIsExportVisible] = useState(false);
   const [isTutorVisible, setIsTutorVisible] = useState(false);
   const [searchBarVisible, setSearchBarVisible] = useState(Boolean(q));
@@ -232,11 +231,6 @@ function AnalysisDetailScreenInner() {
   });
 
   const [isFavorite, setIsFavorite] = useState(summary?.isFavorite ?? false);
-  // Mode conversation = quel mode initial pour ConversationScreen quand on ouvre
-  // depuis le bouton voice (FAB). 'call' déclenche auto-start mic. 'chat' = mic gris.
-  const [conversationInitialMode, setConversationInitialMode] = useState<
-    "chat" | "call"
-  >("call");
 
   React.useEffect(() => {
     if (summary) setIsFavorite(summary.isFavorite);
@@ -532,12 +526,12 @@ function AnalysisDetailScreenInner() {
         <Text
           style={[styles.chatPlaceholderTitle, { color: colors.textPrimary }]}
         >
-          Conversations dans le Hub
+          Discuter avec cette vidéo
         </Text>
         <Text
           style={[styles.chatPlaceholderText, { color: colors.textTertiary }]}
         >
-          Le chat avec cette vidéo se passe maintenant dans l'onglet Hub.
+          Pose tes questions par écrit ou lance un appel vocal.
         </Text>
         <Pressable
           style={[
@@ -545,20 +539,16 @@ function AnalysisDetailScreenInner() {
             { backgroundColor: palette.indigo },
           ]}
           onPress={() => {
-            router.push({
-              pathname: "/(tabs)/hub",
-              params: {
-                summaryId: String(resolvedSummaryId || id),
-                initialMode: "chat",
-              },
-            } as any);
+            router.push(
+              conversationRoute(resolvedSummaryId || id, {
+                title: summary?.title,
+              }) as never,
+            );
           }}
-          accessibilityLabel="Continuer la conversation dans le Hub"
+          accessibilityLabel="Ouvrir le chat avec cette vidéo"
           accessibilityRole="button"
         >
-          <Text style={styles.chatPlaceholderBtnText}>
-            Continuer dans le Hub
-          </Text>
+          <Text style={styles.chatPlaceholderBtnText}>Ouvrir le chat</Text>
           <Ionicons name="arrow-forward" size={18} color="#fff" />
         </Pressable>
       </View>
@@ -854,32 +844,20 @@ function AnalysisDetailScreenInner() {
           />
         )}
 
-        {/* Voice Chat — bouton FAB ouvre ConversationScreen en mode 'call' */}
+        {/* Voice Chat — le bouton ouvre la conversation en mode appel */}
         {summary && (
-          <>
-            <VoiceButton
-              summaryId={id as string}
-              videoTitle={summary.title || "Vidéo"}
-              onSessionStart={() => {
-                setConversationInitialMode("call");
-                setIsVoiceVisible(true);
-              }}
-            />
-            <ConversationScreen
-              visible={isVoiceVisible}
-              summaryId={summary.id}
-              initialMode={conversationInitialMode}
-              videoTitle={summary.title || "Vidéo"}
-              channelName={summary.channel}
-              platform={
-                (summary.platform === "tiktok" ? "tiktok" : "youtube") as
-                  | "youtube"
-                  | "tiktok"
-              }
-              initialFavorite={summary.isFavorite}
-              onClose={() => setIsVoiceVisible(false)}
-            />
-          </>
+          <VoiceButton
+            summaryId={id as string}
+            videoTitle={summary.title || "Vidéo"}
+            onSessionStart={() => {
+              router.push(
+                conversationRoute(summary.id, {
+                  mode: "call",
+                  title: summary.title,
+                }) as never,
+              );
+            }}
+          />
         )}
 
         {/* ── MODE FULLSCREEN ──────────────────────────────── */}

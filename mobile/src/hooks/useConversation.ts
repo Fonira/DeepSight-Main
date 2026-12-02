@@ -36,6 +36,11 @@ interface ConversationInput {
   summaryId?: string;
   /** URL vidéo fraîche → mode `explorer_streaming` (Quick Call V3). */
   videoUrl?: string;
+  /**
+   * Agent vocal sans vidéo à la place du compagnon (ex. `knowledge_tutor`).
+   * Ignoré quand `videoUrl` est fourni.
+   */
+  agentType?: "knowledge_tutor";
   /** Mode initial : 'chat' (mic gris) ou 'call' (auto-start mic). */
   initialMode: "chat" | "call";
   /** Callback erreur (ex: pour afficher un toast). */
@@ -57,7 +62,7 @@ export function useConversation(input: ConversationInput) {
   // session SDK ElevenLabs.
   const voice = useVoiceChat({
     summaryId: input.summaryId,
-    agentType: input.videoUrl ? "explorer_streaming" : undefined,
+    agentType: input.videoUrl ? "explorer_streaming" : input.agentType,
     onError: input.onError,
   });
 

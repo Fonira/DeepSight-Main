@@ -1,26 +1,26 @@
 /**
- * HubAnalysisSheet — Bottom sheet qui affiche l'analyse détaillée d'une
- * conversation depuis l'onglet Hub mobile, sans quitter le Hub.
+ * AnalysisSheet — Bottom sheet qui affiche l'analyse d'une vidéo depuis
+ * l'écran de conversation, sans le quitter.
  *
  * Affiche : header (titre vidéo + chaîne + thumbnail + plateforme + mots),
  * contenu markdown via AnalysisContentDisplay (disableScroll=true).
  *
  * États : loading (spinner), error (retry), empty (Quick Chat sans content).
  *
- * Le CTA "Ouvrir la vue complète" qui naviguait vers /(tabs)/analysis/[id]
- * a été retiré : il causait un crash de l'app. Toute l'analyse vit désormais
- * dans ce sheet, sans quitter le Hub.
+ * Le contenu n'est chargé et rendu qu'à la première ouverture : fermé
+ * (index -1), le sheet rendait toute l'analyse hors écran à chaque montage
+ * de la conversation.
  */
 
-import React, { forwardRef, useCallback, useMemo } from "react";
+import React, { forwardRef, useCallback, useMemo, useState } from "react";
 import {
   View,
   Text,
   StyleSheet,
   ActivityIndicator,
   Pressable,
-  Image,
 } from "react-native";
+import { Image } from "expo-image";
 import BottomSheet, {
   BottomSheetScrollView,
   BottomSheetBackdrop,
@@ -37,7 +37,7 @@ import { sp, borderRadius as br } from "@/theme/spacing";
 import { fontFamily, fontSize } from "@/theme/typography";
 import { palette } from "@/theme/colors";
 
-interface HubAnalysisSheetProps {
+interface AnalysisSheetProps {
   /** ID de l'analyse à afficher. Si null, le sheet n'effectue aucun fetch. */
   summaryId: string | null;
   /** Callback quand le sheet se ferme (swipe down ou backdrop tap). */
@@ -46,9 +46,15 @@ interface HubAnalysisSheetProps {
 
 const SNAP_POINTS: BottomSheetProps["snapPoints"] = ["65%", "92%"];
 
-export const HubAnalysisSheet = forwardRef<BottomSheet, HubAnalysisSheetProps>(
+export const AnalysisSheet = forwardRef<BottomSheet, AnalysisSheetProps>(
   ({ summaryId, onClose }, ref) => {
     const { colors } = useTheme();
+    // Passe à true à la première ouverture et y reste (pas de re-rendu à
+    // chaque ouverture/fermeture).
+    const [hasOpened, setHasOpened] = useState(false);
+    const handleChange = useCallback((index: number) => {
+      if (index > -1) setHasOpened(true);
+    }, []);
 
     const {
       data: summary,
@@ -61,7 +67,7 @@ export const HubAnalysisSheet = forwardRef<BottomSheet, HubAnalysisSheetProps>(
         if (!summaryId) throw new Error("no-summary-id");
         return videoApi.getSummary(summaryId);
       },
-      enabled: !!summaryId,
+      enabled: !!summaryId && hasOpened,
       staleTime: 60_000,
     });
 
@@ -90,13 +96,14 @@ export const HubAnalysisSheet = forwardRef<BottomSheet, HubAnalysisSheetProps>(
         snapPoints={SNAP_POINTS}
         enablePanDownToClose
         onClose={onClose}
+        onChange={handleChange}
         backdropComponent={renderBackdrop}
         backgroundStyle={[styles.bg, { backgroundColor: colors.bgPrimary }]}
         handleIndicatorStyle={{ backgroundColor: colors.textTertiary }}
       >
         <BottomSheetScrollView
           contentContainerStyle={styles.scrollContent}
-          testID="hub-analysis-sheet"
+          testID="analysis-sheet"
         >
           {summary ? (
             <View
@@ -106,6 +113,7 @@ export const HubAnalysisSheet = forwardRef<BottomSheet, HubAnalysisSheetProps>(
                 <Image
                   source={{ uri: summary.thumbnail }}
                   style={styles.thumb}
+                  contentFit="cover"
                   accessibilityLabel="Miniature vidéo"
                 />
               ) : (
@@ -169,7 +177,7 @@ export const HubAnalysisSheet = forwardRef<BottomSheet, HubAnalysisSheetProps>(
           ) : null}
 
           {isLoading ? (
-            <View style={styles.center} testID="hub-analysis-sheet-loading">
+            <View style={styles.center} testID="analysis-sheet-loading">
               <ActivityIndicator color={palette.indigo} />
               <Text
                 style={[
@@ -183,7 +191,7 @@ export const HubAnalysisSheet = forwardRef<BottomSheet, HubAnalysisSheetProps>(
           ) : null}
 
           {error && !isLoading ? (
-            <View style={styles.center} testID="hub-analysis-sheet-error">
+            <View style={styles.center} testID="analysis-sheet-error">
               <Ionicons
                 name="alert-circle-outline"
                 size={32}
@@ -204,7 +212,7 @@ export const HubAnalysisSheet = forwardRef<BottomSheet, HubAnalysisSheetProps>(
               <Pressable
                 onPress={() => refetch()}
                 accessibilityLabel="Réessayer"
-                testID="hub-analysis-sheet-retry"
+                testID="analysis-sheet-retry"
                 style={[
                   styles.retryButton,
                   {
@@ -221,7 +229,7 @@ export const HubAnalysisSheet = forwardRef<BottomSheet, HubAnalysisSheetProps>(
           ) : null}
 
           {!isLoading && !error && summary && !summary.content ? (
-            <View style={styles.center} testID="hub-analysis-sheet-empty">
+            <View style={styles.center} testID="analysis-sheet-empty">
               <Ionicons
                 name="document-text-outline"
                 size={32}
@@ -246,7 +254,7 @@ export const HubAnalysisSheet = forwardRef<BottomSheet, HubAnalysisSheetProps>(
           {!isLoading && !error && summary?.content ? (
             <View
               style={styles.contentWrapper}
-              testID="hub-analysis-sheet-content"
+              testID="analysis-sheet-content"
             >
               <AnalysisContentDisplay
                 content={summary.content}
@@ -261,7 +269,7 @@ export const HubAnalysisSheet = forwardRef<BottomSheet, HubAnalysisSheetProps>(
   },
 );
 
-HubAnalysisSheet.displayName = "HubAnalysisSheet";
+AnalysisSheet.displayName = "AnalysisSheet";
 
 const styles = StyleSheet.create({
   bg: {
@@ -348,4 +356,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default HubAnalysisSheet;
+export default AnalysisSheet;
