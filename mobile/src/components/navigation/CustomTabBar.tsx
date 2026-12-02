@@ -269,10 +269,12 @@ export function CustomTabBar({ state, navigation }: TabBarProps) {
   // Early return APRÈS tous les hooks pour respecter les Rules of Hooks.
   if (hidden) return null;
 
-  // Bottom padding: safe area on iOS (notch), small fixed on Android
+  // Bottom padding: safe area. Android is edge-to-edge (SDK 54): the system
+  // navigation bar (gesture pill or 3 buttons) is drawn over the app, so the
+  // bar must leave its inset free — a fixed 4 px put the tabs under it.
   const bottomPadding = Platform.select({
     ios: Math.max(insets.bottom, 0),
-    android: 4,
+    android: Math.max(insets.bottom, 4),
     default: 0,
   });
 

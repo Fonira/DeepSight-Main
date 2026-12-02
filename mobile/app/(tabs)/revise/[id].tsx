@@ -18,6 +18,8 @@ import {
   ScrollView,
   StyleSheet,
   Alert,
+  BackHandler,
+  Platform,
 } from "react-native";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
@@ -112,6 +114,22 @@ export default function ReviseScreen() {
   const openSubscription = useCallback(() => {
     router.push("/(tabs)/subscription" as never);
   }, [router]);
+
+  // Android : le bouton retour ferme d'abord l'exercice en cours (comme la
+  // croix), au lieu de quitter l'écran en perdant la progression affichée.
+  useFocusEffect(
+    useCallback(() => {
+      if (Platform.OS !== "android" || active === null) return undefined;
+      const subscription = BackHandler.addEventListener(
+        "hardwareBackPress",
+        () => {
+          closeExercise();
+          return true;
+        },
+      );
+      return () => subscription.remove();
+    }, [active, closeExercise]),
+  );
 
   const openExercise = useCallback(
     (mode: ReviseMode) => {

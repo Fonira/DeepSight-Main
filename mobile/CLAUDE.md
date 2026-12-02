@@ -34,6 +34,21 @@ debate) → absentes de l'UI.
 au premier plan ; le serveur envoie une notification push à la fin (`useNotificationNavigation`
 ouvre l'analyse au tap). L'écran de progression (`StreamingOverlay`) ne fait plus de polling.
 
+### Android
+
+- **Pas de dossier `android/` committé** (ignoré par git) : EAS Build le génère depuis `app.json` +
+  `app.config.js` (Continuous Native Generation). L'ancien dossier, figé en février 2026, faisait
+  ignorer `app.json` à EAS : les filtres de partage (`SEND text/*`) n'arrivaient pas dans les builds.
+  Vérifier en local : `npx expo prebuild -p android --no-install`, lire `android/app/src/main/AndroidManifest.xml`, puis supprimer `android/`.
+- **Notifications push** : Expo passe par Firebase (FCM). `app.config.js` ajoute
+  `android.googleServicesFile` depuis la variable EAS de type fichier `GOOGLE_SERVICES_JSON`
+  (ou un `./google-services.json` local, ignoré par git). Sans ce fichier, le build passe mais
+  Android ne reçoit pas de push. Il faut aussi la clé de compte de service FCM V1 dans les
+  identifiants EAS (`eas credentials` → Android → Push Notifications).
+- Les push d'analyse partent sur le canal `analysis` (créé par `setupNotificationChannels`).
+- Edge-to-edge (SDK 54) : la barre d'onglets réserve `insets.bottom` sur Android aussi.
+- Test hors Play Store : profil `preview` (APK, distribution interne).
+
 ## Structure
 
 | Dossier                   | Rôle                                         | Fichiers clés                                                                                      |
