@@ -26,14 +26,17 @@ describe("DismissKeyboardView", () => {
     expect(screen.getByText("child-content")).toBeTruthy();
   });
 
-  it("calls Keyboard.dismiss when the wrapper is pressed", () => {
+  it("calls Keyboard.dismiss when a touch it took ends", () => {
+    jest.spyOn(Keyboard, "isVisible").mockReturnValue(true);
     render(
       <DismissKeyboardView testID="wrap">
         <Text>child</Text>
       </DismissKeyboardView>,
     );
 
-    fireEvent.press(screen.getByTestId("wrap"));
+    // Le wrapper n'est plus un Pressable (voir DismissKeyboardView) : il
+    // devient répondeur clavier ouvert, et ferme le clavier au relâchement.
+    fireEvent(screen.getByTestId("wrap"), "responderRelease");
     expect(Keyboard.dismiss).toHaveBeenCalledTimes(1);
   });
 

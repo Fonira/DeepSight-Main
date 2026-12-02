@@ -52,6 +52,10 @@ choix servent de valeurs par défaut (analysisStore).
   raccroché (agent / connexion) et au bout de combien de secondes.
 - Écran d'analyse : aucune vue autour du texte ne doit changer de taille pendant le scroll (iOS
   compense le déplacement et le défilement se bloque).
+- Jamais de Pressable / Touchable autour d'une ScrollView ou d'une liste : sur iOS (Fabric), une
+  ScrollView ne défile plus quand un ancêtre est le répondeur JS
+  (`RCTScrollViewComponentView._shouldDisableScrollInteraction`). `DismissKeyboardView`, à la
+  racine, ne prend le toucher que clavier ouvert.
 
 ### Analyse en arrière-plan
 

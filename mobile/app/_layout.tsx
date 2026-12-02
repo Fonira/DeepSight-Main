@@ -242,7 +242,9 @@ function RootNavigator() {
       {/*
         DismissKeyboardView wraps the navigator so any tap that reaches the
         background (i.e. not absorbed by an interactive child) dismisses the
-        keyboard. ScrollView/FlatList children should set
+        keyboard. It only takes touches while the keyboard is open: on iOS a
+        ScrollView does not scroll while one of its ancestors is the JS
+        responder. ScrollView/FlatList children should set
         `keyboardShouldPersistTaps="handled"` to keep their inner buttons
         tappable while the keyboard is open.
       */}
