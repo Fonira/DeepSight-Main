@@ -334,15 +334,67 @@ async def _transcribe_chunk(client: httpx.AsyncClient, path: Path, *, api_key: s
     raise VoxtralError("retries exhausted")
 
 
+CLIP_FFMPEG_TIMEOUT_SECONDS = 30
+
+
+async def _clip_to_mp3(audio: bytes, filename: str) -> Optional[bytes]:
+    """Enregistrement du téléphone (m4a, aac, 3gp, webm…) → MP3 mono 16 kHz.
+
+    Même format que les tranches de la chaîne vidéo, accepté par Voxtral. Un
+    MP4 se lit depuis un fichier (son index peut être à la fin), pas d'un pipe.
+    None si ffmpeg est absent ou échoue : l'appelant envoie alors l'original.
+    """
+    suffix = Path(filename).suffix or ".m4a"
+    try:
+        with tempfile.TemporaryDirectory(prefix="deepsight-clip-") as tmp:
+            source = Path(tmp) / f"answer{suffix}"
+            target = Path(tmp) / "answer.mp3"
+            source.write_bytes(audio)
+            cmd = [
+                "ffmpeg",
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                str(source),
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "48k",
+                str(target),
+            ]
+            code, output = await _run(cmd, CLIP_FFMPEG_TIMEOUT_SECONDS)
+            if code != 0 or not target.exists() or target.stat().st_size == 0:
+                logger.warning(f"[VOXTRAL-STT] clip conversion failed (code={code}): {_last_line(output)}")
+                return None
+            return target.read_bytes()
+    except (OSError, ValueError) as exc:
+        logger.warning(f"[VOXTRAL-STT] clip conversion unavailable: {exc}")
+        return None
+
+
 async def transcribe_clip(audio: bytes, *, filename: str, mime: str = "audio/mp4") -> str:
     """Transcribe a short recording (a spoken answer to the oral Tutor).
 
-    One Mistral request, language detected by the model. Raises VoxtralError
-    when the key is missing or the API keeps failing; returns "" on silence.
+    The clip is converted to MP3 first (ffmpeg), like the video chunks, then
+    sent in one Mistral request; the model detects the language. Raises
+    VoxtralError when the key is missing or the API keeps failing; returns ""
+    on silence.
     """
     api_key = get_mistral_key()
     if not api_key:
         raise VoxtralError("MISTRAL_API_KEY missing")
+    if mime != "audio/mpeg":
+        converted = await _clip_to_mp3(audio, filename)
+        if converted:
+            audio, filename, mime = converted, "answer.mp3", "audio/mpeg"
     async with _client(60.0) as client:
         for attempt in range(2):
             response = await client.post(
