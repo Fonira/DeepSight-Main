@@ -2460,7 +2460,7 @@ async def handle_trial_will_end(session: AsyncSession, data: dict):
     trial_end_date = datetime.fromtimestamp(trial_end, tz=timezone.utc) if trial_end else None
     formatted_date = trial_end_date.strftime("%d/%m/%Y") if trial_end_date else "bientôt"
 
-    logger.info(f"Trial ending for user {user.id} ({user.email}) on {formatted_date}")
+    logger.info(f"Trial ending for user {user.id} on {formatted_date}")
 
     try:
         from services.email_service import email_service
@@ -2471,7 +2471,7 @@ async def handle_trial_will_end(session: AsyncSession, data: dict):
             trial_end_date=formatted_date,
             plan=user.plan or "plus",
         )
-        logger.info(f"Trial ending reminder sent to {user.email}")
+        logger.info(f"Trial ending reminder sent to user {user.id}")
     except Exception as e:
         # L'email est optionnel — ne pas bloquer le webhook
         logger.info(f"Trial ending email error (non-blocking): {e}")

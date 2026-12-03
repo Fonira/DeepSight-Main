@@ -852,7 +852,7 @@ async def analyze_playlist(
     print("📚 PLAYLIST ANALYSIS REQUEST", flush=True)
     print(f"   URL: {request.url}", flush=True)
     print(f"   Mode: {request.mode}", flush=True)
-    print(f"   User: {current_user.email}", flush=True)
+    print(f"   User: {current_user.id}", flush=True)
 
     playlist_id = extract_playlist_id(request.url)
     if not playlist_id:

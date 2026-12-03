@@ -80,8 +80,6 @@ async def test_llm_complete_falls_back_on_model_specific_400():
 
     with (
         patch.object(llm_provider, "get_mistral_key", return_value="k"),
-        patch.object(llm_provider, "get_deepseek_key", return_value=None),
-        patch.object(llm_provider, "is_deepseek_available", return_value=False),
         patch.object(llm_provider, "_call_api", side_effect=fake_call_api),
     ):
         result = await llm_provider.llm_complete(
@@ -105,8 +103,6 @@ async def test_llm_complete_does_not_retry_on_billing_error():
 
     with (
         patch.object(llm_provider, "get_mistral_key", return_value="k"),
-        patch.object(llm_provider, "get_deepseek_key", return_value=None),
-        patch.object(llm_provider, "is_deepseek_available", return_value=False),
         patch.object(llm_provider, "_call_api", side_effect=fake_call_api),
     ):
         result = await llm_provider.llm_complete(messages=[{"role": "user", "content": "x"}])

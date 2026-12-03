@@ -7,6 +7,13 @@
 ╚════════════════════════════════════════════════════════════════════════════════════╝
 """
 
+# RGPD : neutralise les clés des sous-traitants non déclarés AVANT tout autre
+# import (core.logging branche Axiom à l'import, certains modules lisent
+# os.environ directement). Voir core/subprocessors.py.
+from core.subprocessors import enforce_on_environ
+
+enforce_on_environ()
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -99,7 +106,6 @@ from auth.two_factor_router import router as two_factor_router
 from videos.router import router as videos_router
 from chat.router import router as chat_router
 from billing.router import router as billing_router
-from billing.voice_packs_router import router as voice_packs_router
 from admin.router import router as admin_router
 from admin.finetuning_router import router as finetuning_router
 from admin.email_dlq_router import router as email_dlq_router
@@ -919,6 +925,53 @@ async def lifespan(app: FastAPI):
         )
         logger.info("Title backfill scheduler registered (every 30 minutes)")
 
+        # 🔒 RGPD : effacement unique des données restées chez ElevenLabs (ancien
+        # sous-traitant). Verrou Redis entre workers, drapeau « fait » ensuite.
+        async def _scheduled_elevenlabs_purge():
+            try:
+                from core.cache import cache_service
+                from db.database import async_session_maker
+                from privacy.elevenlabs_purge import run_purge_once
+
+                backend = getattr(cache_service, "backend", None) if cache_service else None
+                await run_purge_once(async_session_maker, getattr(backend, "redis", None))
+            except Exception as e:
+                logger.error(f"ElevenLabs purge failed: {e}")
+
+        from datetime import datetime as _purge_dt, timedelta as _purge_td
+
+        scheduler.add_job(
+            _scheduled_elevenlabs_purge,
+            _IT(hours=6),
+            next_run_time=_purge_dt.now() + _purge_td(minutes=2),
+            id="elevenlabs_purge",
+            name="GDPR: one-time purge of ElevenLabs data",
+            replace_existing=True,
+        )
+        logger.info("ElevenLabs purge scheduler registered (first run in 2 minutes)")
+
+        # 🔒 RGPD : durées de conservation (statistiques 13 mois, audit 12 mois,
+        # comptes inactifs 3 ans + préavis 30 jours). Un seul worker par jour.
+        async def _scheduled_privacy_retention():
+            try:
+                from core.cache import cache_service
+                from db.database import async_session_maker
+                from privacy.retention import run_retention_once_a_day
+
+                backend = getattr(cache_service, "backend", None) if cache_service else None
+                await run_retention_once_a_day(async_session_maker, getattr(backend, "redis", None))
+            except Exception as e:
+                logger.error(f"Privacy retention failed: {e}")
+
+        scheduler.add_job(
+            _scheduled_privacy_retention,
+            CronTrigger(hour=3, minute=40),
+            id="privacy_retention",
+            name="GDPR: retention periods",
+            replace_existing=True,
+        )
+        logger.info("Privacy retention scheduler registered (daily 03:40)")
+
         # 📊 DeepSight trending pre-cache job (every hour)
         async def _scheduled_deepsight_trending_refresh():
             """Pre-cache DeepSight most-analyzed videos."""
@@ -1175,9 +1228,8 @@ app.include_router(videos_router, prefix="/api/videos", tags=["Videos"])
 app.include_router(chat_router, prefix="/api/chat", tags=["Chat"])
 app.include_router(billing_router, prefix="/api/billing", tags=["Billing"])
 app.include_router(billing_router, prefix="/api/stripe", tags=["Stripe"], include_in_schema=False)
-app.include_router(voice_packs_router, tags=["Voice Packs"])
 logger.info("Billing router loaded (available at /api/billing and /api/stripe)")
-logger.info("Voice packs router loaded (available at /api/billing/voice-packs)")
+# Packs de minutes vocales : plus vendus depuis la fin des appels ElevenLabs (RGPD).
 app.include_router(admin_router, prefix="/api/admin", tags=["Admin"])
 app.include_router(finetuning_router, prefix="/api/admin/finetune", tags=["Fine-tuning"])
 app.include_router(email_dlq_router, prefix="/api/admin", tags=["Admin — Email DLQ"])
@@ -1314,6 +1366,12 @@ if VOICE_ROUTER_AVAILABLE:
 if TUTOR_ROUTER_AVAILABLE:
     app.include_router(tutor_router, prefix="/api/tutor", tags=["Tutor"])
     logger.info("🎓 Tutor router loaded (POST /api/tutor/session/start)")
+
+# 🎙️ Dictée au micro (Voxtral, Mistral UE) — remplace les appels vocaux ElevenLabs
+from dictation.router import router as dictation_router
+
+app.include_router(dictation_router, prefix="/api/dictation", tags=["Dictation"])
+logger.info("🎙️ Dictation router loaded (POST /api/dictation/transcribe)")
 
 # 🎨 Tutor concepts router (carrousel doodles — sprint 2026-05-18)
 try:

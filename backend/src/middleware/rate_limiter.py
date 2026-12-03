@@ -66,6 +66,7 @@ DEFAULT_LIMITS = {
     "chat": (20, 60),  # 20 messages chat/min par compte
     "chat_ask": (20, 60),  # 20 questions/min par compte
     "voice_session": (4, 60),  # créations d'appel vocal (agent ElevenLabs)
+    "dictation": (20, 60),  # dictées transcrites par Voxtral (Mistral)
     "study": (20, 60),  # flashcards / quiz / cartes mentales générés
     "search": (60, 60),  # recherche web, sémantique, académique
     "api": (100, 60),  # 100 appels API/min
@@ -98,6 +99,7 @@ LONG_WINDOWS: dict[str, tuple[tuple[int, int], ...]] = {
     "chat": ((300, 3600),),
     "chat_ask": ((300, 3600),),
     "voice_session": ((20, 3600),),
+    "dictation": ((200, 3600),),
     "study": ((200, 3600),),
     "tts": ((100, 3600),),
     "screenshot": ((60, 3600),),
@@ -156,6 +158,7 @@ ENDPOINT_CATEGORIES = {
     "/api/chat/ask": "chat_ask",
     "/api/export": "export",
     "/api/tts": "tts",
+    "/api/dictation/transcribe": "dictation",
     "/api/images/detect": "screenshot",
     "/api/share": "share_create",
 }

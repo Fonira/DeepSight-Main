@@ -46,7 +46,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
         ("POST", "/api/auth/google/token"),
         ("GET", "/api/auth/facebook/callback"),
         ("POST", "/api/billing/webhook"),
-        ("POST", "/api/voice/tools/search-transcript"),
         ("GET", "/api/thumbnails/thumbnails/abc/card.webp"),
         ("GET", "/api/exports/audio/0b8f9a3c"),
         ("GET", "/api/billing/plans"),
@@ -77,6 +76,9 @@ def test_public_routes(method, path):
         ("GET", "/api/auth/login"),  # bonne route, mauvaise méthode
         ("POST", "/api/billing/plans"),
         ("GET", "/api/voice/tools/search-transcript"),
+        # ElevenLabs n'est plus un sous-traitant : ses rappels restent fermés
+        ("POST", "/api/voice/tools/search-transcript"),
+        ("POST", "/api/voice/webhook"),
         ("GET", "/api/healthz"),
     ],
 )

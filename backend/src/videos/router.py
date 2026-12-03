@@ -4734,7 +4734,6 @@ async def create_all_study_materials(
 
 from .intelligent_discovery import (
     IntelligentDiscoveryService,
-    TikTokSearcher,
     generate_text_video_id,
     tiktok_engagement_score,
     validate_raw_text,
@@ -4773,7 +4772,7 @@ async def discover_videos(
 
     start = time.time()
 
-    logger.info(f"🔍 [DISCOVER] User {current_user.email} searching: {request.query}")
+    logger.info(f"🔍 [DISCOVER] User {current_user.id} searching ({len(request.query or '')} chars)")
 
     try:
         result = await IntelligentDiscoveryService.discover(
@@ -4817,7 +4816,7 @@ async def discover_best_video(
     GRATUIT - Ne consomme pas de crédits.
     Retourne directement le meilleur candidat.
     """
-    logger.info(f"🏆 [DISCOVER/BEST] User {current_user.email} searching: {query}")
+    logger.info(f"🏆 [DISCOVER/BEST] User {current_user.id} searching ({len(query or '')} chars)")
 
     lang_list = [l.strip() for l in languages.split(",")]
 
@@ -4843,24 +4842,14 @@ def _build_youtube_url(video_id: str) -> str:
     return f"https://www.youtube.com/watch?v={video_id}"
 
 
-def _build_tiktok_url(video_id: str, channel_id: str) -> str:
-    if channel_id:
-        return f"https://www.tiktok.com/@{channel_id}/video/{video_id}"
-    return f"https://www.tiktok.com/video/{video_id}"
-
-
-# Durée de vie du cache des recherches TikTok (Brave facture chaque requête ;
-# ses conditions n'autorisent qu'un stockage transitoire des résultats).
-_SOCIAL_SEARCH_CACHE_TTL = 600
-
-
 @router.post("/discover/search")
 async def discover_search_videos(
     query: str = Query(..., min_length=1, max_length=200, description="Requête de recherche"),
     languages: str = Query("fr,en", max_length=40, description="Langues séparées par virgule"),
     limit: int = Query(15, ge=1, le=50, description="Nombre max de résultats"),
     sort_by: str = Query("quality", description="Tri: quality, views, date, academic"),
-    platform: str = Query("youtube", pattern="^(youtube|tiktok)$", description="youtube | tiktok"),
+    # La recherche TikTok (Brave) a été retirée : l'app n'a plus de recherche (RGPD).
+    platform: str = Query("youtube", pattern="^youtube$", description="youtube"),
     current_user: User = Depends(get_current_user),
 ):
     """
@@ -4878,76 +4867,6 @@ async def discover_search_videos(
     )
 
     try:
-        if platform == "tiktok":
-            if not TikTokSearcher.is_available():
-                return {
-                    "videos": [],
-                    "total": 0,
-                    "query": query,
-                    "platform": "tiktok",
-                    "unavailable": True,
-                    "message": "La recherche TikTok est momentanément indisponible.",
-                }
-
-            search_lang = (languages.split(",")[0].strip().lower() or "fr")[:5]
-            cache_key = None
-            videos = None
-            try:
-                from core.cache import cache_service, hash_query, make_cache_key
-
-                cache_key = make_cache_key(
-                    "discover_tiktok", search_lang, str(limit), hash_query(" ".join(query.lower().split()))
-                )
-                videos = await cache_service.get(cache_key)
-            except Exception as cache_err:
-                logger.debug(f"[DISCOVER/SEARCH] TikTok cache read skipped: {cache_err}")
-
-            if not isinstance(videos, list):
-                candidates = await asyncio.wait_for(
-                    TikTokSearcher.search(query, max_results=limit, language=search_lang),
-                    timeout=15.0,
-                )
-                videos = [
-                    {
-                        "video_id": c.video_id,
-                        "title": c.title,
-                        "channel": c.channel,
-                        "thumbnail_url": c.thumbnail_url,
-                        "duration": c.duration,
-                        "view_count": c.view_count,
-                        "like_count": c.like_count,
-                        "comment_count": c.comment_count,
-                        "share_count": c.share_count,
-                        # Brave ne donne ni likes ni commentaires : pas de score affiché.
-                        "quality_score": 0,
-                        "tournesol_score": 0,
-                        "published_at": c.published_at.isoformat() if c.published_at else None,
-                        "is_tournesol_pick": False,
-                        "platform": "tiktok",
-                        "video_url": c.source_url or _build_tiktok_url(c.video_id, c.channel_id),
-                    }
-                    for c in candidates
-                ]
-                if videos and cache_key:
-                    try:
-                        await cache_service.set(cache_key, videos, ttl=_SOCIAL_SEARCH_CACHE_TTL)
-                    except Exception as cache_err:
-                        logger.debug(f"[DISCOVER/SEARCH] TikTok cache write skipped: {cache_err}")
-
-            # « quality » : ordre de pertinence de Brave.
-            if sort_by == "date":
-                videos = sorted(videos, key=lambda v: v.get("published_at") or "", reverse=True)
-            elif sort_by == "views":
-                videos = sorted(videos, key=lambda v: v.get("view_count") or 0, reverse=True)
-            videos = videos[:limit]
-            logger.info(f"✅ [DISCOVER/SEARCH] Returning {len(videos)} TikTok videos")
-            return {
-                "videos": videos,
-                "total": len(videos),
-                "query": query,
-                "platform": "tiktok",
-            }
-
         lang_list = [l.strip() for l in languages.split(",")]
 
         result = await asyncio.wait_for(
@@ -5672,7 +5591,7 @@ async def analyze_images(
         category=request.category,
     )
 
-    logger.info(f"📸 [IMAGES] User {current_user.email} - {len(request.images)} images - task={task_id}")
+    logger.info(f"📸 [IMAGES] User {current_user.id} - {len(request.images)} images - task={task_id}")
 
     return AnalyzeImagesResponse(
         task_id=task_id,

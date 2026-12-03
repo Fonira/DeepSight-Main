@@ -1,0 +1,23 @@
+{% extends "_base.html" %} {% from "_macros.html" import cta_button,
+warning_box %} {% block title %}Votre compte {{ app_name }} sera supprimé le {{
+deletion_date }}{% endblock %} {% block preheader %}Sans connexion d'ici le {{
+deletion_date }}, votre compte et vos analyses seront supprimés.{% endblock %}
+{% block header_icon %}🗂️{% endblock %} {% block header_title %}Votre compte
+est inactif depuis 3 ans{% endblock %} {% block content %}
+<p class="greeting">{{ username }},</p>
+<p class="text">
+  Vous ne vous êtes pas connecté à {{ app_name }} depuis plus de 3 ans. Pour ne
+  pas garder vos données plus longtemps que nécessaire, votre compte, vos
+  analyses et vos conversations seront supprimés le
+  <strong>{{ deletion_date }}</strong>.
+</p>
+
+{{ warning_box('Pour garder votre compte, il suffit de vous connecter avant le '
+~ deletion_date ~ '.') }} {{ cta_button(frontend_url + '/login', 'Me connecter')
+}}
+
+<p class="text">
+  Avant cette date, vous pouvez aussi télécharger vos données depuis votre
+  compte (Profil, puis « Télécharger mes données »).
+</p>
+{% endblock %}

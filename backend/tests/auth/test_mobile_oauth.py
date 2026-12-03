@@ -452,11 +452,12 @@ async def _delete(user, **body):
 
     session = MagicMock()
     session.scalars = AsyncMock(return_value=MagicMock(all=lambda: []))
+    session.execute = AsyncMock()
     session.delete = AsyncMock()
     session.commit = AsyncMock()
     with (
-        patch("auth.router.invalidate_user_session", new_callable=AsyncMock),
-        patch("auth.router.log_audit", new_callable=AsyncMock) as audit,
+        patch("auth.account_deletion.invalidate_user_session", new_callable=AsyncMock),
+        patch("auth.account_deletion.log_audit", new_callable=AsyncMock) as audit,
     ):
         result = await delete_account(DeleteAccountRequest(**body), current_user=user, session=session)
     return result, session, audit

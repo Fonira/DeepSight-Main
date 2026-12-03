@@ -1,12 +1,12 @@
 """
 Router /api/tutor/* — Le Tuteur conversationnel (sessions Redis TTL 1h).
 
-V1.0 : POST /session/start uniquement.
-LLM = Mistral (medium/large selon plan) via llm_complete (auto-fallback). Voix V1.1 (audio_url=None).
+Le Tuteur est écrit : LLM Mistral (medium/large selon plan) via llm_complete.
+Il part de l'analyse de la vidéo (summary_id). L'utilisateur peut dicter sa
+réponse : la dictée est transcrite à part (/api/dictation), puis envoyée ici
+comme du texte. Le mode oral (synthèse ElevenLabs) a été retiré (RGPD).
 """
 
-import base64
-import binascii
 import logging
 from typing import Optional
 
@@ -34,13 +34,9 @@ from .service import (
     load_session,
     make_session_id,
     now_ms,
-    synthesize_audio_data_url,
-    estimate_audio_seconds,
     load_analysis_context,
-    ELEVENLABS_FAST_MODEL_ID,
 )
 from .prompts import (
-    build_revision_system_prompt,
     build_tutor_system_prompt,
     TUTOR_PERSONA_VERSION,
 )
@@ -90,31 +86,8 @@ def _select_tutor_model(user_plan: str | None) -> str:
     return _TUTOR_MODEL_BY_PLAN.get((user_plan or "").lower(), _TUTOR_MODEL_DEFAULT)
 
 
-# ── Tuteur oral (mode voice) ────────────────────────────────────────────────
-VOICE_SESSION_MAX_MS = 15 * 60 * 1000
-VOICE_SESSION_MAX_TURNS = 80  # 40 échanges question / réponse
-VOICE_CLIP_MAX_BYTES = 3 * 1024 * 1024
-VOICE_CLIP_MAX_MS = 90_000
-_CLIP_EXTENSIONS = {
-    "audio/mp4": "m4a",
-    "audio/m4a": "m4a",
-    "audio/x-m4a": "m4a",
-    "audio/aac": "aac",
-    "audio/mpeg": "mp3",
-    "audio/wav": "wav",
-    "audio/x-wav": "wav",
-    "audio/webm": "webm",
-}
-
-
 def _system_prompt(state: TutorSessionState) -> str:
-    """Prompt du Tuteur : révision orale (voice) ou dialogue écrit sur un concept."""
-    if state.mode == "voice":
-        return build_revision_system_prompt(
-            state.source_video_title,
-            state.analysis_context,
-            lang=state.lang,
-        )
+    """Prompt du Tuteur : dialogue sur le concept, appuyé sur l'analyse de la vidéo."""
     return build_tutor_system_prompt(
         concept_term=state.concept_term,
         concept_def=state.concept_def,
@@ -122,66 +95,6 @@ def _system_prompt(state: TutorSessionState) -> str:
         lang=state.lang,
         analysis_context=state.analysis_context,
     )
-
-
-async def _check_voice_minutes(user: User, db: AsyncSession) -> None:
-    """429 si les minutes vocales du mois sont épuisées (fail-open si la base hoquette)."""
-    from voice.quota import check_voice_quota
-
-    try:
-        quota = await check_voice_quota(user.id, user.plan or "free", db)
-        can_use = bool(quota.get("can_use", True))
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[tutor] voice quota check failed (allowed): %s", exc)
-        return
-    if not can_use:
-        raise HTTPException(
-            status_code=429,
-            detail={
-                "code": "voice_quota_exceeded",
-                "message": "Tes minutes vocales du mois sont épuisées.",
-            },
-        )
-
-
-async def _user_voice_id(user_id: int, db: AsyncSession) -> Optional[str]:
-    """Voix ElevenLabs choisie dans les réglages vocaux (None : voix par défaut)."""
-    from voice.preferences import get_user_voice_preferences
-
-    try:
-        prefs = await get_user_voice_preferences(user_id, db)
-        voice_id = getattr(prefs, "voice_id", None)
-        return voice_id if isinstance(voice_id, str) and voice_id else None
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[tutor] voice preferences unavailable: %s", exc)
-        return None
-
-
-async def _bill_voice_seconds(user_id: int, seconds: int, db: AsyncSession) -> None:
-    """Décompte les minutes vocales (enregistrement + voix du Tuteur)."""
-    if seconds <= 0:
-        return
-    from voice.quota import deduct_voice_usage
-
-    try:
-        await deduct_voice_usage(user_id, seconds, db)
-        await db.commit()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[tutor] voice usage not recorded (%ss): %s", seconds, exc)
-
-
-def _decode_clip(audio_b64: str) -> bytes:
-    """Audio base64 (data URL acceptée) → octets, avec contrôle de taille."""
-    payload = audio_b64.split(",", 1)[1] if audio_b64.startswith("data:") else audio_b64
-    try:
-        audio = base64.b64decode(payload, validate=False)
-    except (binascii.Error, ValueError):
-        raise HTTPException(status_code=400, detail="Audio illisible")
-    if not audio:
-        raise HTTPException(status_code=422, detail="Enregistrement vide")
-    if len(audio) > VOICE_CLIP_MAX_BYTES:
-        raise HTTPException(status_code=413, detail="Réponse trop longue (90 s maximum)")
-    return audio
 
 
 def _extract_llm_content(llm_result) -> str:
@@ -210,7 +123,7 @@ async def session_start(
 
     redis = _get_redis()
 
-    # Le Tuteur (écrit et oral) part de l'analyse de la vidéo : titre + contenu.
+    # Le Tuteur part de l'analyse de la vidéo : titre + contenu.
     analysis_context: Optional[str] = None
     source_title = body.source_video_title
     if body.summary_id is not None:
@@ -220,11 +133,6 @@ async def session_start(
         title, content = loaded
         analysis_context = content or None
         source_title = source_title or title or None
-
-    voice_id: Optional[str] = None
-    if body.mode == "voice":
-        await _check_voice_minutes(user, db)
-        voice_id = await _user_voice_id(user.id, db)
 
     # Créer la session
     session_id = make_session_id()
@@ -240,7 +148,6 @@ async def session_start(
         started_at_ms=now_ms(),
         persona_version=TUTOR_PERSONA_VERSION,
         analysis_context=analysis_context,
-        voice_id=voice_id,
     )
     await create_session(redis, state)
 
@@ -273,29 +180,13 @@ async def session_start(
         TutorTurn(role="assistant", content=first_prompt, timestamp_ms=now_ms()),
     )
 
-    # Tuteur oral : la question est lue par la voix choisie (modèle rapide).
-    audio_url: Optional[str] = None
-    if body.mode == "voice":
-        audio_url = await synthesize_audio_data_url(
-            first_prompt,
-            lang=body.lang,
-            voice_id=voice_id,
-            model_id=ELEVENLABS_FAST_MODEL_ID,
-        )
-        await _bill_voice_seconds(user.id, estimate_audio_seconds(audio_url), db)
-
     logger.info(
-        "[tutor] session_start ok session_id=%s user_id=%s plan=%s mode=%s",
+        "[tutor] session_start ok session_id=%s user_id=%s plan=%s",
         session_id,
         user.id,
         user.plan,
-        body.mode,
     )
-    return SessionStartResponse(
-        session_id=session_id,
-        first_prompt=first_prompt,
-        audio_url=audio_url,
-    )
+    return SessionStartResponse(session_id=session_id, first_prompt=first_prompt)
 
 
 @router.post("/session/{session_id}/turn", response_model=SessionTurnResponse)
@@ -303,16 +194,9 @@ async def session_turn(
     session_id: str,
     body: SessionTurnRequest,
     user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_session),
 ):
-    """Un tour de conversation : user input -> IA response."""
+    """Un tour de conversation : réponse écrite (ou dictée) -> réponse du Tuteur."""
     _check_plan_access(user)
-
-    if not body.user_input and not body.audio_blob_b64:
-        raise HTTPException(
-            status_code=400,
-            detail="user_input ou audio_blob_b64 requis",
-        )
 
     redis = _get_redis()
     state = await load_session(redis, session_id)
@@ -321,47 +205,11 @@ async def session_turn(
     if state.user_id != user.id:
         raise HTTPException(status_code=403, detail="Session non autorisée")
 
-    if state.mode == "voice" and (
-        now_ms() - state.started_at_ms > VOICE_SESSION_MAX_MS or len(state.turns) >= VOICE_SESSION_MAX_TURNS
-    ):
-        raise HTTPException(
-            status_code=409,
-            detail="Session de révision terminée : relance-en une nouvelle.",
-        )
-
-    # Réponse orale : transcrite par Voxtral.
-    user_text = body.user_input
-    user_transcript: Optional[str] = None
-    clip_seconds = 0
-    if body.audio_blob_b64 and not user_text:
-        if body.audio_duration_ms and body.audio_duration_ms > VOICE_CLIP_MAX_MS:
-            raise HTTPException(status_code=413, detail="Réponse trop longue (90 s maximum)")
-        audio = _decode_clip(body.audio_blob_b64)
-        mime = (body.audio_mime or "audio/mp4").lower()
-        from transcripts.voxtral_stt import VoxtralError, transcribe_clip
-
-        try:
-            user_text = await transcribe_clip(
-                audio,
-                filename=f"answer.{_CLIP_EXTENSIONS.get(mime, 'm4a')}",
-                mime=mime,
-            )
-        except VoxtralError as exc:
-            logger.warning("[tutor] transcription failed session=%s: %s", session_id, exc)
-            raise HTTPException(status_code=502, detail="Transcription indisponible, réessaie.")
-        if not user_text.strip():
-            raise HTTPException(
-                status_code=422,
-                detail="Je n'ai pas entendu de réponse, réessaie.",
-            )
-        user_transcript = user_text
-        clip_seconds = -(-(body.audio_duration_ms or 0) // 1000)
-
     # Append user turn
     await append_turn(
         redis,
         session_id,
-        TutorTurn(role="user", content=user_text, timestamp_ms=now_ms()),
+        TutorTurn(role="user", content=body.user_input, timestamp_ms=now_ms()),
     )
 
     # Reload to get full conversation
@@ -395,18 +243,6 @@ async def session_turn(
         TutorTurn(role="assistant", content=ai_response, timestamp_ms=now_ms()),
     )
 
-    # Tuteur oral : réplique lue par la voix choisie ; minutes décomptées
-    # (enregistrement de l'utilisateur + voix du Tuteur).
-    audio_url: Optional[str] = None
-    if state.mode == "voice":
-        audio_url = await synthesize_audio_data_url(
-            ai_response,
-            lang=state.lang,
-            voice_id=state.voice_id,
-            model_id=ELEVENLABS_FAST_MODEL_ID,
-        )
-        await _bill_voice_seconds(user.id, clip_seconds + estimate_audio_seconds(audio_url), db)
-
     # Reload pour avoir le turn count à jour
     state = await load_session(redis, session_id)
 
@@ -416,12 +252,7 @@ async def session_turn(
         user.id,
         len(state.turns),
     )
-    return SessionTurnResponse(
-        ai_response=ai_response,
-        audio_url=audio_url,
-        turn_count=len(state.turns),
-        user_transcript=user_transcript,
-    )
+    return SessionTurnResponse(ai_response=ai_response, turn_count=len(state.turns))
 
 
 @router.post("/session/{session_id}/end", response_model=SessionEndResponse)
@@ -442,7 +273,6 @@ async def session_end(
     duration_sec = max(0, (now_ms() - state.started_at_ms) // 1000)
     source_summary_url = f"/dashboard?id={state.summary_id}" if state.summary_id else None
 
-    # V1.1 : log analytics dans table AnalyticsEvent (placeholder)
     logger.info(
         "[tutor] session ended %s user=%s duration=%ss turns=%d",
         session_id,

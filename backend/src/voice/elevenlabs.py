@@ -366,6 +366,37 @@ class ElevenLabsClient:
         _ensure_success(response, "list_agents")
         return response.json()
 
+    async def list_conversations(
+        self, *, agent_id: str | None = None, cursor: str | None = None, page_size: int = 100
+    ) -> dict:
+        """One page of conversations ({conversations, next_cursor, has_more})."""
+        params: dict[str, Any] = {"page_size": page_size}
+        if agent_id:
+            params["agent_id"] = agent_id
+        if cursor:
+            params["cursor"] = cursor
+        response = await self._client.get("/convai/conversations", params=params)
+        _ensure_success(response, "list_conversations")
+        return response.json()
+
+    async def delete_conversation(self, conversation_id: str) -> bool:
+        """Delete a conversation (audio and transcript). True when it is gone."""
+        try:
+            response = await self._client.delete(f"/convai/conversations/{conversation_id}")
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "elevenlabs.delete_conversation_error",
+                extra={"conversation_id": conversation_id, "error": str(exc)},
+            )
+            return False
+        if 200 <= response.status_code < 300 or response.status_code == 404:
+            return True
+        logger.warning(
+            "elevenlabs.delete_conversation_failed",
+            extra={"conversation_id": conversation_id, "status": response.status_code},
+        )
+        return False
+
     async def get_signed_url(self, agent_id: str) -> tuple[str, str]:
         """Get a signed WebSocket URL for a conversation session.
 

@@ -61,10 +61,9 @@ PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
         # Google/Facebook (PKCE, usage unique) contre les jetons
         ("GET", "/api/auth/providers"),
         ("POST", "/api/auth/oauth/exchange"),
-        # Webhooks signés (Stripe, ElevenLabs)
+        # Webhooks signés (Stripe)
         ("POST", "/api/billing/webhook"),
         ("POST", "/api/stripe/webhook"),
-        ("POST", "/api/voice/webhook"),
         # Vitrine publique : grille tarifaire et formulaire de contact
         ("GET", "/api/billing/plans"),
         ("POST", "/api/contact"),
@@ -74,8 +73,6 @@ PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
 # (méthode, préfixe). Les routes sous ces préfixes n'acceptent qu'un segment
 # final ou servent des fichiers : pas de traversée vers d'autres routes.
 PUBLIC_PREFIXES: tuple[tuple[str, str], ...] = (
-    # Outils de l'agent vocal appelés par ElevenLabs (jeton d'outil signé)
-    ("POST", "/api/voice/tools/"),
     # Tâches planifiées (secret CRON vérifié par la route)
     ("POST", "/api/health/cron/"),
     # Fichiers chargés par <img> / <audio>, donc sans en-tête Authorization

@@ -258,8 +258,6 @@ async def test_discovery_searches_disabled(public_data_only):
     from videos.intelligent_discovery import YouTubeSearcher
 
     assert await YouTubeSearcher.search("climat") == []
-    # TikTokSearcher passe par l'API Brave (officielle) : elle reste active en
-    # mode PUBLIC_DATA_ONLY (voir tests/videos/test_social_share_and_search.py).
     assert await _ytdlp_search("climat") is None
     assert await _ytdlp_search_tiktok("climat") is None
 

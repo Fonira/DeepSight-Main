@@ -383,7 +383,7 @@ async def authenticate_user(
     if not user.email_verified and not email_service_configured:
         user.email_verified = True
         await session.commit()
-        print(f"⚠️ Auto-verified user {user.email} on login (Resend not configured)", flush=True)
+        print(f"⚠️ Auto-verified user {user.id} on login (Resend not configured)", flush=True)
 
     # 🆕 Créer une nouvelle session unique (invalide les anciennes)
     session_token = await create_user_session(session, user.id)

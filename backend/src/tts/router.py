@@ -152,7 +152,7 @@ async def tts_generate(
             model_id=tts_req.model_id,
         )
     except httpx.TimeoutException:
-        logger.error("TTS timeout (provider=%s, user=%s)", provider.name, current_user.email)
+        logger.error("TTS timeout (provider=%s, user=%s)", provider.name, current_user.id)
         raise HTTPException(status_code=504, detail="TTS request timed out")
     except RuntimeError as e:
         logger.error("TTS provider error (provider=%s): %s", provider.name, e)

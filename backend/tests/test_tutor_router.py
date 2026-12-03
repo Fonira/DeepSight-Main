@@ -164,7 +164,7 @@ async def test_session_start_pro_user_text_mode(authenticated_pro_client):
     assert data["session_id"].startswith("tutor-")
     assert isinstance(data["first_prompt"], str)
     assert len(data["first_prompt"]) > 10
-    assert data["audio_url"] is None  # text mode
+    assert "audio_url" not in data  # plus de voix
 
 
 @pytest.mark.asyncio
@@ -237,7 +237,7 @@ async def test_session_turn_invalid_session(authenticated_pro_client):
 
 @pytest.mark.asyncio
 async def test_session_turn_empty_input(authenticated_pro_client):
-    """Ni user_input ni audio_blob -> 400."""
+    """Sans texte -> 422 (le Tuteur est écrit ; la dictée passe par /api/dictation)."""
     with patch(
         "tutor.router.llm_complete",
         new_callable=AsyncMock,
@@ -254,7 +254,7 @@ async def test_session_turn_empty_input(authenticated_pro_client):
             f"/api/tutor/session/{session_id}/turn",
             json={},
         )
-    assert response.status_code == 400
+    assert response.status_code == 422
 
 
 @pytest.mark.asyncio
@@ -303,187 +303,12 @@ async def test_session_end(authenticated_pro_client):
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# V1.1 — TTS ElevenLabs (mode voice)
+# Le Tuteur part de l'analyse de la vidéo ; plus de mode oral (fin d'ElevenLabs).
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
 @pytest.mark.asyncio
-async def test_session_start_voice_mode_returns_audio_url(authenticated_pro_client, monkeypatch):
-    """Mode voice → audio_url est un data URL non-null (TTS appelé)."""
-    fake_data_url = "data:audio/mpeg;base64,ZmFrZQ=="
-
-    async def fake_synth(text, lang="fr", voice_id=None, model_id=None):
-        return fake_data_url
-
-    monkeypatch.setattr("tutor.router.synthesize_audio_data_url", fake_synth)
-
-    with patch(
-        "tutor.router.llm_complete",
-        new_callable=AsyncMock,
-    ) as mock_llm:
-        mock_llm.return_value = _make_llm_result()
-
-        response = await authenticated_pro_client.post(
-            "/api/tutor/session/start",
-            json={
-                "concept_term": "X",
-                "concept_def": "Y",
-                "mode": "voice",
-                "lang": "fr",
-            },
-        )
-    assert response.status_code == 200, response.text
-    data = response.json()
-    assert data["audio_url"] == fake_data_url
-
-
-@pytest.mark.asyncio
-async def test_session_start_text_mode_audio_url_is_null(authenticated_pro_client):
-    """Mode text → audio_url reste None (régression V1.0 préservée)."""
-    with patch(
-        "tutor.router.llm_complete",
-        new_callable=AsyncMock,
-    ) as mock_llm:
-        mock_llm.return_value = _make_llm_result()
-
-        response = await authenticated_pro_client.post(
-            "/api/tutor/session/start",
-            json={
-                "concept_term": "X",
-                "concept_def": "Y",
-                "mode": "text",
-                "lang": "fr",
-            },
-        )
-    assert response.status_code == 200
-    assert response.json()["audio_url"] is None
-
-
-@pytest.mark.asyncio
-async def test_session_turn_voice_mode_returns_audio_url(authenticated_pro_client, monkeypatch):
-    """Mode voice → /turn renvoie aussi audio_url non-null."""
-    fake_data_url = "data:audio/mpeg;base64,dHVybg=="
-
-    async def fake_synth(text, lang="fr", voice_id=None, model_id=None):
-        return fake_data_url
-
-    monkeypatch.setattr("tutor.router.synthesize_audio_data_url", fake_synth)
-
-    with patch(
-        "tutor.router.llm_complete",
-        new_callable=AsyncMock,
-    ) as mock_llm:
-        mock_llm.return_value = _make_llm_result()
-
-        # Start in voice mode
-        start_resp = await authenticated_pro_client.post(
-            "/api/tutor/session/start",
-            json={"concept_term": "X", "concept_def": "Y", "mode": "voice", "lang": "fr"},
-        )
-        session_id = start_resp.json()["session_id"]
-
-        # Turn
-        turn_resp = await authenticated_pro_client.post(
-            f"/api/tutor/session/{session_id}/turn",
-            json={"user_input": "Mon idée"},
-        )
-    assert turn_resp.status_code == 200
-    assert turn_resp.json()["audio_url"] == fake_data_url
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# Tuteur oral tour par tour (2026-12-03) : réponse orale transcrite par Voxtral,
-# analyse de la vidéo comme référence, minutes vocales.
-# ═══════════════════════════════════════════════════════════════════════════════
-
-import base64 as _b64  # noqa: E402
-
-_FAKE_AUDIO_URL = "data:audio/mpeg;base64," + "A" * 4000
-_SPOKEN_CLIP = _b64.b64encode(b"fake-m4a-audio").decode("ascii")
-
-
-async def _fake_synth(text, lang="fr", voice_id=None, model_id=None):
-    return _FAKE_AUDIO_URL
-
-
-async def _start_voice_session(client, extra=None):
-    body = {"concept_term": "Photosynthèse", "concept_def": "", "mode": "voice", "lang": "fr"}
-    body.update(extra or {})
-    return await client.post("/api/tutor/session/start", json=body)
-
-
-@pytest.mark.asyncio
-async def test_voice_turn_transcribes_the_spoken_answer(authenticated_pro_client, monkeypatch):
-    monkeypatch.setattr("tutor.router.synthesize_audio_data_url", _fake_synth)
-    transcribe = AsyncMock(return_value="La lumière devient de l'énergie chimique")
-    monkeypatch.setattr("transcripts.voxtral_stt.transcribe_clip", transcribe)
-    with patch("tutor.router.llm_complete", new_callable=AsyncMock) as mock_llm:
-        mock_llm.return_value = _make_llm_result("Exact ! Question suivante : où se passe-t-elle ?")
-        start = await _start_voice_session(authenticated_pro_client)
-        session_id = start.json()["session_id"]
-
-        turn = await authenticated_pro_client.post(
-            f"/api/tutor/session/{session_id}/turn",
-            json={"audio_blob_b64": _SPOKEN_CLIP, "audio_mime": "audio/mp4", "audio_duration_ms": 4200},
-        )
-
-    assert turn.status_code == 200, turn.text
-    data = turn.json()
-    assert data["user_transcript"] == "La lumière devient de l'énergie chimique"
-    assert data["audio_url"] == _FAKE_AUDIO_URL
-    assert transcribe.await_args.args[0] == b"fake-m4a-audio"
-    assert transcribe.await_args.kwargs["filename"] == "answer.m4a"
-    sent_messages = mock_llm.await_args.kwargs["messages"]
-    assert sent_messages[-1] == {"role": "user", "content": "La lumière devient de l'énergie chimique"}
-
-
-@pytest.mark.asyncio
-async def test_voice_turn_rejects_silence(authenticated_pro_client, monkeypatch):
-    monkeypatch.setattr("tutor.router.synthesize_audio_data_url", _fake_synth)
-    monkeypatch.setattr("transcripts.voxtral_stt.transcribe_clip", AsyncMock(return_value="  "))
-    with patch("tutor.router.llm_complete", new_callable=AsyncMock) as mock_llm:
-        mock_llm.return_value = _make_llm_result()
-        start = await _start_voice_session(authenticated_pro_client)
-        turn = await authenticated_pro_client.post(
-            f"/api/tutor/session/{start.json()['session_id']}/turn",
-            json={"audio_blob_b64": _SPOKEN_CLIP, "audio_duration_ms": 1500},
-        )
-    assert turn.status_code == 422
-    assert "entendu" in turn.json()["detail"]
-
-
-@pytest.mark.asyncio
-async def test_voice_turn_rejects_a_too_long_answer(authenticated_pro_client, monkeypatch):
-    monkeypatch.setattr("tutor.router.synthesize_audio_data_url", _fake_synth)
-    with patch("tutor.router.llm_complete", new_callable=AsyncMock) as mock_llm:
-        mock_llm.return_value = _make_llm_result()
-        start = await _start_voice_session(authenticated_pro_client)
-        turn = await authenticated_pro_client.post(
-            f"/api/tutor/session/{start.json()['session_id']}/turn",
-            json={"audio_blob_b64": _SPOKEN_CLIP, "audio_duration_ms": 120_000},
-        )
-    assert turn.status_code == 413
-
-
-@pytest.mark.asyncio
-async def test_voice_start_revises_from_the_analysis(authenticated_pro_client, monkeypatch):
-    monkeypatch.setattr("tutor.router.synthesize_audio_data_url", _fake_synth)
-    with patch("tutor.router.llm_complete", new_callable=AsyncMock) as mock_llm, patch(
-        "tutor.router.load_analysis_context",
-        new=AsyncMock(return_value=("La photosynthèse expliquée", "Point clé : le chloroplaste capte la lumière.")),
-    ):
-        mock_llm.return_value = _make_llm_result("Salut ! On révise. Que capte le chloroplaste ?")
-        start = await _start_voice_session(authenticated_pro_client, {"summary_id": 7})
-
-    assert start.status_code == 200, start.text
-    system_prompt = mock_llm.await_args.kwargs["messages"][0]["content"]
-    assert "Point clé : le chloroplaste capte la lumière." in system_prompt
-    assert "La photosynthèse expliquée" in system_prompt
-    assert "UNE question à la fois" in system_prompt
-
-
-@pytest.mark.asyncio
-async def test_text_tutor_also_gets_the_analysis(authenticated_pro_client):
+async def test_text_tutor_gets_the_analysis(authenticated_pro_client):
     with patch("tutor.router.llm_complete", new_callable=AsyncMock) as mock_llm, patch(
         "tutor.router.load_analysis_context",
         new=AsyncMock(return_value=("Titre", "Contenu de référence ABC")),
@@ -505,38 +330,32 @@ async def test_start_refuses_an_analysis_of_someone_else(authenticated_pro_clien
     ):
         start = await authenticated_pro_client.post(
             "/api/tutor/session/start",
-            json={"concept_term": "X", "summary_id": 999, "mode": "voice", "lang": "fr"},
+            json={"concept_term": "X", "summary_id": 999, "mode": "text", "lang": "fr"},
         )
     assert start.status_code == 404
 
 
 @pytest.mark.asyncio
-async def test_voice_start_blocked_when_voice_minutes_are_used_up(authenticated_pro_client, monkeypatch):
-    monkeypatch.setattr(
-        "voice.quota.check_voice_quota",
-        AsyncMock(return_value={"can_use": False, "seconds_remaining": 0}),
-    )
-    with patch("tutor.router.llm_complete", new_callable=AsyncMock):
-        start = await _start_voice_session(authenticated_pro_client)
-    assert start.status_code == 429
-    assert start.json()["detail"]["code"] == "voice_quota_exceeded"
+async def test_voice_mode_is_gone(authenticated_pro_client):
+    with patch("tutor.router.llm_complete", new_callable=AsyncMock) as mock_llm:
+        start = await authenticated_pro_client.post(
+            "/api/tutor/session/start",
+            json={"concept_term": "X", "concept_def": "Y", "mode": "voice", "lang": "fr"},
+        )
+    assert start.status_code == 422
+    mock_llm.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_voice_turn_counts_voice_minutes(authenticated_pro_client, monkeypatch):
-    monkeypatch.setattr("tutor.router.synthesize_audio_data_url", _fake_synth)
-    monkeypatch.setattr("voice.quota.check_voice_quota", AsyncMock(return_value={"can_use": True}))
-    deduct = AsyncMock(return_value=0.1)
-    monkeypatch.setattr("voice.quota.deduct_voice_usage", deduct)
-    monkeypatch.setattr("transcripts.voxtral_stt.transcribe_clip", AsyncMock(return_value="Réponse"))
+async def test_turn_rejects_an_audio_answer(authenticated_pro_client):
     with patch("tutor.router.llm_complete", new_callable=AsyncMock) as mock_llm:
         mock_llm.return_value = _make_llm_result()
-        start = await _start_voice_session(authenticated_pro_client)
-        await authenticated_pro_client.post(
-            f"/api/tutor/session/{start.json()['session_id']}/turn",
-            json={"audio_blob_b64": _SPOKEN_CLIP, "audio_duration_ms": 4200},
+        start = await authenticated_pro_client.post(
+            "/api/tutor/session/start",
+            json={"concept_term": "X", "concept_def": "Y", "mode": "text", "lang": "fr"},
         )
-
-    # 1er appel : la question lue au démarrage ; 2e : réponse (5 s) + réplique.
-    assert deduct.await_count == 2
-    assert deduct.await_args_list[1].args[1] >= 5
+        turn = await authenticated_pro_client.post(
+            f"/api/tutor/session/{start.json()['session_id']}/turn",
+            json={"audio_blob_b64": "ZmFrZQ==", "audio_duration_ms": 1200},
+        )
+    assert turn.status_code == 422

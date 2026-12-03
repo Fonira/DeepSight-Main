@@ -184,6 +184,8 @@ class User(Base):
     # Sessions
     session_token = Column(String(255))
     last_login = Column(DateTime)
+    # RGPD : préavis envoyé avant suppression d'un compte inactif (privacy/retention.py)
+    inactivity_notice_sent_at = Column(DateTime, nullable=True)
 
     # 🔑 API Keys (Plan Expert)
     api_key_hash = Column(String(64), unique=True, index=True)  # SHA256 hash

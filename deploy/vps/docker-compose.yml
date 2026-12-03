@@ -21,6 +21,14 @@
 
 name: deepsight
 
+# Journaux des containers : rotation par taille (RGPD : pas de conservation
+# illimitée). Les journaux d'accès de Caddy ont leur propre rotation (Caddyfile).
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 networks:
   deepsight:
     name: deepsight
@@ -39,6 +47,7 @@ services:
     image: postgres:17-alpine
     container_name: repo-postgres-1
     restart: unless-stopped
+    logging: *default-logging
     networks:
       - deepsight
     shm_size: 256mb
@@ -77,6 +86,7 @@ services:
     image: redis:7-alpine
     container_name: repo-redis-1
     restart: unless-stopped
+    logging: *default-logging
     networks:
       - deepsight
     volumes:
@@ -104,6 +114,7 @@ services:
     image: deepsight-backend:latest
     container_name: repo-backend-1
     restart: unless-stopped
+    logging: *default-logging
     networks:
       - deepsight
     depends_on:
@@ -173,6 +184,7 @@ services:
     image: caddy:2-alpine
     container_name: repo-caddy-1
     restart: unless-stopped
+    logging: *default-logging
     networks:
       - deepsight
     ports:
