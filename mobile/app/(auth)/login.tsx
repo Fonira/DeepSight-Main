@@ -204,7 +204,7 @@ export default function LoginScreen() {
               />
 
               {/* Apple / Google / Facebook selon la configuration du serveur */}
-              <SocialAuthButtons disabled={loading} />
+              <SocialAuthButtons disabled={loading} showTermsNotice />
             </View>
           )}
 

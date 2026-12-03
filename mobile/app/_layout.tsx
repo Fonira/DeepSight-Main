@@ -10,7 +10,6 @@ import * as Updates from "expo-updates";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { AuthProvider, useAuth } from "../src/contexts/AuthContext";
 import { ThemeProvider } from "../src/contexts/ThemeContext";
-import { TTSProvider } from "../src/contexts/TTSContext";
 import { PlanProvider } from "../src/contexts/PlanContext";
 import { LanguageProvider } from "../src/contexts/LanguageContext";
 import { ErrorProvider } from "../src/contexts/ErrorContext";
@@ -18,11 +17,6 @@ import { OfflineProvider } from "../src/contexts/OfflineContext";
 import { ToastProvider } from "../src/components/ui/Toast";
 import { AnalysisTaskRunner } from "../src/components/analysis/AnalysisTaskRunner";
 import { useNotificationNavigation } from "../src/hooks/useNotificationNavigation";
-// Avant le SDK ElevenLabs : il décode le JWT LiveKit (base64url) avec atob.
-// Doit rester avant l'import de VoiceProvider, qui charge le SDK.
-import "../src/polyfills/atobBase64Url";
-// SDK voix chargé seulement hors Expo Go (WebRTC natif absent → crash à l'import)
-import { VoiceProvider } from "../src/components/voice/elevenlabs";
 import { setAudioModeAsync } from "expo-audio";
 import { ShareIntentProvider } from "expo-share-intent";
 import { createQueryClient } from "../src/utils/queryClient";
@@ -33,6 +27,7 @@ import {
 } from "../src/hooks/useShareIntent";
 import { useAuthResumeHandler } from "../src/hooks/useAuthResumeHandler";
 import { DismissKeyboardView } from "../src/components/ui/DismissKeyboardView";
+import { removeLegacyLocalData } from "../src/utils/legacyLocalData";
 
 // Prevent splash screen from auto-hiding
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -135,9 +130,12 @@ export default function RootLayout() {
   }, []);
 
   // Audio session : mix with others au boot pour ne pas couper Spotify /
-  // Apple Music / Deezer. Les hooks audio (useTTS, useVoiceChat) basculent
-  // ensuite vers doNotMix quand l'user lance volontairement un son DeepSight.
+  // Apple Music / Deezer. La dictée (useDictation) bascule vers doNotMix le
+  // temps d'enregistrer, puis revient ici.
   useEffect(() => {
+    // RGPD : efface les données laissées par les fonctions retirées
+    // (statistiques, appel vocal, lecture audio).
+    void removeLegacyLocalData();
     setAudioModeAsync({
       playsInSilentMode: true,
       interruptionMode: "mixWithOthers",
@@ -168,13 +166,9 @@ export default function RootLayout() {
                     <AuthProvider>
                       <OfflineProvider>
                         <PlanProvider>
-                          <VoiceProvider>
-                            <TTSProvider>
-                              <ToastProvider>
-                                <RootNavigator />
-                              </ToastProvider>
-                            </TTSProvider>
-                          </VoiceProvider>
+                          <ToastProvider>
+                            <RootNavigator />
+                          </ToastProvider>
                         </PlanProvider>
                       </OfflineProvider>
                     </AuthProvider>

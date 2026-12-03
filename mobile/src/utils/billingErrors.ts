@@ -1,7 +1,7 @@
 /**
  * Erreurs de paiement : Stripe n'est pas configuré sur l'API relancée.
  * Les endpoints de paiement répondent 503 {code: "payments_unavailable", message}
- * (et /api/voice/addon/checkout 400 {code: "stripe_disabled"}). Au lieu d'un message
+ * (ou 400 {code: "stripe_disabled"}). Au lieu d'un message
  * brut, on explique et on propose d'ouvrir le site web.
  */
 import { Alert } from "react-native";
@@ -59,6 +59,8 @@ export function showBillingError({
   }
 
   const message =
-    error instanceof ApiError && error.message ? error.message : fallbackMessage;
+    error instanceof ApiError && error.message
+      ? error.message
+      : fallbackMessage;
   Alert.alert(fallbackTitle, message);
 }

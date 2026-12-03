@@ -1,0 +1,5 @@
+{
+  "ios": {
+    "NSMicrophoneUsageDescription": "DeepSight utilise le micro seulement quand tu touches le bouton de dictée. Ta voix est transcrite en texte par Mistral AI (France), puis effacée."
+  }
+}

@@ -8,7 +8,7 @@
  * Apple Pay fonctionne automatiquement via le Stripe Checkout Web
  * lorsqu'on ouvre l'URL dans expo-web-browser sur iOS.
  */
-import React, { Suspense, lazy, useCallback, useState } from "react";
+import React, { useCallback, useState } from "react";
 import {
   View,
   Text,
@@ -39,12 +39,6 @@ import { useIsOffline } from "@/hooks/useNetworkStatus";
 import { DoodleBackground } from "@/components/ui/DoodleBackground";
 import { CreditPacksModal } from "@/components/billing";
 
-// VoiceAddonModal is heavy (depends on billing API + LinearGradient + several
-// inputs) and only rendered when the user taps "Voice add-on" — defer the
-// module load until then to keep this tab's first-paint snappy.
-const VoiceAddonModal = lazy(
-  () => import("@/components/voice/VoiceAddonModal"),
-);
 import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize } from "@/theme/typography";
 import { palette } from "@/theme/colors";
@@ -89,6 +83,7 @@ const PLANS_CONFIG: PlanConfig[] = [
       "Vidéos jusqu'à 15 min",
       "Historique 60 jours",
       "Chat limité (10/jour)",
+      "Dictée vocale",
     ],
     cta: "Plan actuel",
   },
@@ -108,7 +103,7 @@ const PLANS_CONFIG: PlanConfig[] = [
       "Vidéos jusqu'à 1 h",
       "Mind Maps + Flashcards",
       "Export PDF + Markdown",
-      "Voice Chat 30 min/mois",
+      "Tuteur IA par vidéo, avec dictée",
       "Recherche web (20/mois)",
       "Fact-checking",
     ],
@@ -129,9 +124,9 @@ const PLANS_CONFIG: PlanConfig[] = [
       "100 analyses / mois",
       "Vidéos jusqu'à 4 h",
       "Playlists (10×20 vidéos)",
-      "Voice Chat 120 min/mois",
+      "Tuteur IA par vidéo, avec dictée",
       "Recherche web (60/mois)",
-      "Deep Research + TTS",
+      "Deep Research",
       "Support prioritaire",
     ],
     cta: "Passer Expert",
@@ -296,7 +291,6 @@ export default function SubscriptionScreen() {
   const [checkoutLoading, setCheckoutLoading] = useState<string | null>(null);
   const [portalLoading, setPortalLoading] = useState(false);
   const [creditPacksVisible, setCreditPacksVisible] = useState(false);
-  const [voiceAddonVisible, setVoiceAddonVisible] = useState(false);
   // Pricing v2 — toggle mensuel/annuel (default monthly, -17 % sur annuel)
   const [cycle, setCycle] = useState<BillingCycle>("monthly");
   const [trialLoading, setTrialLoading] = useState<PlanId | null>(null);
@@ -756,30 +750,6 @@ export default function SubscriptionScreen() {
                 Analyses extra
               </Text>
             </Pressable>
-            <Pressable
-              onPress={() => setVoiceAddonVisible(true)}
-              style={({ pressed }) => [
-                styles.packCard,
-                {
-                  backgroundColor: colors.bgElevated,
-                  opacity: pressed ? 0.85 : 1,
-                },
-              ]}
-              accessibilityRole="button"
-              accessibilityLabel="Acheter des minutes vocales"
-            >
-              <Ionicons name="mic-outline" size={24} color={palette.indigo} />
-              <Text
-                style={[styles.packCardTitle, { color: colors.textPrimary }]}
-              >
-                Minutes vocales
-              </Text>
-              <Text
-                style={[styles.packCardSub, { color: colors.textSecondary }]}
-              >
-                ElevenLabs
-              </Text>
-            </Pressable>
           </View>
         </View>
 
@@ -799,14 +769,6 @@ export default function SubscriptionScreen() {
         visible={creditPacksVisible}
         onClose={() => setCreditPacksVisible(false)}
       />
-      {voiceAddonVisible && (
-        <Suspense fallback={null}>
-          <VoiceAddonModal
-            visible={voiceAddonVisible}
-            onClose={() => setVoiceAddonVisible(false)}
-          />
-        </Suspense>
-      )}
     </View>
   );
 }

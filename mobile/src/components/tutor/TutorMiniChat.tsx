@@ -2,6 +2,8 @@
 //
 // UI mini-chat texte du Tuteur V2 mobile lite.
 // Header (concept_term en titre) + ScrollView messages (bubbles) + input bar.
+// Le micro dicte la réponse (transcrite par Mistral AI) : le texte s'ajoute
+// au brouillon, que l'utilisateur relit avant de l'envoyer.
 
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -18,6 +20,8 @@ import { useTheme } from "@/contexts/ThemeContext";
 import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize, lineHeight } from "@/theme/typography";
 import type { TutorTurn } from "../../types/tutor";
+import { DictationButton } from "../conversation/DictationButton";
+import { appendDictation } from "../../hooks/useDictation";
 
 interface TutorMiniChatProps {
   conceptTerm: string;
@@ -199,6 +203,13 @@ export const TutorMiniChat: React.FC<TutorMiniChatProps> = ({
           onSubmitEditing={handleSubmit}
           accessibilityLabel="Question pour le Tuteur"
           testID="tutor-mini-chat-input"
+        />
+        <DictationButton
+          onText={(text) =>
+            setDraft((current) => appendDictation(current, text))
+          }
+          disabled={loading}
+          testID="tutor-mini-chat-dictate"
         />
         <Pressable
           onPress={handleSubmit}

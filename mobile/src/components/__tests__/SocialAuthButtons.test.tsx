@@ -190,7 +190,12 @@ describe("SocialAuthButtons", () => {
   it("shows the terms notice only when asked", async () => {
     setPlatform("android");
     mockGetAuthProviders.mockResolvedValue({ ...ALL_OFF, google: true });
-    const { findByText } = render(<SocialAuthButtons showTermsNotice />);
-    expect(await findByText(/vous acceptez les conditions/)).toBeTruthy();
+    const { findByText, getByTestId } = render(
+      <SocialAuthButtons showTermsNotice />,
+    );
+    expect(await findByText(/tu acceptes les/)).toBeTruthy();
+    // Liens vers les conditions et la politique de confidentialité
+    expect(getByTestId("legal-notice-terms")).toBeTruthy();
+    expect(getByTestId("legal-notice-privacy")).toBeTruthy();
   });
 });

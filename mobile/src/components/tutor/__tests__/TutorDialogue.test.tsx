@@ -44,7 +44,6 @@ describe("TutorDialogue", () => {
     mockedSessionStart.mockResolvedValueOnce({
       session_id: "sess_1",
       first_prompt: "Qu'as-tu retenu ?",
-      audio_url: null,
     });
 
     const { findByText } = renderWithTheme(
@@ -65,13 +64,14 @@ describe("TutorDialogue", () => {
       lang: "fr",
     });
     expect(await findByText("Qu'as-tu retenu ?")).toBeTruthy();
-  });
+    // Premier rendu : chargement à froid des modules (dictée comprise),
+    // plus lent quand toute la suite tourne en parallèle.
+  }, 20000);
 
   it("ne redémarre pas la session au re-rendu", async () => {
     mockedSessionStart.mockResolvedValueOnce({
       session_id: "sess_once",
       first_prompt: "p",
-      audio_url: null,
     });
 
     const { rerender } = renderWithTheme(
@@ -91,7 +91,6 @@ describe("TutorDialogue", () => {
     mockedSessionStart.mockResolvedValueOnce({
       session_id: "sess_end",
       first_prompt: "p",
-      audio_url: null,
     });
     mockedSessionEnd.mockResolvedValueOnce(undefined as never);
 
@@ -110,7 +109,6 @@ describe("TutorDialogue", () => {
     mockedSessionStart.mockResolvedValueOnce({
       session_id: "s",
       first_prompt: "p",
-      audio_url: null,
     });
     const onClose = jest.fn();
     const { getByLabelText } = renderWithTheme(

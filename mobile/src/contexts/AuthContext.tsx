@@ -16,7 +16,6 @@ import {
   initializeNotifications,
   getPushToken,
 } from "../services/notifications";
-import { analytics } from "../services/analytics";
 import {
   OAUTH_PROVIDER_LABELS,
   runOAuthSession,
@@ -152,9 +151,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
         const response = await authApi.googleTokenLogin(googleAccessToken);
         setUser(response.user);
         await userStorage.setUser(response.user);
-        // Analytics: identify user + track google login
-        analytics.identify(String(response.user.id), response.user.plan);
-        analytics.track("login", { method: "google" });
         // Register push token (non-blocking)
         registerPushToken();
       } catch (err) {
@@ -200,8 +196,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
         const response = await authApi.appleTokenLogin(payload);
         setUser(response.user);
         await userStorage.setUser(response.user);
-        analytics.identify(String(response.user.id), response.user.plan);
-        analytics.track("login", { method: "apple" });
         registerPushToken();
       } catch (err) {
         const mfaToken = mfaTokenFromError(err);
@@ -213,9 +207,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
           console.error("Apple token exchange failed:", err);
         }
         setError(
-          err instanceof ApiError
-            ? err.message
-            : "Échec de la connexion Apple",
+          err instanceof ApiError ? err.message : "Échec de la connexion Apple",
         );
         throw err;
       } finally {
@@ -251,8 +243,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
         );
         setUser(response.user);
         await userStorage.setUser(response.user);
-        analytics.identify(String(response.user.id), response.user.plan);
-        analytics.track("login", { method: provider });
         registerPushToken();
         return true;
       } catch (err) {
@@ -299,8 +289,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
         if (!cancelled) {
           setUser(userData);
           await userStorage.setUser(userData).catch(() => {});
-          // Analytics: re-identify on session restore
-          analytics.identify(String(userData.id), userData.plan);
           // Register push token on session restore (non-blocking)
           registerPushToken();
         }
@@ -378,10 +366,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
         // Continue anyway - user is already in state
       }
 
-      // Analytics: identify user + track login
-      analytics.identify(String(response.user.id), response.user.plan);
-      analytics.track("login", { method: "email" });
-
       // Register push token (non-blocking)
       registerPushToken();
     } catch (err) {
@@ -426,11 +410,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
           await userStorage.setUser(response.user);
         } catch (storageError) {
           if (__DEV__) {
-            console.warn("[Auth] Failed to save user to storage:", storageError);
+            console.warn(
+              "[Auth] Failed to save user to storage:",
+              storageError,
+            );
           }
         }
-        analytics.identify(String(response.user.id), response.user.plan);
-        analytics.track("login", { method: "two_factor" });
         registerPushToken();
       } catch (err) {
         // Vérification expirée : retour au formulaire de connexion
@@ -574,10 +559,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
       setUser(null);
       await tokenStorage.clearTokens();
       await userStorage.clearUser();
-
-      // Analytics: track logout + reset identity
-      analytics.track("logout");
-      analytics.reset();
     } catch (cleanupError) {
       if (__DEV__) {
         console.warn("[Auth] Logout cleanup error:", cleanupError);
@@ -599,8 +580,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
       setUser(null);
       await tokenStorage.clearTokens();
       await userStorage.clearUser();
-      analytics.track("logout");
-      analytics.reset();
     } catch (cleanupError) {
       if (__DEV__) {
         console.warn("[Auth] Force logout cleanup error:", cleanupError);

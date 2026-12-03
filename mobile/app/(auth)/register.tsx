@@ -9,6 +9,7 @@ import {
   Platform,
   Pressable,
   Alert,
+  Linking,
   TextInput,
 } from "react-native";
 import { useRouter } from "expo-router";
@@ -24,6 +25,7 @@ import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize, textStyles } from "@/theme/typography";
 import { palette } from "@/theme/colors";
 import { DoodleBackground } from "@/components/ui/DoodleBackground";
+import { LEGAL_LINKS } from "@/constants/legal";
 
 interface FormErrors {
   username?: string;
@@ -232,8 +234,22 @@ export default function RegisterScreen() {
               </View>
               <Text style={[styles.cguText, { color: colors.textSecondary }]}>
                 J'accepte les{" "}
-                <Text style={{ color: palette.indigo }}>
+                <Text
+                  style={{ color: palette.indigo }}
+                  onPress={() => void Linking.openURL(LEGAL_LINKS.terms)}
+                  accessibilityRole="link"
+                  testID="register-terms-link"
+                >
                   conditions générales d'utilisation
+                </Text>{" "}
+                et j'ai lu la{" "}
+                <Text
+                  style={{ color: palette.indigo }}
+                  onPress={() => void Linking.openURL(LEGAL_LINKS.privacy)}
+                  accessibilityRole="link"
+                  testID="register-privacy-link"
+                >
+                  politique de confidentialité
                 </Text>
               </Text>
             </Pressable>

@@ -1,14 +1,12 @@
 /**
- * mobile/app/conversation.tsx — chat + appel vocal (remplace l'onglet Hub).
+ * mobile/app/conversation.tsx — chat d'une vidéo (remplace l'onglet Hub).
  *
  * Route modale plein écran, ouverte depuis l'écran d'analyse (« Pose une
- * question », micro), un passage surligné, le partage (repli Quick Chat) ou
- * l'onglet Tuteur (Tuteur vocal, sans vidéo).
+ * question », micro), un passage surligné ou le partage (repli Quick Chat).
  *
  * Paramètres (voir `conversationRoute` dans src/utils/appRoutes.ts) :
- *   - summaryId : analyse concernée (absent pour le Tuteur vocal)
- *   - mode      : "chat" (défaut) ou "call" (l'appel démarre à l'ouverture)
- *   - agent     : "tutor" pour le Tuteur de la vidéo (révision orale)
+ *   - summaryId : analyse concernée
+ *   - dictate   : "1" pour lancer la dictée à l'ouverture
  *   - prefill   : texte pré-rempli dans la saisie
  *   - title     : titre affiché tant que l'analyse n'est pas chargée
  */
@@ -26,8 +24,7 @@ import { videoApi } from "@/services/api";
 export default function ConversationRouteScreen() {
   const params = useLocalSearchParams<{
     summaryId?: string;
-    mode?: string;
-    agent?: string;
+    dictate?: string;
     prefill?: string;
     title?: string;
   }>();
@@ -36,10 +33,7 @@ export default function ConversationRouteScreen() {
   const { tr } = useLanguage();
 
   const summaryId = params.summaryId ? String(params.summaryId) : undefined;
-  const initialMode = params.mode === "call" ? "call" : "chat";
-  // Le Tuteur a besoin d'une analyse : sans summaryId, agent par défaut.
-  const agentType =
-    params.agent === "tutor" && params.summaryId ? "tutor" : undefined;
+  const startDictation = params.dictate === "1";
 
   // Lu une seule fois : l'utilisateur peut ensuite modifier le brouillon.
   const [prefill, setPrefill] = useState<string | null>(
@@ -65,11 +59,9 @@ export default function ConversationRouteScreen() {
   const segments = useSegments();
   const handleHome = useCallback(() => goHome(segments), [segments]);
 
-  const fallbackTitle = agentType
-    ? tr("Tuteur", "Tutor")
-    : tr("Conversation", "Conversation");
   const title =
-    summary?.title || (params.title ? String(params.title) : fallbackTitle);
+    summary?.title ||
+    (params.title ? String(params.title) : tr("Conversation", "Conversation"));
   const platform =
     summary?.platform === "tiktok" ||
     summary?.platform === "instagram" ||
@@ -81,8 +73,7 @@ export default function ConversationRouteScreen() {
     <View style={[styles.root, { backgroundColor: colors.bgPrimary }]}>
       <ConversationContent
         summaryId={summaryId}
-        agentType={agentType}
-        initialMode={initialMode}
+        startDictation={startDictation}
         videoTitle={title}
         channelName={summary?.channel}
         platform={platform}

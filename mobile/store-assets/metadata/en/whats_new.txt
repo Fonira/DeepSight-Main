@@ -6,6 +6,6 @@ What's new in version 1.0.0:
 • Flashcards, quizzes, and concept glossary
 • Contextual AI chat for each video
 • Export to PDF, Markdown, and DOCX
-• Text-to-speech (TTS) for summaries
+• Voice dictation for your questions (transcribed by Mistral AI)
 • Dark mode and light mode
 • French and English support

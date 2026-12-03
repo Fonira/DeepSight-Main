@@ -12,6 +12,7 @@
  * onglets dès que l'utilisateur est authentifié.
  */
 import React, { useCallback, useEffect, useState } from "react";
+import { LegalNotice } from "./LegalNotice";
 import { Alert, Platform, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
@@ -225,10 +226,9 @@ export function SocialAuthButtons({
       </View>
 
       {showTermsNotice && (
-        <Text style={[styles.termsNotice, { color: colors.textTertiary }]}>
-          En continuant avec un de ces comptes, vous acceptez les conditions
-          générales d'utilisation.
-        </Text>
+        <View style={styles.termsNoticeWrap}>
+          <LegalNotice prefix="En continuant avec un de ces comptes, tu acceptes les" />
+        </View>
       )}
     </View>
   );
@@ -252,11 +252,7 @@ const styles = StyleSheet.create({
   buttons: {
     gap: sp.md,
   },
-  termsNotice: {
-    fontFamily: fontFamily.body,
-    fontSize: fontSize.xs,
-    lineHeight: fontSize.xs * 1.5,
-    textAlign: "center",
+  termsNoticeWrap: {
     marginTop: sp.md,
   },
   appleButtonWrap: {

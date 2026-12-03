@@ -11,6 +11,8 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useRouter } from "expo-router";
+import * as Sharing from "expo-sharing";
+import { File, Paths } from "expo-file-system";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { userApi, authApi, ApiError } from "@/services/api";
@@ -22,6 +24,8 @@ import {
 } from "@/components/ui/SimpleBottomSheet";
 import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize } from "@/theme/typography";
+import { blobToBase64 } from "@/utils/blobToBase64";
+import { LEGAL_LINKS, PRIVACY_CONTACT_EMAIL } from "@/constants/legal";
 
 /** Mot à taper pour supprimer un compte Google / Apple / Facebook (sans mot de passe choisi). */
 const DELETE_CONFIRMATION_WORD = "SUPPRIMER";
@@ -55,6 +59,9 @@ export const AccountSection: React.FC = () => {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [passwordError, setPasswordError] = useState("");
+
+  // Export des données (RGPD : accès et portabilité)
+  const [exportLoading, setExportLoading] = useState(false);
 
   // Delete account
   const [deletePassword, setDeletePassword] = useState("");
@@ -188,6 +195,39 @@ export const AccountSection: React.FC = () => {
     }
   };
 
+  const handleExportData = useCallback(async () => {
+    if (exportLoading) return;
+    setExportLoading(true);
+    try {
+      if (!(await Sharing.isAvailableAsync())) {
+        Alert.alert(
+          "Télécharger mes données",
+          "Le partage n'est pas disponible sur cet appareil.",
+        );
+        return;
+      }
+      const blob = await authApi.exportMyData();
+      const base64 = await blobToBase64(blob);
+      const day = new Date().toISOString().slice(0, 10);
+      const file = new File(Paths.cache, `deepsight-mes-donnees-${day}.zip`);
+      if (file.exists) file.delete();
+      file.create();
+      file.write(base64, { encoding: "base64" });
+      await Sharing.shareAsync(file.uri, {
+        mimeType: "application/zip",
+        dialogTitle: "Mes données DeepSight",
+        UTI: "public.zip-archive",
+      });
+    } catch {
+      Alert.alert(
+        "Télécharger mes données",
+        `L'export n'a pas abouti. Réessaie, ou écris à ${PRIVACY_CONTACT_EMAIL}.`,
+      );
+    } finally {
+      setExportLoading(false);
+    }
+  }, [exportLoading]);
+
   const renderRow = (
     label: string,
     onPress: () => void,
@@ -239,13 +279,30 @@ export const AccountSection: React.FC = () => {
           icon: "phone-portrait-outline",
         })}
         {renderRow(
+          exportLoading
+            ? "Préparation de l'export…"
+            : "Télécharger mes données",
+          handleExportData,
+          { icon: "download-outline" },
+        )}
+        {renderRow(
+          "Confidentialité",
+          () => Linking.openURL(LEGAL_LINKS.privacy),
+          { icon: "shield-checkmark-outline" },
+        )}
+        {renderRow(
           "Conditions d'utilisation",
-          () => Linking.openURL("https://www.deepsightsynthesis.com/legal"),
+          () => Linking.openURL(LEGAL_LINKS.terms),
           { icon: "document-text-outline" },
         )}
         {renderRow(
+          "Mentions légales",
+          () => Linking.openURL(LEGAL_LINKS.legal),
+          { icon: "information-circle-outline" },
+        )}
+        {renderRow(
           "Nous contacter",
-          () => Linking.openURL("mailto:contact@deepsightsynthesis.com"),
+          () => Linking.openURL(`mailto:${PRIVACY_CONTACT_EMAIL}`),
           { icon: "mail-outline" },
         )}
 

@@ -1,28 +1,19 @@
 /**
- * ConversationContent — Contenu unifié (chat + voice) du mode conversation.
+ * ConversationContent — chat écrit d'une vidéo, avec dictée au micro.
  * Rendu par la route modale `app/conversation.tsx` (passer `onClose`).
  *
- * Layout two-pane :
+ * Layout :
  *   - Header
- *   - ContextProgressBanner (si streaming)
  *   - ConversationFeed (FlatList inverted)
- *   - VoiceControls (zone bas, hauteur fixe)
- *   - EndedToast (sur hangup, 3s)
  *   - MiniActionBar (sticky)
- *   - ConversationInput
+ *   - ConversationInput (saisie, dictée, envoi)
  *
- * Spec : `docs/superpowers/specs/2026-05-04-mobile-hub-tab-unified-design.md` §4.2
+ * Les appels vocaux ElevenLabs ont été retirés (RGPD) : le micro dicte la
+ * question, transcrite par Mistral AI, et l'utilisateur l'envoie.
  */
 
-import React, {
-  useCallback,
-  useContext,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Alert,
   StyleSheet,
   KeyboardAvoidingView,
   Platform,
@@ -31,43 +22,31 @@ import {
 import * as Haptics from "expo-haptics";
 import type BottomSheet from "@gorhom/bottom-sheet";
 import { useConversation } from "../../hooks/useConversation";
-import LanguageContext from "../../contexts/LanguageContext";
+import { appendDictation } from "../../hooks/useDictation";
 import { useAuthStore } from "../../stores/authStore";
 import { getLimit } from "../../config/planPrivileges";
 import { historyApi } from "../../services/api";
-import {
-  voiceErrorMessage,
-  voiceErrorTitle,
-} from "../voice/voiceErrorMessages";
-import { VoiceSettings } from "../voice/VoiceSettings";
-import VoiceAddonModal from "../voice/VoiceAddonModal";
 import { AnalysisSheet } from "./AnalysisSheet";
 import { ConversationHeader } from "./ConversationHeader";
 import { ConversationFeed } from "./ConversationFeed";
 import { ConversationInput } from "./ConversationInput";
-import { ContextProgressBanner } from "./ContextProgressBanner";
-import { VoiceControls } from "./VoiceControls";
-import { EndedToast } from "./EndedToast";
-import { VoiceErrorBanner } from "./VoiceErrorBanner";
 import { MiniActionBar } from "./MiniActionBar";
 
 export interface ConversationContentProps {
-  /** ID d'analyse existante (mode "Quick Chat sur analyse"). */
+  /** ID de l'analyse (sans elle, le chat est désactivé). */
   summaryId?: string;
-  /** URL vidéo fraîche (mode Quick Call V3 streaming). */
+  /** URL de la vidéo, partagée avec le titre. */
   videoUrl?: string;
-  /** Agent vocal à la place de l'explorateur (`tutor` : Tuteur de la vidéo). */
-  agentType?: "tutor";
   /** Logo DeepSight de l'en-tête : retour à l'accueil. */
   onHome?: () => void;
-  /** Mode initial : 'chat' (mic gris) ou 'call' (auto-start mic). */
-  initialMode: "chat" | "call";
+  /** Lance la dictée à l'ouverture (micro de la barre « Pose une question »). */
+  startDictation?: boolean;
   /** Title affiché dans le header. */
   videoTitle: string;
   /** Channel name optionnel. */
   channelName?: string;
-  /** Plateforme de la vidéo. 'live' = Quick Call streaming non encore résolu. */
-  platform?: "youtube" | "tiktok" | "instagram" | "facebook" | "live";
+  /** Plateforme de la vidéo. */
+  platform?: "youtube" | "tiktok" | "instagram" | "facebook";
   /** Initial favorite state (UI optimistic toggle). */
   initialFavorite?: boolean;
   /** Hub tab : burger ouvre ConversationsDrawer. Si null/absent : pas de burger. */
@@ -75,9 +54,9 @@ export interface ConversationContentProps {
   /** Modal mode : close button. Si null/absent : pas de close. */
   onClose?: () => void;
   /**
-   * Texte à pré-remplir dans l'input au mount (ex: "Demander à l'IA"
-   * depuis PassageActionSheet de la search V1). Une fois consommé,
-   * `onPrefillConsumed` est appelé pour que le parent clear son état.
+   * Texte à pré-remplir dans l'input au mount (ex: "Explique-moi ce passage"
+   * depuis PassageActionSheet). Une fois consommé, `onPrefillConsumed` est
+   * appelé pour que le parent clear son état.
    */
   prefillQuery?: string | null;
   /** Callback déclenché une fois `prefillQuery` injecté dans l'input. */
@@ -87,8 +66,7 @@ export interface ConversationContentProps {
 export const ConversationContent: React.FC<ConversationContentProps> = ({
   summaryId,
   videoUrl,
-  agentType,
-  initialMode,
+  startDictation = false,
   videoTitle,
   channelName,
   platform = "youtube",
@@ -99,9 +77,7 @@ export const ConversationContent: React.FC<ConversationContentProps> = ({
   prefillQuery,
   onPrefillConsumed,
 }) => {
-  const settingsSheetRef = useRef<BottomSheet | null>(null);
   const summarySheetRef = useRef<BottomSheet | null>(null);
-  const [addonVisible, setAddonVisible] = useState(false);
   const [inputText, setInputText] = useState("");
   const [isFavorite, setIsFavorite] = useState(initialFavorite);
 
@@ -115,24 +91,8 @@ export const ConversationContent: React.FC<ConversationContentProps> = ({
     }
   }, [prefillQuery, onPrefillConsumed]);
 
-  // Contexte lu sans exiger le provider (repli en français, ex. dans les tests)
-  const language = useContext(LanguageContext);
-  const tr = language?.tr ?? ((frText: string) => frText);
+  const conv = useConversation({ summaryId });
 
-  const conv = useConversation({
-    summaryId,
-    videoUrl,
-    agentType,
-    initialMode,
-    // Les erreurs de l'appel vocal n'étaient affichées nulle part (console seulement) :
-    // micro refusé, quota, et surtout service vocal indisponible (503) restaient muets.
-    onError: (msg, code) => {
-      if (__DEV__) console.warn("[ConversationContent] error:", msg);
-      Alert.alert(voiceErrorTitle(code, tr), voiceErrorMessage(code, msg, tr));
-    },
-  });
-
-  // ─── Send (chat OR voice depending on mode) ───
   const handleSend = useCallback(() => {
     const text = inputText.trim();
     if (!text || conv.isLoading || !conv.canSendText) return;
@@ -141,6 +101,10 @@ export const ConversationContent: React.FC<ConversationContentProps> = ({
     conv.sendMessage(text);
   }, [inputText, conv]);
 
+  const handleDictated = useCallback((text: string) => {
+    setInputText((draft) => appendDictation(draft, text));
+  }, []);
+
   const handleSuggestion = useCallback(
     (q: string) => {
       Haptics.selectionAsync().catch(() => {});
@@ -148,15 +112,6 @@ export const ConversationContent: React.FC<ConversationContentProps> = ({
     },
     [conv],
   );
-
-  // ─── Mic tap (input button) — confirm si off, toggleMute si live ───
-  const handleMicTap = useCallback(() => {
-    if (conv.voiceMode === "live") {
-      conv.toggleMute();
-    } else if (conv.voiceMode === "off") {
-      conv.requestStartCall();
-    }
-  }, [conv]);
 
   // ─── Mini action bar callbacks ───
   const handleToggleFavorite = useCallback(async () => {
@@ -191,43 +146,25 @@ export const ConversationContent: React.FC<ConversationContentProps> = ({
     summarySheetRef.current?.close();
   }, []);
 
-  // ─── Settings sheet ───
-  const handleOpenSettings = useCallback(() => {
-    settingsSheetRef.current?.expand();
-  }, []);
-
-  const handleOpenAddon = useCallback(() => {
-    setAddonVisible(true);
-  }, []);
-
   // ─── Quota label ───
   // Limite de questions par vidéo selon le plan (Free 5, Pro 25, Expert/unlimited
-  // illimité) — avant : « x/15 » codé en dur, faux pour tous les plans.
+  // illimité).
   const userPlan = useAuthStore((s) => s.user?.plan);
   const questionLimit = getLimit(userPlan, "chatQuestionsPerVideo");
   const userMessageCount = conv.messages.filter(
     (m) => m.role === "user",
   ).length;
   const quotaText =
-    conv.voiceMode === "live"
-      ? `${Math.max(0, Math.floor(conv.remainingMinutes))} min restantes`
-      : questionLimit > 0
-        ? `${userMessageCount}/${questionLimit} questions`
-        : `${userMessageCount} question${userMessageCount > 1 ? "s" : ""}`;
-
-  // Detect platform pour header (Live si Quick Call sans summary résolu)
-  const headerPlatform: NonNullable<ConversationContentProps["platform"]> =
-    conv.streaming && !conv.summaryId ? "live" : platform;
+    questionLimit > 0
+      ? `${userMessageCount}/${questionLimit} questions`
+      : `${userMessageCount} question${userMessageCount > 1 ? "s" : ""}`;
 
   return (
     <>
       <ConversationHeader
         videoTitle={videoTitle}
         channelName={channelName}
-        platform={headerPlatform}
-        remainingMinutes={conv.remainingMinutes}
-        onOpenSettings={handleOpenSettings}
-        onOpenAddon={handleOpenAddon}
+        platform={platform}
         onMenuPress={onMenuPress}
         onClose={onClose}
         onHome={onHome}
@@ -238,39 +175,11 @@ export const ConversationContent: React.FC<ConversationContentProps> = ({
         behavior={Platform.OS === "ios" ? "padding" : undefined}
         keyboardVerticalOffset={0}
       >
-        {conv.streaming ? (
-          <ContextProgressBanner
-            progress={conv.contextProgress}
-            complete={conv.contextComplete}
-          />
-        ) : null}
-
         <ConversationFeed
           messages={conv.messages}
           isLoading={conv.isLoading}
           onSuggestionPress={handleSuggestion}
         />
-
-        <VoiceControls
-          voiceMode={conv.voiceMode}
-          isMuted={conv.isMuted}
-          elapsedSeconds={conv.elapsedSeconds}
-          remainingMinutes={conv.remainingMinutes}
-          onToggleMute={conv.toggleMute}
-          onEnd={conv.endCall}
-          pushToTalk={conv.pushToTalk}
-          isTalking={conv.isTalking}
-          onTalkStart={conv.talkStart}
-          onTalkEnd={conv.talkEnd}
-        />
-
-        {conv.error ? (
-          <VoiceErrorBanner message={conv.error} onDismiss={conv.clearError} />
-        ) : null}
-
-        {conv.endedToastVisible ? (
-          <EndedToast durationSeconds={conv.elapsedSeconds} />
-        ) : null}
 
         <MiniActionBar
           isFavorite={isFavorite}
@@ -284,21 +193,13 @@ export const ConversationContent: React.FC<ConversationContentProps> = ({
           inputText={inputText}
           setInputText={setInputText}
           onSend={handleSend}
-          onMicTap={handleMicTap}
+          onDictated={handleDictated}
+          startDictation={startDictation && conv.canSendText}
           isLoading={conv.isLoading}
-          voiceMode={conv.voiceMode}
-          isMuted={conv.isMuted}
           quotaText={quotaText}
           textDisabled={!conv.canSendText}
         />
       </KeyboardAvoidingView>
-
-      <VoiceSettings bottomSheetRef={settingsSheetRef} />
-
-      <VoiceAddonModal
-        visible={addonVisible}
-        onClose={() => setAddonVisible(false)}
-      />
 
       <AnalysisSheet
         ref={summarySheetRef}

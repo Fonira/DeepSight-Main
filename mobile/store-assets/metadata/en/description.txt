@@ -23,16 +23,16 @@ Ask questions about the analyzed video and get precise answers based on its cont
 EXPORT AND SHARE
 Export your analyses as PDF, Markdown, or DOCX. Keep your notes and access your analysis history anytime.
 
-AUDIO SYNTHESIS (TTS)
-Listen to summaries with built-in text-to-speech. Perfect for reviewing on the go.
+VOICE DICTATION
+Dictate your questions instead of typing: your voice is transcribed by Mistral AI, then deleted. You review the text before sending it.
 
 AVAILABLE PLANS
 • Free: 5 analyses/month, videos up to 15 min, flashcards, quiz, chat
-• Pro (€8.99/month or €89.90/year −17%): 25 analyses, 60 min videos, fact-check, mind maps, web search, PDF exports, voice chat 30 min/month (ElevenLabs)
-• Expert (€19.99/month or €199.90/year −17%): 100 analyses, 4h videos, voice chat 120 min/month, playlists, deep research, priority queue
+• Pro (€8.99/month or €89.90/year −17%): 25 analyses, 60 min videos, fact-check, mind maps, web search, PDF exports, per-video AI Tutor
+• Expert (€19.99/month or €199.90/year −17%): 100 analyses, 4h videos, per-video AI Tutor, playlists, deep research, priority queue
 7-day free trial without credit card on Pro and Expert.
 
 PRIVACY
-Your data is protected. No videos are stored — only metadata and analyses are kept. GDPR compliant.
+Your data is hosted in Europe and the AI is Mistral AI (France). No videos are stored: only analyses are kept. The app has no advertising or analytics trackers. You can download your data or delete your account from the app.
 
 DeepSight is the perfect tool for students, researchers, journalists, and curious minds who want to go beyond passive watching.

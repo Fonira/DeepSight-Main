@@ -41,9 +41,6 @@ export interface PlanFeatures {
   factCheckEnabled: boolean;
   webEnrichEnabled: boolean;
   academicSearchEnabled: boolean;
-  ttsEnabled: boolean;
-  voiceChatEnabled: boolean;
-  voiceChatMonthlyMinutes: number;
   historyDays: number;
   apiAccess: boolean;
 }
@@ -73,9 +70,6 @@ function buildPlanFeatures(planId: PlanId): PlanFeatures {
     factCheckEnabled: f.factCheckBasic || f.factCheckAdvanced,
     webEnrichEnabled: f.chatWebSearch,
     academicSearchEnabled: f.academicSearch,
-    ttsEnabled: f.ttsAudio,
-    voiceChatEnabled: planId !== "free",
-    voiceChatMonthlyMinutes: l.voiceChatMonthlyMinutes,
     historyDays: l.historyDays,
     apiAccess: f.apiAccess,
   };
@@ -353,24 +347,6 @@ export const useFeatureGate = (feature: keyof PlanFeatures) => {
   return {
     ...checkFeature(feature),
     canUse: canUseFeature(feature),
-  };
-};
-
-// Hook for voice chat feature gating — même règle que le web et
-// l'extension : la voix doit être branchée côté API (`voice_available` de
-// /api/auth/me), puis le plan l'inclut ou c'est l'admin (POST /api/voice/session
-// laisse passer l'admin quel que soit son plan).
-export const useVoiceChatGate = () => {
-  const { features } = usePlan();
-  const { user } = useAuth();
-  const available = user?.voice_available === true;
-  const planAllows = features.voiceChatEnabled || Boolean(user?.is_admin);
-  return {
-    /** Voix branchée côté API. Faux : ne rien proposer, ni appel ni offre. */
-    available,
-    enabled: available && planAllows,
-    monthlyMinutes: features.voiceChatMonthlyMinutes,
-    requiresUpgrade: available && !planAllows,
   };
 };
 

@@ -3,18 +3,17 @@
  *
  * Remplace l'onglet Chat (qui renvoyait au Hub) et le bouton vocal flottant :
  *   - la zone de texte ouvre le chat de la vidéo (route /conversation) ;
- *   - le micro ouvre un appel vocal sur la vidéo (Pro / Expert).
- * Le micro n'apparaît pas quand la voix n'est pas branchée côté serveur.
+ *   - le micro ouvre le chat et lance la dictée : la question est transcrite
+ *     par Mistral AI, puis l'utilisateur la relit et l'envoie.
  */
 
 import React, { useCallback } from "react";
-import { View, Text, Pressable, StyleSheet, Alert } from "react-native";
+import { View, Text, Pressable, StyleSheet } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import * as Haptics from "expo-haptics";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useLanguage } from "@/contexts/LanguageContext";
-import { useVoiceChatGate } from "@/contexts/PlanContext";
 import { conversationRoute } from "@/utils/appRoutes";
 import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize } from "@/theme/typography";
@@ -32,39 +31,21 @@ export const AskBar: React.FC<AskBarProps> = ({ summaryId, videoTitle }) => {
   const router = useRouter();
   const { colors } = useTheme();
   const { tr } = useLanguage();
-  const voiceGate = useVoiceChatGate();
 
   const openChat = useCallback(() => {
     Haptics.selectionAsync().catch(() => {});
     router.push(conversationRoute(summaryId, { title: videoTitle }) as never);
   }, [router, summaryId, videoTitle]);
 
-  const openCall = useCallback(() => {
+  const openDictation = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    if (voiceGate.requiresUpgrade) {
-      Alert.alert(
-        tr("Appel vocal", "Voice call"),
-        tr(
-          "Parler avec la vidéo est inclus dans les offres Pro et Expert.",
-          "Talking with the video is included in the Pro and Expert plans.",
-        ),
-        [
-          { text: tr("Plus tard", "Later"), style: "cancel" },
-          {
-            text: tr("Voir les offres", "See plans"),
-            onPress: () => router.push("/(tabs)/subscription" as never),
-          },
-        ],
-      );
-      return;
-    }
     router.push(
       conversationRoute(summaryId, {
-        mode: "call",
+        dictate: true,
         title: videoTitle,
       }) as never,
     );
-  }, [router, summaryId, videoTitle, voiceGate.requiresUpgrade, tr]);
+  }, [router, summaryId, videoTitle]);
 
   return (
     <View style={styles.row}>
@@ -100,27 +81,21 @@ export const AskBar: React.FC<AskBarProps> = ({ summaryId, videoTitle }) => {
           )}
         </Text>
       </Pressable>
-      {voiceGate.available ? (
-        <Pressable
-          onPress={openCall}
-          style={({ pressed }) => [
-            styles.mic,
-            { backgroundColor: palette.gold, opacity: pressed ? 0.85 : 1 },
-          ]}
-          accessibilityRole="button"
-          accessibilityLabel={tr(
-            "Appel vocal sur cette vidéo",
-            "Voice call about this video",
-          )}
-          testID="ask-bar-call"
-        >
-          <Ionicons
-            name={voiceGate.requiresUpgrade ? "lock-closed" : "mic"}
-            size={20}
-            color="#ffffff"
-          />
-        </Pressable>
-      ) : null}
+      <Pressable
+        onPress={openDictation}
+        style={({ pressed }) => [
+          styles.mic,
+          { backgroundColor: palette.gold, opacity: pressed ? 0.85 : 1 },
+        ]}
+        accessibilityRole="button"
+        accessibilityLabel={tr(
+          "Dicter une question sur cette vidéo",
+          "Dictate a question about this video",
+        )}
+        testID="ask-bar-dictate"
+      >
+        <Ionicons name="mic" size={20} color="#ffffff" />
+      </Pressable>
     </View>
   );
 };

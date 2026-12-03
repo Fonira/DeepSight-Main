@@ -501,6 +501,19 @@ export const authApi = {
   },
 
   /**
+   * Toutes les données du compte en ZIP (RGPD : accès et portabilité).
+   * Endpoint: GET /api/auth/me/export
+   */
+  async exportMyData(): Promise<Blob> {
+    const token = await tokenStorage.getAccessToken();
+    const response = await fetch(`${API_BASE_URL}/api/auth/me/export`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!response.ok) throw new ApiError("Export failed", response.status);
+    return response.blob();
+  },
+
+  /**
    * Re-authentification scopée — Auth V2 Wave 1 Step 2.
    *
    * Demande un `reauth_token` (JWT scopé, TTL 5 min côté backend) à passer
@@ -667,8 +680,10 @@ export const videoApi = {
       lang: data.language,
     };
     if (data.url) body.url = data.url;
-    if (data.category && data.category !== "auto") body.category = data.category;
-    if (data.deep_research !== undefined) body.deep_research = data.deep_research;
+    if (data.category && data.category !== "auto")
+      body.category = data.category;
+    if (data.deep_research !== undefined)
+      body.deep_research = data.deep_research;
 
     return request("/api/videos/analyze/hybrid", {
       method: "POST",
@@ -2098,262 +2113,6 @@ export const shareApi = {
 };
 
 // ============================================
-// Voice Chat API
-// ============================================
-export interface VoicePreferences {
-  voice_id: string | null;
-  voice_name: string | null;
-  speed: number;
-  stability: number;
-  similarity_boost: number;
-  style: number;
-  use_speaker_boost: boolean;
-  tts_model: string;
-  voice_chat_model: string;
-  language: string;
-  gender: string;
-  input_mode: "ptt" | "vad";
-  interruptions_enabled: boolean;
-  turn_eagerness: number;
-  voice_chat_speed_preset: string;
-  turn_timeout: number;
-  soft_timeout_seconds: number;
-}
-
-export interface VoiceCatalogEntry {
-  voice_id: string;
-  name: string;
-  description_fr: string;
-  description_en: string;
-  gender: string;
-  accent: string;
-  language: string;
-  use_case: string;
-  recommended: boolean;
-  preview_url: string;
-}
-
-export interface VoiceSpeedPreset {
-  id: string;
-  label_fr: string;
-  label_en: string;
-  value: number;
-  icon: string;
-}
-
-export interface VoiceChatSpeedPreset {
-  id: string;
-  label_fr: string;
-  label_en: string;
-  api_speed: number;
-  playback_rate: number;
-  concise: boolean;
-}
-
-export interface VoiceModel {
-  id: string;
-  name: string;
-  description_fr: string;
-  description_en: string;
-  latency: string;
-  recommended_for: string;
-}
-
-export interface VoiceCatalog {
-  voices: VoiceCatalogEntry[];
-  speed_presets: VoiceSpeedPreset[];
-  voice_chat_speed_presets: VoiceChatSpeedPreset[];
-  models: VoiceModel[];
-}
-
-// L'API crée l'agent ElevenLabs, puis demande l'URL signée et le jeton
-// LiveKit : plusieurs appels ElevenLabs avant de répondre.
-const VOICE_SESSION_TIMEOUT_MS = 45000;
-
-export interface VoiceSessionResponse {
-  session_id: string;
-  signed_url: string;
-  agent_id: string;
-  /** JWT LiveKit pour @elevenlabs/react-native (WebRTC). Null si ElevenLabs n'a pas pu le générer : l'appel mobile ne peut alors pas démarrer. */
-  conversation_token: string | null;
-  expires_at: string;
-  quota_remaining_minutes: number;
-  max_session_minutes: number;
-  /** ID du Summary placeholder créé quand `video_url` était fourni (mode explorer_streaming, mobile V3). Null sinon. */
-  summary_id?: number | null;
-}
-
-export const voiceApi = {
-  async getQuota(): Promise<{
-    plan: string;
-    voice_enabled: boolean;
-    seconds_used: number;
-    seconds_limit: number;
-    minutes_remaining: number;
-    max_session_minutes: number;
-    sessions_this_month: number;
-    reset_date: string;
-  }> {
-    return request("/api/voice/quota");
-  },
-
-  /**
-   * Crée une session vocale ElevenLabs.
-   *
-   * Spec #3 — `summary_id` est optionnel pour le mode `companion` (chat libre,
-   * sans vidéo de référence). Le backend route alors vers l'agent companion qui
-   * utilise systématiquement web_search pour ancrer ses réponses.
-   *
-   * Surcharge legacy : `createSession(summaryId, language)` est conservée pour
-   * la rétro-compat avec les call-sites existants qui n'ont pas encore migré.
-   */
-  async createSession(
-    arg1:
-      | number
-      | {
-          summary_id?: number;
-          agent_type?:
-            | "explorer"
-            | "companion"
-            | "debate_moderator"
-            | "explorer_streaming"
-            | "tutor";
-          language?: string;
-          debate_id?: number;
-          /** URL YouTube/TikTok pour mode `explorer_streaming` (Quick Voice Call mobile V3). */
-          video_url?: string;
-        },
-    legacyLanguage?: string,
-  ): Promise<VoiceSessionResponse> {
-    // Une seule tentative : chaque POST crée un agent ElevenLabs côté API.
-    // Le RetryService rejouait la requête 3 fois sur 408/429/5xx, soit
-    // jusqu'à 4 agents et ~10 s d'attente avant d'afficher le refus.
-    const postSession = (body: Record<string, unknown>) =>
-      _requestRaw<VoiceSessionResponse>("/api/voice/session", {
-        method: "POST",
-        body,
-        timeout: VOICE_SESSION_TIMEOUT_MS,
-      });
-
-    // Rétro-compat : appel positionnel `createSession(42, "fr")`.
-    if (typeof arg1 === "number") {
-      const body: Record<string, unknown> = {
-        summary_id: arg1,
-        agent_type: "explorer",
-        language: legacyLanguage ?? "fr",
-      };
-      return postSession(body);
-    }
-
-    // Nouveau format objet.
-    const body: Record<string, unknown> = {
-      agent_type:
-        arg1.agent_type ??
-        (arg1.video_url
-          ? "explorer_streaming"
-          : arg1.summary_id
-            ? "explorer"
-            : "companion"),
-      language: arg1.language ?? "fr",
-    };
-    if (arg1.summary_id !== undefined && arg1.summary_id !== null) {
-      body.summary_id = arg1.summary_id;
-    }
-    if (arg1.debate_id !== undefined && arg1.debate_id !== null) {
-      body.debate_id = arg1.debate_id;
-    }
-    if (arg1.video_url !== undefined && arg1.video_url !== null) {
-      body.video_url = arg1.video_url;
-    }
-    return postSession(body);
-  },
-
-  /**
-   * Persiste un transcript de conversation vocale dans `chat_messages`
-   * pour la timeline unifiée chat texte ↔ voix (Spec #1 backend).
-   *
-   * Best-effort : les call-sites doivent fire-and-forget (catch silencieux)
-   * pour ne pas bloquer la conversation en cours si le réseau hoquette.
-   */
-  async appendTranscript(payload: {
-    voice_session_id: string;
-    speaker: "user" | "agent";
-    content: string;
-    time_in_call_secs: number;
-  }): Promise<{ ok: boolean }> {
-    return request("/api/voice/transcripts/append", {
-      method: "POST",
-      body: payload,
-    });
-  },
-
-  async getHistory(summaryId: number): Promise<{
-    summary_id: number;
-    video_title: string;
-    sessions: Array<{
-      session_id: string;
-      started_at: string;
-      ended_at: string | null;
-      duration_seconds: number;
-      status: string;
-      has_transcript: boolean;
-    }>;
-    total_minutes: number;
-  }> {
-    return request(`/api/voice/history/${summaryId}`);
-  },
-
-  async getTranscript(
-    summaryId: number,
-    sessionId: string,
-  ): Promise<{
-    session_id: string;
-    summary_id: number;
-    started_at: string;
-    duration_seconds: number;
-    transcript: string;
-  }> {
-    return request(`/api/voice/history/${summaryId}/${sessionId}/transcript`);
-  },
-
-  async getCatalog(): Promise<VoiceCatalog> {
-    return request("/api/voice/catalog");
-  },
-
-  async getPreferences(): Promise<VoicePreferences> {
-    return request("/api/voice/preferences");
-  },
-
-  async updatePreferences(
-    updates: Partial<VoicePreferences>,
-  ): Promise<VoicePreferences> {
-    return request("/api/voice/preferences", {
-      method: "PUT",
-      body: updates,
-    });
-  },
-
-  async createAddonCheckout(packId: string): Promise<{ checkout_url: string }> {
-    return request("/api/voice/addon/checkout", {
-      method: "POST",
-      body: { pack_id: packId },
-    });
-  },
-
-  async getAddonPacks(): Promise<{
-    packs: Array<{
-      id: string;
-      name: string;
-      minutes: number;
-      price_cents: number;
-      description?: string;
-    }>;
-  }> {
-    return request("/api/voice/addon/packs");
-  },
-};
-
-// ============================================
 // Exports API
 // ============================================
 export const exportsApi = {
@@ -2587,8 +2346,42 @@ export const TUTOR_LIMITS = {
 export function truncateForApi(text: string, max: number): string {
   const chars = Array.from(text);
   if (chars.length <= max) return text;
-  return `${chars.slice(0, max - 1).join("").trimEnd()}…`;
+  return `${chars
+    .slice(0, max - 1)
+    .join("")
+    .trimEnd()}…`;
 }
+
+// ============================================
+// Dictée (Voxtral, Mistral UE)
+// ============================================
+
+export interface DictationRequest {
+  /** Enregistrement encodé en base64 (2 min au plus). */
+  audio_b64: string;
+  mime: string;
+  duration_ms: number;
+}
+
+export interface DictationResponse {
+  text: string;
+  seconds_left_today: number;
+}
+
+export const dictationApi = {
+  /**
+   * Transcrit une dictée. Le serveur ne garde rien : l'audio est effacé dès
+   * la transcription et seul le texte revient.
+   * Endpoint: POST /api/dictation/transcribe
+   */
+  async transcribe(payload: DictationRequest): Promise<DictationResponse> {
+    return request<DictationResponse>("/api/dictation/transcribe", {
+      method: "POST",
+      body: payload as unknown as Record<string, unknown>,
+      timeout: 60000,
+    });
+  },
+};
 
 export const tutorApi = {
   /**
@@ -2601,7 +2394,10 @@ export const tutorApi = {
   ): Promise<TutorSessionStartResponse> {
     const body: TutorSessionStartRequest = {
       ...payload,
-      concept_term: truncateForApi(payload.concept_term, TUTOR_LIMITS.conceptTerm),
+      concept_term: truncateForApi(
+        payload.concept_term,
+        TUTOR_LIMITS.conceptTerm,
+      ),
       concept_def: truncateForApi(payload.concept_def, TUTOR_LIMITS.conceptDef),
       ...(payload.source_video_title
         ? {
@@ -2710,8 +2506,8 @@ export default {
   contactApi,
   notificationsApi,
   shareApi,
-  voiceApi,
   exportsApi,
+  dictationApi,
   searchApi,
   reliabilityApi,
   tutorApi,

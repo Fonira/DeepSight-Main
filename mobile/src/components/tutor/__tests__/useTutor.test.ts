@@ -42,7 +42,6 @@ describe("useTutor (V2 mobile lite)", () => {
     mockedSessionStart.mockResolvedValueOnce({
       session_id: "sess_abc",
       first_prompt: "Comment définiriez-vous ce concept ?",
-      audio_url: null,
     });
 
     const { result } = renderHook(() => useTutor());
@@ -78,11 +77,9 @@ describe("useTutor (V2 mobile lite)", () => {
     mockedSessionStart.mockResolvedValueOnce({
       session_id: "sess_xyz",
       first_prompt: "Premier prompt",
-      audio_url: null,
     });
     mockedSessionTurn.mockResolvedValueOnce({
       ai_response: "Réponse IA",
-      audio_url: null,
       turn_count: 1,
     });
 
@@ -147,7 +144,6 @@ describe("useTutor (V2 mobile lite)", () => {
     mockedSessionStart.mockResolvedValueOnce({
       session_id: "sess_err",
       first_prompt: "p",
-      audio_url: null,
     });
     mockedSessionTurn.mockRejectedValueOnce(new Error("Network down"));
 
@@ -172,7 +168,6 @@ describe("useTutor (V2 mobile lite)", () => {
     mockedSessionStart.mockResolvedValueOnce({
       session_id: "sess_end",
       first_prompt: "p",
-      audio_url: null,
     });
     mockedSessionEnd.mockResolvedValueOnce({
       duration_sec: 120,
@@ -217,7 +212,6 @@ describe("useTutor (V2 mobile lite)", () => {
     mockedSessionStart.mockResolvedValueOnce({
       session_id: "sess_swallow",
       first_prompt: "p",
-      audio_url: null,
     });
     mockedSessionEnd.mockRejectedValueOnce(new Error("500 server"));
 

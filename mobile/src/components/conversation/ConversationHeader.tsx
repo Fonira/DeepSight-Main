@@ -1,15 +1,10 @@
 /**
- * ConversationHeader — header du ConversationScreen :
- * title (videoTitle) + plateforme badge + VoiceQuotaBadge + settings + close.
+ * ConversationHeader — header du chat d'une vidéo :
+ * retour + logo + titre (videoTitle) + badge de plateforme.
  *
- * Repris du pattern header de VoiceScreen.tsx (lignes 502-560).
- *
- * Polish (mai 2026) :
- * - Settings icon : rotation 90° au press (Reanimated withSpring)
  * - Title onPress : scroll horizontal smooth pour les titres tronqués (long videos)
  * - Press scale 0.92 sur close button
- * - haptics.light sur settings, selection sur title, light sur close
- * - VoiceQuotaBadge déjà animé via son onPress (haptic interne)
+ * - haptics.selection sur title, light sur close
  */
 
 import React, { useRef, useState } from "react";
@@ -34,22 +29,18 @@ import Animated, {
 import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { useTheme } from "../../contexts/ThemeContext";
-import { VoiceQuotaBadge } from "../voice/VoiceQuotaBadge";
 import { sp, borderRadius } from "../../theme/spacing";
 import { fontFamily, fontSize } from "../../theme/typography";
 import { haptics } from "../../utils/haptics";
 
 const DEEPSIGHT_LOGO = require("../../../assets/images/deepsight-logo.png");
 
-type Platform_ = "youtube" | "tiktok" | "instagram" | "facebook" | "live";
+type Platform_ = "youtube" | "tiktok" | "instagram" | "facebook";
 
 interface ConversationHeaderProps {
   videoTitle: string;
   channelName?: string;
   platform: Platform_;
-  remainingMinutes: number;
-  onOpenSettings: () => void;
-  onOpenAddon: () => void;
   /** Hub tab : burger ouvre ConversationsDrawer. Si null/absent : pas de burger. */
   onMenuPress?: () => void;
   /** Route modale : flèche de retour (page précédente). Absent : pas de retour. */
@@ -64,8 +55,6 @@ const platformBadge = (p: Platform_) => {
     return { label: "IG", bg: "#E1306C", border: "#E1306C" };
   if (p === "facebook")
     return { label: "FB", bg: "#1877F2", border: "#1877F2" };
-  if (p === "live")
-    return { label: "Live", bg: "rgba(245,180,0,0.20)", border: "#f5b400" };
   return { label: "YT", bg: "#FF0000", border: "#FF0000" };
 };
 
@@ -73,9 +62,6 @@ export const ConversationHeader: React.FC<ConversationHeaderProps> = ({
   videoTitle,
   channelName,
   platform,
-  remainingMinutes,
-  onOpenSettings,
-  onOpenAddon,
   onMenuPress,
   onClose,
   onHome,
@@ -83,12 +69,6 @@ export const ConversationHeader: React.FC<ConversationHeaderProps> = ({
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const badge = platformBadge(platform);
-
-  // Settings icon rotation
-  const settingsRotation = useSharedValue(0);
-  const settingsStyle = useAnimatedStyle(() => ({
-    transform: [{ rotate: `${settingsRotation.value}deg` }],
-  }));
 
   // Close button press scale
   const closeScale = useSharedValue(1);
@@ -103,15 +83,6 @@ export const ConversationHeader: React.FC<ConversationHeaderProps> = ({
   const [titleScrollX, setTitleScrollX] = useState(0);
 
   const titleOverflows = titleContentWidth > titleViewportWidth + 4;
-
-  const handleSettings = () => {
-    haptics.light();
-    settingsRotation.value = withSpring(settingsRotation.value === 0 ? 90 : 0, {
-      damping: 12,
-      stiffness: 220,
-    });
-    onOpenSettings();
-  };
 
   const handleClosePressIn = () => {
     closeScale.value = withTiming(0.92, { duration: 80 });
@@ -250,32 +221,6 @@ export const ConversationHeader: React.FC<ConversationHeaderProps> = ({
       <View style={[styles.badge, { backgroundColor: badge.bg }]}>
         <Text style={styles.badgeText}>{badge.label}</Text>
       </View>
-      <VoiceQuotaBadge
-        minutesRemaining={remainingMinutes}
-        onPress={onOpenAddon}
-      />
-      <Pressable
-        onPress={handleSettings}
-        hitSlop={12}
-        testID="header-settings"
-        style={({ pressed }) => [
-          styles.iconBtn,
-          {
-            backgroundColor: colors.bgTertiary,
-            opacity: pressed ? 0.7 : 1,
-          },
-        ]}
-        accessibilityRole="button"
-        accessibilityLabel="Paramètres vocaux"
-      >
-        <Animated.View style={settingsStyle}>
-          <Ionicons
-            name="settings-outline"
-            size={18}
-            color={colors.textSecondary}
-          />
-        </Animated.View>
-      </Pressable>
     </View>
   );
 };

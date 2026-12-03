@@ -27,9 +27,9 @@ Chaque écran a l'en-tête commun `components/navigation/AppHeader` : logo DeepS
 | `(tabs)/tutor` | Tuteur : stats, reprendre, vidéos à réviser (le Tuteur part de l'analyse de chaque vidéo) |
 | `(tabs)/profile` | Profil et paramètres (lien vers l'abonnement) |
 | `(tabs)/analysis/[id]` (cachée) | Analyse : Résumé · Sources · Visuel, barre « Pose une question » + micro ; en lisant, la vidéo et les barres du bas se replient |
-| `(tabs)/revise/[id]` (cachée) | Réviser une vidéo : flashcards, quiz, Tuteur de la vidéo par écrit (dialogue) ou à l'oral (`VoiceTutorSession`, tour par tour) |
+| `(tabs)/revise/[id]` (cachée) | Réviser une vidéo : flashcards, quiz, Tuteur de la vidéo (dialogue écrit, avec dictée) |
 | `(tabs)/subscription` (cachée) | Abonnement (ouvert depuis Profil et les offres) |
-| `conversation` (modale) | Chat + appel vocal (`src/utils/appRoutes.ts` → `conversationRoute`) |
+| `conversation` (modale) | Chat de la vidéo, avec dictée (`src/utils/appRoutes.ts` → `conversationRoute`, `dictate`) |
 | `share-target` (modale) | Arrivée d'un partage : lance l'analyse |
 
 ### Options avant chaque analyse
@@ -42,31 +42,32 @@ des faits, définitions enrichies (`utils/launchOptions`, `services/analysisExtr
 `stores/analysisExtrasStore`). L'onglet Sources les affiche sans attendre le bouton. Les derniers
 choix servent de valeurs par défaut (analysisStore).
 
-### Réviser : Tuteur oral, flashcards, quiz
+### Dictée et Tuteur (plus d'appels vocaux)
 
-- Tuteur oral (`components/tutor/VoiceTutorSession`) : tour par tour, pas d'appel WebRTC.
-  `tutorApi.sessionStart({ mode: "voice", summary_id })` ; le serveur lit l'analyse et répond
-  avec la voix ElevenLabs (data URL MP3, jouée par expo-audio). Gros bouton « ×2 » à maintenir :
-  `player.setPlaybackRate(2, "high")` (hauteur corrigée), ×1 au relâchement. « Répondre » à
-  maintenir : enregistrement m4a mono (90 s max) envoyé en base64, transcrit côté serveur
-  (Voxtral, après conversion MP3). Minutes vocales décomptées (429 `voice_quota_exceeded`).
-- iOS : enregistrer impose la catégorie playAndRecord, qui envoie le son à l'écouteur ; le micro
-  n'est ouvert que pendant l'appui (`allowsRecording` remis à false avant chaque réplique).
+- Décembre 2026 (RGPD) : les appels vocaux ElevenLabs, le Tuteur oral, la lecture audio (TTS) et
+  les statistiques d'usage ont été retirés de l'app. Ne pas les réintroduire, ni de SDK de voix
+  ou de traceur, sans mettre à jour la politique de confidentialité et
+  `backend/src/core/subprocessors.py`.
+- Dictée (`hooks/useDictation`, `components/conversation/DictationButton`) : toucher pour
+  dicter, toucher pour arrêter (2 min max). L'enregistrement m4a mono part à
+  `POST /api/dictation/transcribe` (Voxtral, Mistral UE, 20 min par jour), le fichier est
+  effacé du téléphone, et le texte s'ajoute au champ sans être envoyé. Mention à la première
+  utilisation (AsyncStorage `deepsight_dictation_notice_seen`). Présente dans le chat
+  (`ConversationInput`), le Tuteur écrit (`TutorMiniChat`) et via le micro de `AskBar`
+  (`conversationRoute(id, { dictate: true })`).
+- iOS : le micro n'est ouvert que pendant l'enregistrement (`allowsRecording` remis à false
+  juste après). Seule autorisation demandée : le micro (texte FR par défaut, `locales/en.json`).
+- Profil : « Télécharger mes données » (ZIP de `GET /api/auth/me/export`), liens vers
+  `/legal/privacy`, `/legal/cgu`, `/legal` (`constants/legal.ts`), contact RGPD. Connexion et
+  inscription : `components/auth/LegalNotice`.
 - Flashcards et quiz : mode d'emploi à la première utilisation (`study/StudyCoachMarks`, clés
   AsyncStorage `deepsight_flashcards_help_seen` / `deepsight_quiz_help_seen`), bouton « ? ».
   Flashcards : toucher = retourner, glisser → = je savais, ← = à revoir. Quiz : plus de passage
   automatique, « Question suivante » ou glisser la question ; le geste (RNGH Pan,
   `failOffsetY`) est sur le contenu, à l'intérieur de la ScrollView, jamais autour.
 
-### Appels vocaux
+### Écran d'analyse et défilement
 
-- Vitesse : presets serveur `voice_chat_speed_preset` (1×, 1,2× = maximum d'un agent ElevenLabs,
-  « ×2 » = 1,2× + réponses courtes). Pas de lecture accélérée côté client (audio WebRTC) :
-  le vrai ×2 n'existe que dans le Tuteur oral tour par tour.
-- Push-to-talk (`stores/voiceUiStore`, réglages vocaux) : micro coupé, bouton « Maintenir pour
-  parler » dans `VoiceControls`.
-- Une erreur du SDK pendant l'appel ne le coupe plus ; une coupure inattendue affiche qui a
-  raccroché (agent / connexion) et au bout de combien de secondes.
 - Écran d'analyse : aucune vue autour du texte ne doit changer de taille pendant le scroll (iOS
   compense le déplacement et le défilement se bloque).
 - Jamais de Pressable / Touchable autour d'une ScrollView ou d'une liste : sur iOS (Fabric), une

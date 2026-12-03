@@ -9,4 +9,3 @@ export {
   useFeatureGate,
   useUsageStats,
 } from "./PlanContext";
-export { TTSProvider, useTTSContext } from "./TTSContext";

@@ -1,0 +1,5 @@
+{
+  "ios": {
+    "NSMicrophoneUsageDescription": "DeepSight uses the microphone only when you tap the dictation button. Your voice is turned into text by Mistral AI (France), then deleted."
+  }
+}

@@ -1,35 +1,34 @@
 /**
- * appRoutes.test.ts — routes du chat/appel (`/conversation`) et des révisions.
+ * appRoutes.test.ts — routes du chat (`/conversation`) et des révisions.
  */
 import { conversationRoute, reviseRoute } from "../appRoutes";
 
 describe("conversationRoute", () => {
-  it("ouvre le chat d'une vidéo par défaut", () => {
+  it("ouvre le chat d'une vidéo", () => {
     expect(conversationRoute(42)).toEqual({
       pathname: "/conversation",
-      params: { mode: "chat", summaryId: "42" },
+      params: { summaryId: "42" },
     });
   });
 
-  it("passe le mode appel, le texte pré-rempli et le titre", () => {
+  it("passe la dictée, le texte pré-rempli et le titre", () => {
     expect(
       conversationRoute("7", {
-        mode: "call",
+        dictate: true,
         prefill: "Explique-moi ce passage",
         title: "Ma vidéo",
       }).params,
     ).toEqual({
-      mode: "call",
       summaryId: "7",
+      dictate: "1",
       prefill: "Explique-moi ce passage",
       title: "Ma vidéo",
     });
   });
 
-  it("ouvre le Tuteur d'une vidéo, à l'oral", () => {
-    expect(conversationRoute(12, { agent: "tutor", mode: "call" })).toEqual({
-      pathname: "/conversation",
-      params: { mode: "call", summaryId: "12", agent: "tutor" },
+  it("n'ajoute pas la dictée quand elle n'est pas demandée", () => {
+    expect(conversationRoute(12, { dictate: false }).params).toEqual({
+      summaryId: "12",
     });
   });
 });
