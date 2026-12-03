@@ -523,11 +523,14 @@ export const DIFFERENTIATORS: Differentiator[] = [
     tag: { fr: "Science", en: "Science" },
   },
   {
-    icon: "🎙️",
-    title: { fr: "Chat vocal sur vos videos", en: "Voice chat on your videos" },
+    icon: "🎓",
+    title: {
+      fr: "Un Tuteur IA pour chaque video",
+      en: "An AI Tutor for every video",
+    },
     description: {
-      fr: "Discutez a voix haute avec l'IA sur le contenu de vos videos. Mains libres, contexte complet.",
-      en: "Talk to AI about your video content. Hands-free, full context.",
+      fr: "Revisez avec un Tuteur qui connait l'analyse de la video et vous pose des questions.",
+      en: "Review with a Tutor that knows the video's analysis and quizzes you.",
     },
     tag: { fr: "Pro", en: "Pro" },
   },

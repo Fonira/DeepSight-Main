@@ -17,10 +17,11 @@ describe("ComparisonTable", () => {
     ).toBeInTheDocument();
   });
 
-  it("displays Pro voice minutes (30) and Expert (120)", () => {
+  it("lists the per-video Tutor instead of voice minutes", () => {
     render(<ComparisonTable cycle="monthly" />);
-    expect(screen.getByText(/30\s*min\/mois/i)).toBeInTheDocument();
-    expect(screen.getByText(/120\s*min\/mois/i)).toBeInTheDocument();
+    expect(screen.getByText(/Tuteur IA par vidéo/i)).toBeInTheDocument();
+    expect(screen.queryByText(/min\/mois/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/ElevenLabs/i)).not.toBeInTheDocument();
   });
 
   it("shows monthly prices when cycle=monthly", () => {

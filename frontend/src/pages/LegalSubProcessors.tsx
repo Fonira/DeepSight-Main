@@ -4,111 +4,134 @@ import { SEO } from "../components/SEO";
 import { useLanguage } from "../contexts/LanguageContext";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Sub-processors registry — RGPD Article 28 / Art. 30
+// Sous-traitants — RGPD articles 28 et 30
 //
-// To add a new sub-processor: add an entry below + sign their DPA + notify
-// users via in-app banner or email. Keep the list ordered by criticality
-// (auth > payments > AI > storage > observability).
+// Cette liste doit rester identique à celle du backend
+// (backend/src/core/subprocessors.py, DECLARED_SUBPROCESSORS) : un test
+// (backend/tests/test_subprocessors.py) échoue sinon. Tout fournisseur absent
+// de cette liste a ses clés neutralisées au démarrage du backend.
+// Pour en ajouter un : backend, cette page, registre (docs/rgpd/), puis
+// information des utilisateurs avant la mise en service.
 // ─────────────────────────────────────────────────────────────────────────────
+
+const PRIVACY_CONTACT = "maximeleparc3@proton.me";
+const LAST_UPDATE = "2026-12-03";
 
 interface SubProcessor {
   name: string;
   purposeFr: string;
   purposeEn: string;
-  region: string;
+  regionFr: string;
+  regionEn: string;
+  /** "eu" : données traitées dans l'UE. "outside_eu" : transfert encadré (DPF ou CCT). */
+  transfer: "eu" | "outside_eu";
   dpaUrl: string;
 }
 
 const SUB_PROCESSORS: SubProcessor[] = [
   {
     name: "netcup",
-    purposeFr: "Hébergement VPS (site web, API, base de données, Redis)",
-    purposeEn: "VPS hosting (website, API, database, Redis)",
-    region: "Allemagne 🇩🇪",
-    dpaUrl: "https://www.netcup.com/",
-  },
-  {
-    name: "Stripe",
-    purposeFr: "Paiements, facturation, gestion des abonnements",
-    purposeEn: "Payments, invoicing, subscription management",
-    region: "Irlande 🇮🇪 (EU)",
-    dpaUrl: "https://stripe.com/legal/dpa",
-  },
-  {
-    name: "Mistral AI",
-    purposeFr: "Modèles IA (analyses vidéo, chat, agents)",
-    purposeEn: "AI models (video analyses, chat, agents)",
-    region: "France 🇫🇷",
-    dpaUrl: "https://mistral.ai/terms#data-processing-agreement",
-  },
-  {
-    name: "Google Cloud",
-    purposeFr: "OAuth (connexion Google)",
-    purposeEn: "OAuth (Google sign-in)",
-    region: "USA 🇺🇸",
-    dpaUrl: "https://cloud.google.com/terms/data-processing-addendum",
-  },
-  {
-    name: "Meta Platforms Ireland",
-    purposeFr: "Connexion avec Facebook (optionnelle : nom et e-mail)",
-    purposeEn: "Facebook sign-in (optional: name and email)",
-    region: "Irlande 🇮🇪 (EU)",
-    dpaUrl: "https://developers.facebook.com/terms/",
-  },
-  {
-    name: "Resend",
-    purposeFr: "Emails transactionnels (vérification, reset, etc.)",
-    purposeEn: "Transactional emails (verification, reset, etc.)",
-    region: "USA 🇺🇸",
-    dpaUrl: "https://resend.com/legal/dpa",
-  },
-  {
-    name: "ElevenLabs",
-    purposeFr: "Synthèse vocale et reconnaissance audio (Quick Voice Call)",
-    purposeEn: "Text-to-speech and audio recognition (Quick Voice Call)",
-    region: "USA 🇺🇸",
-    dpaUrl: "https://elevenlabs.io/dpa",
-  },
-  {
-    name: "Supadata",
-    purposeFr: "Récupération de transcriptions YouTube",
-    purposeEn: "YouTube transcript retrieval",
-    region: "USA 🇺🇸",
-    dpaUrl: "https://supadata.ai/privacy",
-  },
-  {
-    name: "Perplexity AI",
-    purposeFr: "Enrichissement web (recherche pour le chat)",
-    purposeEn: "Web enrichment (chat web search)",
-    region: "USA 🇺🇸",
-    dpaUrl: "https://www.perplexity.ai/hub/legal/privacy-policy",
-  },
-  {
-    name: "Brave Search",
-    purposeFr: "Recherche web (fact-checking)",
-    purposeEn: "Web search (fact-checking)",
-    region: "USA 🇺🇸",
-    dpaUrl: "https://brave.com/privacy/browser/",
+    purposeFr:
+      "Hébergement du serveur : site, API, base de données et cache (Redis)",
+    purposeEn: "Server hosting: website, API, database and cache (Redis)",
+    regionFr: "Allemagne 🇩🇪",
+    regionEn: "Germany 🇩🇪",
+    transfer: "eu",
+    dpaUrl: "https://www.netcup.com/en/contact/data-privacy",
   },
   {
     name: "Cloudflare R2",
-    purposeFr: "Sauvegardes chiffrées de la base de données",
-    purposeEn: "Encrypted database backups",
-    region: "UE 🇪🇺",
+    purposeFr:
+      "Sauvegardes chiffrées de la base de données, miniatures des vidéos",
+    purposeEn: "Encrypted database backups, video thumbnails",
+    regionFr: "Union européenne 🇪🇺 (société américaine)",
+    regionEn: "European Union 🇪🇺 (US company)",
+    transfer: "outside_eu",
     dpaUrl: "https://www.cloudflare.com/cloudflare-customer-dpa/",
   },
   {
+    name: "Mistral AI",
+    purposeFr:
+      "Modèles d'IA : analyses, chat, Tuteur, titres des vidéos ; transcription de l'audio des vidéos et de la dictée (Voxtral)",
+    purposeEn:
+      "AI models: analyses, chat, Tutor, video titles; transcription of video audio and dictation (Voxtral)",
+    regionFr: "France 🇫🇷",
+    regionEn: "France 🇫🇷",
+    transfer: "eu",
+    dpaUrl: "https://mistral.ai/terms#data-processing-agreement",
+  },
+  {
+    name: "Supadata",
+    purposeFr:
+      "Transcriptions des vidéos YouTube, TikTok, Instagram et Facebook (adresse de la vidéo, sans donnée de compte)",
+    purposeEn:
+      "Transcripts of YouTube, TikTok, Instagram and Facebook videos (video address, no account data)",
+    regionFr: "États-Unis 🇺🇸",
+    regionEn: "United States 🇺🇸",
+    transfer: "outside_eu",
+    dpaUrl: "https://supadata.ai/privacy",
+  },
+  {
+    name: "Stripe",
+    purposeFr: "Paiements, facturation et abonnements",
+    purposeEn: "Payments, invoicing and subscriptions",
+    regionFr: "Irlande 🇮🇪 (transferts possibles aux États-Unis)",
+    regionEn: "Ireland 🇮🇪 (possible transfers to the United States)",
+    transfer: "outside_eu",
+    dpaUrl: "https://stripe.com/legal/dpa",
+  },
+  {
+    name: "Resend",
+    purposeFr:
+      "E-mails liés au compte (vérification, mot de passe, préavis de suppression)",
+    purposeEn: "Account e-mails (verification, password, deletion notice)",
+    regionFr: "États-Unis 🇺🇸",
+    regionEn: "United States 🇺🇸",
+    transfer: "outside_eu",
+    dpaUrl: "https://resend.com/legal/dpa",
+  },
+  {
+    name: "Expo",
+    purposeFr:
+      "Envoi des notifications de l'app vers Apple et Google (jeton de l'appareil, texte de la notification)",
+    purposeEn:
+      "Delivery of app notifications through Apple and Google (device token, notification text)",
+    regionFr: "États-Unis 🇺🇸",
+    regionEn: "United States 🇺🇸",
+    transfer: "outside_eu",
+    dpaUrl: "https://expo.dev/privacy",
+  },
+  {
+    name: "Brave Search",
+    purposeFr:
+      "Recherche web pour vérifier les faits (requêtes tirées du contenu des vidéos, sans donnée de compte)",
+    purposeEn:
+      "Web search for fact-checking (queries drawn from video content, no account data)",
+    regionFr: "États-Unis 🇺🇸",
+    regionEn: "United States 🇺🇸",
+    transfer: "outside_eu",
+    dpaUrl: "https://api-dashboard.search.brave.com/privacy-policy",
+  },
+  {
     name: "Sentry",
-    purposeFr: "Monitoring d'erreurs (rapports anonymisés)",
-    purposeEn: "Error monitoring (anonymized reports)",
-    region: "USA 🇺🇸",
+    purposeFr:
+      "Suivi des erreurs du serveur et du site (données personnelles filtrées avant envoi)",
+    purposeEn:
+      "Server and website error monitoring (personal data filtered before sending)",
+    regionFr: "États-Unis 🇺🇸",
+    regionEn: "United States 🇺🇸",
+    transfer: "outside_eu",
     dpaUrl: "https://sentry.io/legal/dpa/",
   },
   {
     name: "PostHog",
-    purposeFr: "Analytics produit (consentement utilisateur requis)",
-    purposeEn: "Product analytics (user consent required)",
-    region: "EU (eu.i.posthog.com) 🇪🇺",
+    purposeFr:
+      "Statistiques du site web, seulement avec votre accord (l'app mobile n'en envoie pas)",
+    purposeEn:
+      "Website statistics, only with your consent (the mobile app sends none)",
+    regionFr: "Union européenne 🇪🇺 (eu.i.posthog.com)",
+    regionEn: "European Union 🇪🇺 (eu.i.posthog.com)",
+    transfer: "eu",
     dpaUrl: "https://posthog.com/dpa",
   },
 ];
@@ -139,13 +162,13 @@ export default function LegalSubProcessors() {
             </h1>
             <p className="mt-3 text-text-secondary">
               {t(
-                "DeepSight collabore avec les sous-traitants ci-dessous pour fournir le service. Conformément au RGPD (article 28), nous tenons à jour cette liste publique.",
-                "DeepSight relies on the sub-processors below to deliver the service. In line with GDPR Article 28, we keep this public list up to date.",
+                "DeepSight confie certaines opérations aux prestataires ci-dessous. Conformément au RGPD (article 28), cette liste est publique et tenue à jour. Aucun autre prestataire ne reçoit vos données.",
+                "DeepSight relies on the providers below for some operations. In line with GDPR Article 28, this list is public and kept up to date. No other provider receives your data.",
               )}
             </p>
             <p className="mt-2 text-sm text-text-tertiary">
               {t("Dernière mise à jour : ", "Last updated: ")}
-              <time dateTime="2026-11-27">2026-11-27</time>
+              <time dateTime={LAST_UPDATE}>{LAST_UPDATE}</time>
             </p>
           </header>
 
@@ -156,6 +179,7 @@ export default function LegalSubProcessors() {
                   <th className="px-4 py-3">{t("Nom", "Name")}</th>
                   <th className="px-4 py-3">{t("Finalité", "Purpose")}</th>
                   <th className="px-4 py-3">{t("Région", "Region")}</th>
+                  <th className="px-4 py-3">{t("Transfert", "Transfer")}</th>
                   <th className="px-4 py-3">DPA</th>
                 </tr>
               </thead>
@@ -172,7 +196,12 @@ export default function LegalSubProcessors() {
                       {t(sp.purposeFr, sp.purposeEn)}
                     </td>
                     <td className="px-4 py-3 text-text-secondary">
-                      {sp.region}
+                      {t(sp.regionFr, sp.regionEn)}
+                    </td>
+                    <td className="px-4 py-3 text-text-secondary">
+                      {sp.transfer === "eu"
+                        ? t("Données dans l'UE", "Data in the EU")
+                        : t("Hors UE : DPF ou CCT", "Outside EU: DPF or SCCs")}
                     </td>
                     <td className="px-4 py-3">
                       <a
@@ -193,12 +222,48 @@ export default function LegalSubProcessors() {
 
           <section className="mt-10 space-y-4 text-text-secondary">
             <h2 className="text-2xl font-semibold text-text-primary">
-              {t("Notifications de changement", "Change notifications")}
+              {t("Transferts hors de l'UE", "Transfers outside the EU")}
             </h2>
             <p>
               {t(
-                "Tout ajout ou retrait d'un sous-traitant est notifié aux utilisateurs au moins 30 jours avant son entrée en vigueur, soit par email, soit via une bannière dans l'application.",
-                "Any addition or removal of a sub-processor is communicated to users at least 30 days before it takes effect, either by email or via an in-app banner.",
+                "Quand un prestataire traite des données hors de l'Union européenne, le transfert repose sur le Data Privacy Framework UE–États-Unis si le prestataire y est certifié, sinon sur les clauses contractuelles types (CCT) de la Commission européenne prévues dans son contrat (DPA). Les analyses, le chat, le Tuteur et la dictée reposent exclusivement sur Mistral AI, en France.",
+                "When a provider handles data outside the European Union, the transfer relies on the EU–U.S. Data Privacy Framework when the provider is certified, otherwise on the European Commission's Standard Contractual Clauses (SCCs) in its contract (DPA). Analyses, chat, the Tutor and dictation run exclusively on Mistral AI, in France.",
+              )}
+            </p>
+
+            <h2 className="text-2xl font-semibold text-text-primary">
+              {t(
+                "Connexion avec Google, Apple ou Facebook",
+                "Sign-in with Google, Apple or Facebook",
+              )}
+            </h2>
+            <p>
+              {t(
+                "Si vous choisissez de vous connecter avec Google, Apple ou Facebook, ce service vous identifie puis nous transmet votre nom et votre adresse e-mail (ou une adresse relais chez Apple). Il agit comme responsable de son propre traitement, selon sa politique de confidentialité.",
+                "If you choose to sign in with Google, Apple or Facebook, that service identifies you and then sends us your name and e-mail address (or a relay address with Apple). It acts as the controller of its own processing, under its privacy policy.",
+              )}
+            </p>
+
+            <h2 className="text-2xl font-semibold text-text-primary">
+              {t(
+                "Services consultés sans vos données",
+                "Services queried without your data",
+              )}
+            </h2>
+            <p>
+              {t(
+                "Pour enrichir les analyses, le serveur interroge aussi des sources publiques, sans aucune donnée de compte : Tournesol, OpenAlex, Semantic Scholar, arXiv, Crossref et les pages publiques des plateformes vidéo.",
+                "To enrich analyses, the server also queries public sources, without any account data: Tournesol, OpenAlex, Semantic Scholar, arXiv, Crossref and the public pages of video platforms.",
+              )}
+            </p>
+
+            <h2 className="text-2xl font-semibold text-text-primary">
+              {t("Changements", "Changes")}
+            </h2>
+            <p>
+              {t(
+                "Cette page est mise à jour avant la mise en service de tout nouveau sous-traitant. Un changement important vous est aussi annoncé par e-mail.",
+                "This page is updated before any new sub-processor starts handling data. Significant changes are also announced by e-mail.",
               )}
             </p>
 
@@ -207,8 +272,8 @@ export default function LegalSubProcessors() {
             </h2>
             <p>
               {t(
-                "Les données utilisateur (compte, analyses, conversations) sont stockées sur un VPS netcup en Allemagne (centre de données de Nuremberg). Les sauvegardes sont chiffrées avant d'être copiées chez Cloudflare R2, dans l'Union européenne.",
-                "User data (account, analyses, conversations) is stored on a netcup VPS in Germany (Nuremberg data centre). Backups are encrypted before being copied to Cloudflare R2, within the European Union.",
+                "Vos données (compte, analyses, conversations) sont stockées sur un serveur netcup en Allemagne. Les sauvegardes sont chiffrées avant d'être copiées chez Cloudflare R2, dans l'Union européenne, et effacées après 30 jours.",
+                "Your data (account, analyses, conversations) is stored on a netcup server in Germany. Backups are encrypted before being copied to Cloudflare R2, in the European Union, and deleted after 30 days.",
               )}
             </p>
 
@@ -217,21 +282,21 @@ export default function LegalSubProcessors() {
             </h2>
             <p>
               {t(
-                "Vous pouvez exercer vos droits RGPD (accès, rectification, portabilité, effacement) directement depuis ",
-                "You can exercise your GDPR rights (access, rectification, portability, erasure) directly from ",
+                "Vous pouvez télécharger vos données ou supprimer votre compte depuis l'app (Profil) ou ",
+                "You can download your data or delete your account from the app (Profile) or ",
               )}
               <a
                 href="/account"
                 className="text-accent-primary hover:underline"
               >
-                {t("votre compte", "your account")}
+                {t("votre compte sur le site", "your account on the website")}
               </a>
-              {t(" ou en écrivant à ", " or by writing to ")}
+              {t(", ou écrire à ", ", or write to ")}
               <a
-                href="mailto:legal@deepsightsynthesis.com"
+                href={`mailto:${PRIVACY_CONTACT}`}
                 className="text-accent-primary hover:underline"
               >
-                legal@deepsightsynthesis.com
+                {PRIVACY_CONTACT}
               </a>
               .
             </p>

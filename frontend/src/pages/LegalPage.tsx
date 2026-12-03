@@ -28,6 +28,9 @@ import {
 import { Sidebar } from "../components/layout/Sidebar";
 import DoodleBackground from "../components/DoodleBackground";
 import { SEO } from "../components/SEO";
+import PrivacyPolicyContent, {
+  PRIVACY_POLICY_LAST_UPDATE,
+} from "../components/legal/PrivacyPolicyContent";
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 📋 DONNÉES LÉGALES
@@ -78,7 +81,7 @@ const LEGAL_INFO = {
   vat: {
     status: "TVA non applicable, article 293 B du CGI",
   },
-  lastUpdate: "27 novembre 2026",
+  lastUpdate: "3 décembre 2026",
 };
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -376,8 +379,9 @@ const CGU: React.FC = () => (
           </li>
         </ul>
         <p>
-          Le service utilise uniquement les sous-titres publics des vidéos
-          YouTube. Aucun téléchargement de contenu audiovisuel n'est effectué.
+          Le service s'appuie sur les sous-titres publics des vidéos. Quand une
+          vidéo n'en a pas, sa piste audio est récupérée le temps d'être
+          transcrite par Mistral AI, puis effacée.
         </p>
       </div>
     </section>
@@ -590,292 +594,16 @@ const PrivacyPolicy: React.FC = () => (
   <div className="space-y-8">
     <header>
       <h2 className="text-2xl font-bold text-white mb-2">
-        Politique de Confidentialité
+        Politique de confidentialité
       </h2>
       <p className="text-text-secondary">
-        Conforme au Règlement Général sur la Protection des Données (RGPD) — En
-        vigueur au {LEGAL_INFO.lastUpdate}
+        Dernière mise à jour : {PRIVACY_POLICY_LAST_UPDATE}
       </p>
     </header>
-
-    {/* Introduction */}
-    <section className="bg-white/5 rounded-xl p-6 border border-white/10">
-      <h3 className="text-lg font-semibold text-white mb-4">Introduction</h3>
-      <div className="text-text-primary space-y-3">
-        <p>
-          {LEGAL_INFO.company.name}, exploitant le service{" "}
-          {LEGAL_INFO.website.name}, s'engage à protéger la vie privée des
-          utilisateurs de son service. La présente politique de confidentialité
-          décrit les données collectées, leur utilisation et les droits dont
-          vous disposez.
-        </p>
-        <p>
-          <strong>Responsable du traitement :</strong>
-          <br />
-          {LEGAL_INFO.company.name}
-          <br />
-          {LEGAL_INFO.company.address}, {LEGAL_INFO.company.postalCode}{" "}
-          {LEGAL_INFO.company.city}
-          <br />
-          Email : {LEGAL_INFO.dpo.email}
-        </p>
-      </div>
-    </section>
-
-    {/* Données collectées */}
-    <section className="bg-white/5 rounded-xl p-6 border border-white/10">
-      <div className="flex items-center gap-3 mb-4">
-        <div className="p-2 bg-blue-500/20 rounded-lg">
-          <Eye className="w-5 h-5 text-blue-400" />
-        </div>
-        <h3 className="text-lg font-semibold text-white">Données collectées</h3>
-      </div>
-      <div className="text-text-primary space-y-4">
-        <div>
-          <p className="font-medium text-white mb-2">Données d'inscription :</p>
-          <ul className="list-disc list-inside space-y-1 ml-4">
-            <li>Adresse email</li>
-            <li>Nom d'utilisateur (optionnel)</li>
-            <li>Photo de profil (si connexion Google)</li>
-            <li>Mot de passe (hashé, jamais stocké en clair)</li>
-          </ul>
-        </div>
-        <div>
-          <p className="font-medium text-white mb-2">Données d'utilisation :</p>
-          <ul className="list-disc list-inside space-y-1 ml-4">
-            <li>Historique des analyses effectuées</li>
-            <li>Conversations avec le Chat IA</li>
-            <li>Préférences utilisateur (langue, thème, modèle IA)</li>
-            <li>Données de facturation (gérées par Stripe)</li>
-          </ul>
-        </div>
-        <div>
-          <p className="font-medium text-white mb-2">Données techniques :</p>
-          <ul className="list-disc list-inside space-y-1 ml-4">
-            <li>Adresse IP</li>
-            <li>Type de navigateur et appareil</li>
-            <li>Pages visitées et actions effectuées</li>
-            <li>Cookies techniques (voir section Cookies)</li>
-          </ul>
-        </div>
-      </div>
-    </section>
-
-    {/* Finalités */}
-    <section className="bg-white/5 rounded-xl p-6 border border-white/10">
-      <div className="flex items-center gap-3 mb-4">
-        <div className="p-2 bg-green-500/20 rounded-lg">
-          <FileText className="w-5 h-5 text-green-400" />
-        </div>
-        <h3 className="text-lg font-semibold text-white">
-          Finalités et bases légales
-        </h3>
-      </div>
-      <div className="overflow-x-auto">
-        <table className="w-full text-text-primary text-sm">
-          <thead>
-            <tr className="border-b border-white/10">
-              <th className="text-left py-3 px-4 text-white">Finalité</th>
-              <th className="text-left py-3 px-4 text-white">Base légale</th>
-              <th className="text-left py-3 px-4 text-white">Durée</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-white/5">
-            <tr>
-              <td className="py-3 px-4">Gestion du compte utilisateur</td>
-              <td className="py-3 px-4">Exécution du contrat</td>
-              <td className="py-3 px-4">Durée du compte + 1 an</td>
-            </tr>
-            <tr>
-              <td className="py-3 px-4">Fourniture du service d'analyse</td>
-              <td className="py-3 px-4">Exécution du contrat</td>
-              <td className="py-3 px-4">Durée du compte</td>
-            </tr>
-            <tr>
-              <td className="py-3 px-4">Facturation et paiement</td>
-              <td className="py-3 px-4">Obligation légale</td>
-              <td className="py-3 px-4">10 ans (comptabilité)</td>
-            </tr>
-            <tr>
-              <td className="py-3 px-4">Amélioration du service</td>
-              <td className="py-3 px-4">Intérêt légitime</td>
-              <td className="py-3 px-4">26 mois</td>
-            </tr>
-            <tr>
-              <td className="py-3 px-4">Communications marketing</td>
-              <td className="py-3 px-4">Consentement</td>
-              <td className="py-3 px-4">Jusqu'au retrait</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    {/* Partage des données */}
-    <section className="bg-white/5 rounded-xl p-6 border border-white/10">
-      <div className="flex items-center gap-3 mb-4">
-        <div className="p-2 bg-purple-500/20 rounded-lg">
-          <Users className="w-5 h-5 text-purple-400" />
-        </div>
-        <h3 className="text-lg font-semibold text-white">
-          Partage des données
-        </h3>
-      </div>
-      <div className="text-text-primary space-y-3">
-        <p>
-          Vos données peuvent être partagées avec les prestataires suivants :
-        </p>
-        <div className="grid md:grid-cols-2 gap-4 mt-4">
-          <div className="bg-white/5 p-4 rounded-lg">
-            <p className="font-medium text-white">Stripe (Paiement)</p>
-            <p className="text-sm text-text-secondary">
-              Données bancaires — USA
-            </p>
-            <p className="text-xs text-amber-400">
-              Clauses contractuelles types
-            </p>
-          </div>
-          <div className="bg-white/5 p-4 rounded-lg">
-            <p className="font-medium text-white">Mistral AI (Analyse IA)</p>
-            <p className="text-sm text-text-secondary">
-              Contenus analysés — France
-            </p>
-            <p className="text-xs text-green-400">Hébergé en UE</p>
-          </div>
-          <div className="bg-white/5 p-4 rounded-lg">
-            <p className="font-medium text-white">
-              Perplexity (Enrichissement)
-            </p>
-            <p className="text-sm text-text-secondary">
-              Requêtes de recherche — USA
-            </p>
-            <p className="text-xs text-amber-400">
-              Clauses contractuelles types
-            </p>
-          </div>
-          <div className="bg-white/5 p-4 rounded-lg">
-            <p className="font-medium text-white">Google (OAuth)</p>
-            <p className="text-sm text-text-secondary">
-              Authentification — USA
-            </p>
-            <p className="text-xs text-amber-400">
-              Clauses contractuelles types
-            </p>
-          </div>
-        </div>
-        <p className="mt-4">
-          Nous ne vendons jamais vos données personnelles à des tiers.
-        </p>
-      </div>
-    </section>
-
-    {/* Droits des utilisateurs */}
-    <section className="bg-white/5 rounded-xl p-6 border border-white/10">
-      <div className="flex items-center gap-3 mb-4">
-        <div className="p-2 bg-amber-500/20 rounded-lg">
-          <Shield className="w-5 h-5 text-amber-400" />
-        </div>
-        <h3 className="text-lg font-semibold text-white">Vos droits</h3>
-      </div>
-      <div className="text-text-primary space-y-3">
-        <p>Conformément au RGPD, vous disposez des droits suivants :</p>
-        <div className="grid md:grid-cols-2 gap-4 mt-4">
-          <div className="flex items-start gap-3">
-            <Eye className="w-5 h-5 text-amber-400 mt-0.5" />
-            <div>
-              <p className="font-medium text-white">Droit d'accès</p>
-              <p className="text-sm">Obtenir une copie de vos données</p>
-            </div>
-          </div>
-          <div className="flex items-start gap-3">
-            <FileText className="w-5 h-5 text-amber-400 mt-0.5" />
-            <div>
-              <p className="font-medium text-white">Droit de rectification</p>
-              <p className="text-sm">Corriger vos données inexactes</p>
-            </div>
-          </div>
-          <div className="flex items-start gap-3">
-            <Trash2 className="w-5 h-5 text-amber-400 mt-0.5" />
-            <div>
-              <p className="font-medium text-white">Droit à l'effacement</p>
-              <p className="text-sm">Supprimer vos données</p>
-            </div>
-          </div>
-          <div className="flex items-start gap-3">
-            <Lock className="w-5 h-5 text-amber-400 mt-0.5" />
-            <div>
-              <p className="font-medium text-white">Droit à la limitation</p>
-              <p className="text-sm">Restreindre le traitement</p>
-            </div>
-          </div>
-          <div className="flex items-start gap-3">
-            <RefreshCw className="w-5 h-5 text-amber-400 mt-0.5" />
-            <div>
-              <p className="font-medium text-white">Droit à la portabilité</p>
-              <p className="text-sm">Récupérer vos données</p>
-            </div>
-          </div>
-          <div className="flex items-start gap-3">
-            <AlertCircle className="w-5 h-5 text-amber-400 mt-0.5" />
-            <div>
-              <p className="font-medium text-white">Droit d'opposition</p>
-              <p className="text-sm">Vous opposer au traitement</p>
-            </div>
-          </div>
-        </div>
-        <div className="mt-6 p-4 bg-amber-500/10 rounded-lg border border-amber-500/20">
-          <p className="text-amber-200">
-            <strong>Pour exercer vos droits :</strong> Contactez-nous à{" "}
-            <a href={`mailto:${LEGAL_INFO.dpo.email}`} className="underline">
-              {LEGAL_INFO.dpo.email}
-            </a>{" "}
-            en précisant votre demande. Nous répondrons dans un délai d'un mois.
-          </p>
-        </div>
-        <p className="mt-4">
-          Vous pouvez également introduire une réclamation auprès de la CNIL :{" "}
-          <a
-            href="https://www.cnil.fr"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-amber-400 hover:underline"
-          >
-            www.cnil.fr
-          </a>
-        </p>
-      </div>
-    </section>
-
-    {/* Sécurité */}
-    <section className="bg-white/5 rounded-xl p-6 border border-white/10">
-      <div className="flex items-center gap-3 mb-4">
-        <div className="p-2 bg-red-500/20 rounded-lg">
-          <Lock className="w-5 h-5 text-red-400" />
-        </div>
-        <h3 className="text-lg font-semibold text-white">
-          Sécurité des données
-        </h3>
-      </div>
-      <div className="text-text-primary space-y-3">
-        <p>
-          Nous mettons en œuvre les mesures suivantes pour protéger vos données
-          :
-        </p>
-        <ul className="list-disc list-inside space-y-2 ml-4">
-          <li>Chiffrement des données en transit (HTTPS/TLS)</li>
-          <li>Chiffrement des mots de passe (bcrypt)</li>
-          <li>Authentification par tokens JWT</li>
-          <li>Rate limiting contre les attaques par force brute</li>
-          <li>Sauvegardes régulières de la base de données</li>
-          <li>Accès restreint aux données (principe du moindre privilège)</li>
-        </ul>
-      </div>
-    </section>
+    <PrivacyPolicyContent />
   </div>
 );
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// 🍪 POLITIQUE DE COOKIES
 // ═══════════════════════════════════════════════════════════════════════════════
 
 const CookiesPolicy: React.FC = () => (
@@ -961,9 +689,11 @@ const CookiesPolicy: React.FC = () => (
             le site.
           </p>
           <p className="text-sm text-text-secondary">
-            Actuellement, {LEGAL_INFO.website.name} n'utilise pas de cookies
-            analytiques tiers (Google Analytics, etc.). Si cela change, cette
-            politique sera mise à jour.
+            Seulement avec votre accord (bandeau cookies) : PostHog, hébergé
+            dans l'Union européenne, mesure l'usage du site. Sans accord, aucun
+            cookie de statistiques n'est déposé. Les données sont conservées 13
+            mois. L'application mobile n'envoie aucune statistique et ne
+            contient aucun traceur.
           </p>
         </div>
 

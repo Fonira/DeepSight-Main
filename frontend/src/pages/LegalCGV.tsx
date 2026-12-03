@@ -1,7 +1,7 @@
 /**
  * CONDITIONS GENERALES DE VENTE — Deep Sight
  * Page dediee CGV conforme a la legislation francaise
- * Derniere mise a jour : Fevrier 2026
+ * Derniere mise a jour : 3 decembre 2026
  */
 
 import React from "react";
@@ -34,7 +34,7 @@ const LEGAL_INFO = {
   vat: {
     status: "TVA non applicable, article 293 B du CGI",
   },
-  lastUpdate: "13 fevrier 2026",
+  lastUpdate: "3 decembre 2026",
 };
 
 const PLANS = [
@@ -51,7 +51,7 @@ const PLANS = [
     period: "/mois",
     analyses: "25",
     features:
-      "Mindmap, fact-check, web search, export PDF, voice chat 30 min/mois",
+      "Mindmap, fact-check, web search, export PDF, Tuteur IA avec dictee vocale",
   },
   {
     name: "Expert",
@@ -59,7 +59,7 @@ const PLANS = [
     period: "/mois",
     analyses: "100",
     features:
-      "Playlists, chat illimite, deep research, voice chat 120 min/mois, file prioritaire",
+      "Playlists, chat illimite, deep research, Tuteur IA avec dictee vocale, file prioritaire",
   },
 ];
 

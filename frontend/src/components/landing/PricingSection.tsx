@@ -144,8 +144,8 @@ const PLAN_CARDS: PlanCard[] = [
         highlight: true,
       },
       {
-        textFr: `Chat vocal (${PLAN_LIMITS.expert.voiceChatMonthlyMinutes} min/mois)`,
-        textEn: `Voice chat (${PLAN_LIMITS.expert.voiceChatMonthlyMinutes} min/mo)`,
+        textFr: "Tuteur IA par video",
+        textEn: "Per-video AI Tutor",
         included: true,
         highlight: true,
       },

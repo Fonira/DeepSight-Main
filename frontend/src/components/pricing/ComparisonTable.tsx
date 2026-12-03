@@ -85,11 +85,11 @@ function buildRows(): FeatureRow[] {
       },
     },
     {
-      label: "Chat vocal ElevenLabs",
+      label: "Tuteur IA par vidéo",
       values: {
         free: false,
-        pro: `${PLAN_LIMITS.pro.voiceChatMonthlyMinutes} min/mois`,
-        expert: `${PLAN_LIMITS.expert.voiceChatMonthlyMinutes} min/mois`,
+        pro: true,
+        expert: true,
       },
     },
     {

@@ -228,13 +228,13 @@ export const UpgradePromptModal: React.FC<UpgradePromptModalProps> = ({
                 `${limits.monthlyAnalyses} analyses/mois`,
                 "Flashcards, Mind Maps, Fact-check",
                 `Recherche web IA (${limits.webSearchMonthly}/mois)`,
-                `Chat vocal (${limits.voiceChatMonthlyMinutes} min/mois)`,
+                "Tuteur IA par vidéo",
               ]
             : [
                 `${limits.monthlyAnalyses} analyses/mo`,
                 "Flashcards, Mind Maps, Fact-check",
                 `AI Web Search (${limits.webSearchMonthly}/mo)`,
-                `Voice chat (${limits.voiceChatMonthlyMinutes} min/mo)`,
+                "Per-video AI Tutor",
               ],
       };
     }
@@ -258,13 +258,13 @@ export const UpgradePromptModal: React.FC<UpgradePromptModalProps> = ({
               `${limits.monthlyAnalyses} analyses/mois`,
               `Playlists (${limits.maxPlaylistVideos} vidéos)`,
               "Deep Research + Chat illimité",
-              `Chat vocal ${limits.voiceChatMonthlyMinutes} min/mois`,
+              "Tuteur IA par vidéo",
             ]
           : [
               `${limits.monthlyAnalyses} analyses/mo`,
               `Playlists (${limits.maxPlaylistVideos} videos)`,
               "Deep Research + Unlimited chat",
-              `Voice chat ${limits.voiceChatMonthlyMinutes} min/mo`,
+              "Per-video AI Tutor",
             ],
     };
   };
