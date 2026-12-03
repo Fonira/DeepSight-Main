@@ -1,26 +1,44 @@
 /**
  * MultiAnswerQuiz - Mode Quiz plein écran avec support multi-réponses
  *
- * Différences vs QuizGame :
  * - Checkbox multi-sélection quand correctIndices.length > 1
- * - Bouton "Valider" pour les questions multi-réponses (pas d'auto-avance)
- * - Auto-avance conservée pour les questions à réponse unique
+ * - Bouton "Valider" pour les questions multi-réponses
+ * - Pas de passage automatique : après une réponse, la correction et
+ *   l'explication restent affichées le temps qu'il faut. On passe à la suite
+ *   en glissant la question de gauche à droite (comme les flashcards) ou avec
+ *   « Question suivante ».
+ * - Mode d'emploi à la première utilisation (StudyCoachMarks), rouvrable « ? »
  * - Scoring partiel : max(0, hits - misses) / correctCount
  * - Badge "X bonnes réponses" sur les questions multi-réponses
  * - Rétro-compatible avec l'ancien format QuizQuestionV2 (correctIndex seul)
  */
 
-import React, { useState, useCallback, useEffect, useRef } from "react";
-import { View, Text, StyleSheet, Pressable, ScrollView } from "react-native";
+import React, { useState, useCallback, useEffect } from "react";
+import {
+  View,
+  Text,
+  StyleSheet,
+  Pressable,
+  ScrollView,
+  Dimensions,
+} from "react-native";
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
   withTiming,
   withSequence,
   withSpring,
+  interpolate,
+  runOnJS,
+  Extrapolation,
   FadeInDown,
   FadeIn,
 } from "react-native-reanimated";
+import {
+  Gesture,
+  GestureDetector,
+  GestureHandlerRootView,
+} from "react-native-gesture-handler";
 import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../../contexts/ThemeContext";
@@ -31,6 +49,12 @@ import { StudyLoadError } from "./StudyLoadError";
 import { sp, borderRadius } from "../../theme/spacing";
 import { fontFamily, fontSize } from "../../theme/typography";
 import { springs, duration } from "../../theme/animations";
+import {
+  StudyCoachMarks,
+  StudyHelpButton,
+  useStudyHelp,
+  QUIZ_HELP_KEY,
+} from "./StudyCoachMarks";
 import type { QuizQuestionV2 } from "../../types/v2";
 
 // ─── Props ────────────────────────────────────────────────────────────────────
@@ -74,8 +98,9 @@ function computeScore(selected: number[], correct: number[]): number {
   return Math.max(0, (hits - misses) / correct.length);
 }
 
-const ADVANCE_DELAY_SINGLE = 1800; // ms auto-advance pour réponse unique
-const ADVANCE_DELAY_MULTI = 2500; // ms auto-advance après validation multi
+const { width: SCREEN_WIDTH } = Dimensions.get("window");
+/** Glissement qui fait passer à la question suivante (comme les flashcards). */
+const SWIPE_THRESHOLD = 100;
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
@@ -99,11 +124,16 @@ export const MultiAnswerQuiz: React.FC<MultiAnswerQuizProps> = ({
   const [loading, setLoading] = useState(true);
   const [finished, setFinished] = useState(false);
 
-  const advanceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
   // Animations
   const shake = useSharedValue(0);
   const scoreScale = useSharedValue(1);
+  const swipeX = useSharedValue(0);
+
+  // Mode d'emploi : à la première utilisation, une fois les questions prêtes.
+  const help = useStudyHelp(
+    QUIZ_HELP_KEY,
+    !loading && !loadError && questions.length > 0,
+  );
 
   useEffect(() => {
     let mounted = true;
@@ -121,7 +151,6 @@ export const MultiAnswerQuiz: React.FC<MultiAnswerQuizProps> = ({
     })();
     return () => {
       mounted = false;
-      if (advanceTimer.current) clearTimeout(advanceTimer.current);
     };
     // tr volontairement hors dépendances : changer de langue ne relance pas la génération
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -168,6 +197,8 @@ export const MultiAnswerQuiz: React.FC<MultiAnswerQuizProps> = ({
         );
       }
 
+      // La correction reste affichée : l'utilisateur passe à la suite quand
+      // il a fini de lire (glisser ou « Question suivante »).
       setConfirmed(true);
       const record: AnswerRecord = {
         questionIndex: index,
@@ -176,36 +207,54 @@ export const MultiAnswerQuiz: React.FC<MultiAnswerQuizProps> = ({
         perfect,
       };
       setAnswers((prev) => [...prev, record]);
-
-      const delay = isMultiAnswer ? ADVANCE_DELAY_MULTI : ADVANCE_DELAY_SINGLE;
-      advanceTimer.current = setTimeout(() => {
-        if (index + 1 >= questions.length) {
-          const finalTotal = answers.length + 1;
-          const finalScore =
-            answers.reduce((a, b) => a + b.partialScore, 0) + partialScore;
-          saveProgress({
-            quizScore: Math.round(finalScore),
-            quizTotal: finalTotal,
-          });
-          setFinished(true);
-        } else {
-          setIndex((prev) => prev + 1);
-          setSelectedIndices(new Set());
-          setConfirmed(false);
-        }
-      }, delay);
     },
-    [
-      current,
-      index,
-      questions.length,
-      answers,
-      isMultiAnswer,
-      saveProgress,
-      shake,
-      scoreScale,
-    ], // eslint-disable-line react-hooks/exhaustive-deps
+    [current, index, shake, scoreScale],
   );
+
+  // ─── Question suivante (après la correction) ─────────────────────────────
+
+  const goNext = useCallback(() => {
+    if (!confirmed) return;
+    if (index + 1 >= questions.length) {
+      const finalScore = answers.reduce((a, b) => a + b.partialScore, 0);
+      saveProgress({
+        quizScore: Math.round(finalScore),
+        quizTotal: answers.length,
+      });
+      setFinished(true);
+    } else {
+      setIndex((prev) => prev + 1);
+      setSelectedIndices(new Set());
+      setConfirmed(false);
+    }
+  }, [confirmed, index, questions.length, answers, saveProgress]);
+
+  // Glisser la question (de gauche à droite, ou l'inverse) une fois corrigée.
+  // Le geste est sur le contenu, dans la ScrollView : le défilement vertical
+  // reste à la ScrollView (failOffsetY).
+  const swipeGesture = Gesture.Pan()
+    .enabled(confirmed)
+    .activeOffsetX([-24, 24])
+    .failOffsetY([-14, 14])
+    .onUpdate((e) => {
+      swipeX.value = e.translationX;
+    })
+    .onEnd((e) => {
+      if (Math.abs(e.translationX) > SWIPE_THRESHOLD) {
+        const direction = e.translationX > 0 ? 1 : -1;
+        swipeX.value = withTiming(
+          direction * SCREEN_WIDTH,
+          { duration: duration.base },
+          () => {
+            swipeX.value = 0;
+            runOnJS(goNext)();
+          },
+        );
+      } else {
+        swipeX.value = withSpring(0, springs.gentle);
+      }
+    })
+    .withTestId("quiz-swipe");
 
   // ─── Toggle selection (pre-confirm) ──────────────────────────────────────
 
@@ -242,7 +291,6 @@ export const MultiAnswerQuiz: React.FC<MultiAnswerQuizProps> = ({
   }, [selectedIndices, confirmed, commitAnswer]);
 
   const handleRestart = useCallback(() => {
-    if (advanceTimer.current) clearTimeout(advanceTimer.current);
     setIndex(0);
     setSelectedIndices(new Set());
     setConfirmed(false);
@@ -256,6 +304,16 @@ export const MultiAnswerQuiz: React.FC<MultiAnswerQuizProps> = ({
 
   const scoreAnimStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scoreScale.value }],
+  }));
+
+  const swipeStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: swipeX.value }],
+    opacity: interpolate(
+      Math.abs(swipeX.value),
+      [0, SCREEN_WIDTH],
+      [1, 0.2],
+      Extrapolation.CLAMP,
+    ),
   }));
 
   // ─── Loading ──────────────────────────────────────────────────────────────
@@ -426,15 +484,19 @@ export const MultiAnswerQuiz: React.FC<MultiAnswerQuizProps> = ({
   // ─── Quiz screen ──────────────────────────────────────────────────────────
 
   const perfectCount = answers.filter((a) => a.perfect).length;
+  const isLastQuestion = index + 1 >= questions.length;
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
+    <GestureHandlerRootView
+      style={[styles.container, { backgroundColor: colors.bgPrimary }]}
+    >
       {/* Header */}
       <Animated.View style={scoreAnimStyle}>
         <QuizHeader
           onClose={onClose}
           scoreLabel={`${perfectCount} ✓ / ${displayScore}`}
           progressLabel={`${index + 1}/${questions.length}`}
+          onHelp={help.open}
         />
       </Animated.View>
 
@@ -455,212 +517,311 @@ export const MultiAnswerQuiz: React.FC<MultiAnswerQuizProps> = ({
 
       <ScrollView
         style={styles.scrollContent}
+        contentContainerStyle={styles.scrollInner}
         showsVerticalScrollIndicator={false}
       >
-        {/* Multi-answer badge */}
-        {isMultiAnswer && (
+        <GestureDetector gesture={swipeGesture}>
           <Animated.View
-            entering={FadeIn.duration(200)}
-            style={styles.multiBadge}
+            style={[styles.swipeArea, swipeStyle]}
+            testID="quiz-swipe-area"
           >
-            <View
-              style={[
-                styles.multiBadgeInner,
-                {
-                  backgroundColor: `${colors.accentWarning}18`,
-                  borderColor: `${colors.accentWarning}40`,
-                },
-              ]}
-            >
-              <Ionicons
-                name="checkbox-outline"
-                size={14}
-                color={colors.accentWarning}
-              />
-              <Text
-                style={[styles.multiBadgeText, { color: colors.accentWarning }]}
-              >
-                {correctIndices.length} bonnes réponses — sélectionne-les toutes
-              </Text>
-            </View>
-          </Animated.View>
-        )}
-
-        {/* Question */}
-        <Animated.View style={shakeStyle}>
-          <Text style={[styles.questionText, { color: colors.textPrimary }]}>
-            {current.question}
-          </Text>
-        </Animated.View>
-
-        {/* Options */}
-        {current.options.map((option, optIdx) => {
-          const isSelected = selectedIndices.has(optIdx);
-          const isCorrect = confirmed && correctIndices.includes(optIdx);
-          const isWrong =
-            confirmed && isSelected && !correctIndices.includes(optIdx);
-          const isMissed =
-            confirmed && !isSelected && correctIndices.includes(optIdx);
-
-          let bgColor = colors.bgElevated;
-          let borderColor = colors.border;
-
-          if (isCorrect) {
-            bgColor = `${colors.accentSuccess}20`;
-            borderColor = colors.accentSuccess;
-          } else if (isWrong) {
-            bgColor = `${colors.accentError}20`;
-            borderColor = colors.accentError;
-          } else if (isMissed) {
-            bgColor = `${colors.accentWarning}15`;
-            borderColor = colors.accentWarning;
-          } else if (isSelected && !confirmed) {
-            bgColor = `${colors.accentPrimary}20`;
-            borderColor = colors.accentPrimary;
-          }
-
-          return (
-            <Pressable
-              key={optIdx}
-              style={[
-                styles.optionBtn,
-                { backgroundColor: bgColor, borderColor },
-              ]}
-              onPress={() => handleToggle(optIdx)}
-              disabled={confirmed}
-              accessibilityRole={isMultiAnswer ? "checkbox" : "radio"}
-              accessibilityState={{ checked: isSelected }}
-            >
-              {/* Checkbox / radio indicator */}
-              <View
-                style={[
-                  styles.optionIndicator,
-                  {
-                    borderColor:
-                      isSelected || isCorrect ? borderColor : colors.border,
-                    backgroundColor:
-                      isSelected && !confirmed
-                        ? `${colors.accentPrimary}30`
-                        : "transparent",
-                    borderRadius: isMultiAnswer ? 4 : 14,
-                  },
-                ]}
-              >
-                {isSelected && !confirmed && (
-                  <Ionicons
-                    name={isMultiAnswer ? "checkmark" : "radio-button-on"}
-                    size={14}
-                    color={colors.accentPrimary}
-                  />
-                )}
-                {confirmed && isCorrect && (
-                  <Ionicons
-                    name="checkmark"
-                    size={14}
-                    color={colors.accentSuccess}
-                  />
-                )}
-                {confirmed && isWrong && (
-                  <Ionicons name="close" size={14} color={colors.accentError} />
-                )}
-              </View>
-
-              <Text style={[styles.optionText, { color: colors.textPrimary }]}>
-                {option}
-              </Text>
-
-              {/* Status icon */}
-              {confirmed && (isCorrect || isWrong || isMissed) && (
-                <Ionicons
-                  name={
-                    isCorrect
-                      ? "checkmark-circle"
-                      : isMissed
-                        ? "alert-circle"
-                        : "close-circle"
-                  }
-                  size={20}
-                  color={
-                    isCorrect
-                      ? colors.accentSuccess
-                      : isMissed
-                        ? colors.accentWarning
-                        : colors.accentError
-                  }
-                />
+            <Animated.View key={index} entering={FadeIn.duration(220)}>
+              {/* Multi-answer badge */}
+              {isMultiAnswer && (
+                <Animated.View
+                  entering={FadeIn.duration(200)}
+                  style={styles.multiBadge}
+                >
+                  <View
+                    style={[
+                      styles.multiBadgeInner,
+                      {
+                        backgroundColor: `${colors.accentWarning}18`,
+                        borderColor: `${colors.accentWarning}40`,
+                      },
+                    ]}
+                  >
+                    <Ionicons
+                      name="checkbox-outline"
+                      size={14}
+                      color={colors.accentWarning}
+                    />
+                    <Text
+                      style={[
+                        styles.multiBadgeText,
+                        { color: colors.accentWarning },
+                      ]}
+                    >
+                      {correctIndices.length} bonnes réponses — sélectionne-les
+                      toutes
+                    </Text>
+                  </View>
+                </Animated.View>
               )}
-            </Pressable>
-          );
-        })}
 
-        {/* Validate button — only for multi-answer, pre-confirm */}
-        {isMultiAnswer && !confirmed && (
+              {/* Question */}
+              <Animated.View style={shakeStyle}>
+                <Text
+                  style={[styles.questionText, { color: colors.textPrimary }]}
+                >
+                  {current.question}
+                </Text>
+              </Animated.View>
+
+              {/* Options */}
+              {current.options.map((option, optIdx) => {
+                const isSelected = selectedIndices.has(optIdx);
+                const isCorrect = confirmed && correctIndices.includes(optIdx);
+                const isWrong =
+                  confirmed && isSelected && !correctIndices.includes(optIdx);
+                const isMissed =
+                  confirmed && !isSelected && correctIndices.includes(optIdx);
+
+                let bgColor = colors.bgElevated;
+                let borderColor = colors.border;
+
+                if (isCorrect) {
+                  bgColor = `${colors.accentSuccess}20`;
+                  borderColor = colors.accentSuccess;
+                } else if (isWrong) {
+                  bgColor = `${colors.accentError}20`;
+                  borderColor = colors.accentError;
+                } else if (isMissed) {
+                  bgColor = `${colors.accentWarning}15`;
+                  borderColor = colors.accentWarning;
+                } else if (isSelected && !confirmed) {
+                  bgColor = `${colors.accentPrimary}20`;
+                  borderColor = colors.accentPrimary;
+                }
+
+                return (
+                  <Pressable
+                    key={optIdx}
+                    style={[
+                      styles.optionBtn,
+                      { backgroundColor: bgColor, borderColor },
+                    ]}
+                    onPress={() => handleToggle(optIdx)}
+                    disabled={confirmed}
+                    accessibilityRole={isMultiAnswer ? "checkbox" : "radio"}
+                    accessibilityState={{ checked: isSelected }}
+                  >
+                    {/* Checkbox / radio indicator */}
+                    <View
+                      style={[
+                        styles.optionIndicator,
+                        {
+                          borderColor:
+                            isSelected || isCorrect
+                              ? borderColor
+                              : colors.border,
+                          backgroundColor:
+                            isSelected && !confirmed
+                              ? `${colors.accentPrimary}30`
+                              : "transparent",
+                          borderRadius: isMultiAnswer ? 4 : 14,
+                        },
+                      ]}
+                    >
+                      {isSelected && !confirmed && (
+                        <Ionicons
+                          name={isMultiAnswer ? "checkmark" : "radio-button-on"}
+                          size={14}
+                          color={colors.accentPrimary}
+                        />
+                      )}
+                      {confirmed && isCorrect && (
+                        <Ionicons
+                          name="checkmark"
+                          size={14}
+                          color={colors.accentSuccess}
+                        />
+                      )}
+                      {confirmed && isWrong && (
+                        <Ionicons
+                          name="close"
+                          size={14}
+                          color={colors.accentError}
+                        />
+                      )}
+                    </View>
+
+                    <Text
+                      style={[styles.optionText, { color: colors.textPrimary }]}
+                    >
+                      {option}
+                    </Text>
+
+                    {/* Status icon */}
+                    {confirmed && (isCorrect || isWrong || isMissed) && (
+                      <Ionicons
+                        name={
+                          isCorrect
+                            ? "checkmark-circle"
+                            : isMissed
+                              ? "alert-circle"
+                              : "close-circle"
+                        }
+                        size={20}
+                        color={
+                          isCorrect
+                            ? colors.accentSuccess
+                            : isMissed
+                              ? colors.accentWarning
+                              : colors.accentError
+                        }
+                      />
+                    )}
+                  </Pressable>
+                );
+              })}
+
+              {/* Validate button — only for multi-answer, pre-confirm */}
+              {isMultiAnswer && !confirmed && (
+                <Pressable
+                  style={[
+                    styles.validateBtn,
+                    {
+                      backgroundColor:
+                        selectedIndices.size > 0
+                          ? colors.accentPrimary
+                          : colors.bgTertiary,
+                    },
+                  ]}
+                  onPress={handleValidate}
+                  disabled={selectedIndices.size === 0}
+                >
+                  <Text
+                    style={[
+                      styles.validateBtnText,
+                      {
+                        color:
+                          selectedIndices.size > 0
+                            ? "#ffffff"
+                            : colors.textMuted,
+                      },
+                    ]}
+                  >
+                    Valider ma sélection ({selectedIndices.size}/
+                    {correctIndices.length})
+                  </Text>
+                </Pressable>
+              )}
+
+              {/* Explanation */}
+              {confirmed && current.explanation ? (
+                <Animated.View
+                  entering={FadeInDown.duration(300)}
+                  style={styles.explanationBox}
+                >
+                  <View
+                    style={[
+                      styles.explanationCard,
+                      { backgroundColor: `${colors.accentWarning}10` },
+                    ]}
+                  >
+                    <View style={styles.explanationHeader}>
+                      <Ionicons
+                        name="bulb"
+                        size={18}
+                        color={colors.accentWarning}
+                      />
+                      <Text
+                        style={[
+                          styles.explanationTitle,
+                          { color: colors.accentWarning },
+                        ]}
+                      >
+                        Explication
+                      </Text>
+                    </View>
+                    <Text
+                      style={[
+                        styles.explanationText,
+                        { color: colors.textSecondary },
+                      ]}
+                    >
+                      {current.explanation}
+                    </Text>
+                  </View>
+                </Animated.View>
+              ) : null}
+            </Animated.View>
+          </Animated.View>
+        </GestureDetector>
+
+        <View style={{ height: sp["2xl"] }} />
+      </ScrollView>
+
+      {/* Suite : quand l'utilisateur a fini de lire la correction */}
+      {confirmed ? (
+        <View
+          style={[
+            styles.footer,
+            {
+              borderTopColor: colors.border,
+              backgroundColor: colors.bgPrimary,
+            },
+          ]}
+        >
           <Pressable
-            style={[
-              styles.validateBtn,
+            onPress={goNext}
+            style={({ pressed }) => [
+              styles.nextBtn,
               {
-                backgroundColor:
-                  selectedIndices.size > 0
-                    ? colors.accentPrimary
-                    : colors.bgTertiary,
+                backgroundColor: colors.accentPrimary,
+                opacity: pressed ? 0.85 : 1,
               },
             ]}
-            onPress={handleValidate}
-            disabled={selectedIndices.size === 0}
+            accessibilityRole="button"
+            testID="quiz-next"
           >
-            <Text
-              style={[
-                styles.validateBtnText,
-                {
-                  color:
-                    selectedIndices.size > 0 ? "#ffffff" : colors.textMuted,
-                },
-              ]}
-            >
-              Valider ma sélection ({selectedIndices.size}/
-              {correctIndices.length})
+            <Text style={styles.nextBtnText}>
+              {isLastQuestion
+                ? tr("Voir mes résultats", "See my results")
+                : tr("Question suivante", "Next question")}
             </Text>
+            <Ionicons name="arrow-forward" size={20} color="#ffffff" />
           </Pressable>
-        )}
+          <Text style={[styles.swipeHint, { color: colors.textTertiary }]}>
+            {tr(
+              "ou glisse la question de gauche à droite",
+              "or swipe the question from left to right",
+            )}
+          </Text>
+        </View>
+      ) : null}
 
-        {/* Explanation */}
-        {confirmed && current.explanation ? (
-          <Animated.View
-            entering={FadeInDown.duration(300)}
-            style={styles.explanationBox}
-          >
-            <View
-              style={[
-                styles.explanationCard,
-                { backgroundColor: `${colors.accentWarning}10` },
-              ]}
-            >
-              <View style={styles.explanationHeader}>
-                <Ionicons name="bulb" size={18} color={colors.accentWarning} />
-                <Text
-                  style={[
-                    styles.explanationTitle,
-                    { color: colors.accentWarning },
-                  ]}
-                >
-                  Explication
-                </Text>
-              </View>
-              <Text
-                style={[
-                  styles.explanationText,
-                  { color: colors.textSecondary },
-                ]}
-              >
-                {current.explanation}
-              </Text>
-            </View>
-          </Animated.View>
-        ) : null}
-
-        <View style={{ height: sp["4xl"] }} />
-      </ScrollView>
-    </View>
+      <StudyCoachMarks
+        visible={help.visible}
+        title={tr("Le quiz, à ton rythme", "The quiz, at your own pace")}
+        marks={[
+          {
+            icon: "book-outline",
+            text: tr(
+              "Choisis ta réponse : la correction et l'explication restent affichées, prends le temps de les lire.",
+              "Pick your answer: the correction and the explanation stay on screen, take your time to read them.",
+            ),
+          },
+          {
+            icon: "arrow-forward-circle-outline",
+            text: tr(
+              "Glisse la question de gauche à droite pour passer à la suivante.",
+              "Swipe the question from left to right to go to the next one.",
+            ),
+          },
+          {
+            icon: "hand-left-outline",
+            text: tr(
+              "Ou touche « Question suivante » en bas de l'écran.",
+              "Or tap “Next question” at the bottom of the screen.",
+            ),
+          },
+        ]}
+        onDismiss={help.close}
+        testID="quiz-help-overlay"
+      />
+    </GestureHandlerRootView>
   );
 };
 
@@ -670,12 +831,15 @@ interface QuizHeaderProps {
   onClose: () => void;
   scoreLabel: string;
   progressLabel: string;
+  /** Bouton « ? » : rouvre le mode d'emploi (écran des questions). */
+  onHelp?: () => void;
 }
 
 const QuizHeader: React.FC<QuizHeaderProps> = ({
   onClose,
   scoreLabel,
   progressLabel,
+  onHelp,
 }) => {
   const { colors } = useTheme();
   return (
@@ -693,6 +857,7 @@ const QuizHeader: React.FC<QuizHeaderProps> = ({
       <Text style={[styles.progressLabel, { color: colors.textMuted }]}>
         {progressLabel}
       </Text>
+      {onHelp ? <StudyHelpButton onPress={onHelp} testID="quiz-help" /> : null}
     </View>
   );
 };
@@ -743,6 +908,37 @@ const styles = StyleSheet.create({
   scrollContent: {
     flex: 1,
     paddingHorizontal: sp.lg,
+  },
+  scrollInner: {
+    flexGrow: 1,
+  },
+  swipeArea: {
+    flexGrow: 1,
+  },
+  footer: {
+    paddingHorizontal: sp.lg,
+    paddingTop: sp.md,
+    paddingBottom: sp["2xl"],
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: sp.xs,
+  },
+  nextBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: sp.sm,
+    paddingVertical: sp.md + 2,
+    borderRadius: borderRadius.md,
+  },
+  nextBtnText: {
+    fontFamily: fontFamily.bodySemiBold,
+    fontSize: fontSize.base,
+    color: "#ffffff",
+  },
+  swipeHint: {
+    fontFamily: fontFamily.body,
+    fontSize: fontSize.xs,
+    textAlign: "center",
   },
   multiBadge: {
     marginBottom: sp.md,
