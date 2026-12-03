@@ -25,6 +25,10 @@ ACTIVE_LOCK_TTL_SECONDS = 60 * 60
 ELEVENLABS_BASE_URL = "https://api.elevenlabs.io/v1"
 ELEVENLABS_DEFAULT_VOICE_ID_FR = "21m00Tcm4TlvDq8ikWAM"
 ELEVENLABS_MODEL_ID = "eleven_multilingual_v2"
+# Tuteur oral tour par tour : la latence compte plus que la nuance.
+ELEVENLABS_FAST_MODEL_ID = "eleven_flash_v2_5"
+# MP3 par défaut d'ElevenLabs : 44,1 kHz, 128 kb/s.
+TTS_MP3_BITRATE = 128_000
 
 
 def _session_key(session_id: str) -> str:
@@ -85,10 +89,38 @@ def now_ms() -> int:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+def estimate_audio_seconds(data_url: Optional[str]) -> int:
+    """Durée d'un MP3 128 kb/s encodé en data URL base64 (arrondie au-dessus)."""
+    if not data_url or "," not in data_url:
+        return 0
+    b64 = data_url.split(",", 1)[1]
+    size_bytes = len(b64) * 3 // 4
+    return -(-size_bytes * 8 // TTS_MP3_BITRATE)
+
+
+async def load_analysis_context(db, user_id: int, summary_id: int) -> Optional[tuple[str, str]]:
+    """(titre, contenu) d'une analyse de l'utilisateur, None si absente ou à un autre."""
+    from sqlalchemy import select
+    from db.database import Summary
+
+    result = await db.execute(
+        select(Summary.video_title, Summary.summary_content).where(
+            Summary.id == summary_id,
+            Summary.user_id == user_id,
+        )
+    )
+    row = result.first()
+    if row is None:
+        return None
+    title, content = row[0], row[1]
+    return (title if isinstance(title, str) else "", content if isinstance(content, str) else "")
+
+
 async def synthesize_audio_data_url(
     text: str,
     lang: str = "fr",
     voice_id: Optional[str] = None,
+    model_id: str = ELEVENLABS_MODEL_ID,
 ) -> Optional[str]:
     """Synthétise l'audio via ElevenLabs et retourne un data URL base64.
 
@@ -108,7 +140,7 @@ async def synthesize_audio_data_url(
 
     payload = {
         "text": text,
-        "model_id": ELEVENLABS_MODEL_ID,
+        "model_id": model_id,
         "language_code": lang,
         "voice_settings": {
             "stability": 0.5,

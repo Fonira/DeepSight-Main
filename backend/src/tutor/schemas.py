@@ -39,13 +39,22 @@ class SessionTurnRequest(BaseModel):
     """
 
     user_input: Optional[str] = Field(None, max_length=2000)
-    audio_blob_b64: Optional[str] = Field(None, description="Audio user encodé base64 si mode voice")
+    # ~3 Mo d'audio une fois décodé (90 s d'AAC largement).
+    audio_blob_b64: Optional[str] = Field(
+        None,
+        max_length=4_200_000,
+        description="Audio user encodé base64 si mode voice",
+    )
+    audio_mime: Optional[str] = Field(None, max_length=40, description="Type de l'audio (audio/mp4, audio/m4a…)")
+    audio_duration_ms: Optional[int] = Field(None, ge=0, le=600_000, description="Durée de l'enregistrement")
 
 
 class SessionTurnResponse(BaseModel):
     ai_response: str
     audio_url: Optional[str] = None
     turn_count: int
+    # Ce que le Tuteur a compris de la réponse orale (tour avec audio).
+    user_transcript: Optional[str] = None
 
 
 class SessionEndResponse(BaseModel):
@@ -77,3 +86,7 @@ class TutorSessionState(BaseModel):
     started_at_ms: int
     turns: List[TutorTurn] = []
     persona_version: str = "v1"
+    # Extrait de l'analyse (summary_id), référence du Tuteur écrit et oral.
+    analysis_context: Optional[str] = None
+    # Voix ElevenLabs choisie par l'utilisateur (mode voice).
+    voice_id: Optional[str] = None

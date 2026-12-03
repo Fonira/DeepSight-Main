@@ -334,6 +334,33 @@ async def _transcribe_chunk(client: httpx.AsyncClient, path: Path, *, api_key: s
     raise VoxtralError("retries exhausted")
 
 
+async def transcribe_clip(audio: bytes, *, filename: str, mime: str = "audio/mp4") -> str:
+    """Transcribe a short recording (a spoken answer to the oral Tutor).
+
+    One Mistral request, language detected by the model. Raises VoxtralError
+    when the key is missing or the API keeps failing; returns "" on silence.
+    """
+    api_key = get_mistral_key()
+    if not api_key:
+        raise VoxtralError("MISTRAL_API_KEY missing")
+    async with _client(60.0) as client:
+        for attempt in range(2):
+            response = await client.post(
+                VOXTRAL_STT_URL,
+                headers={"Authorization": f"Bearer {api_key}"},
+                data={"model": voxtral_model()},
+                files={"file": (filename, audio, mime)},
+            )
+            if response.status_code == 200:
+                payload = response.json() or {}
+                return str(payload.get("text") or "").strip()
+            if response.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+                await asyncio.sleep(1)
+                continue
+            raise VoxtralError(f"HTTP {response.status_code}: {response.text[:300]}")
+    raise VoxtralError("retries exhausted")
+
+
 async def _transcribe_chunks(chunks: list[Path], *, api_key: str, model: str) -> list[_ChunkTranscript]:
     limit = asyncio.Semaphore(PARALLEL_CHUNKS)
     async with _client(REQUEST_TIMEOUT_SECONDS) as client:
