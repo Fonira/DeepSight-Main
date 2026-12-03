@@ -14,9 +14,11 @@ _Version 3.0 — Mars 2026_
 > arrière-plan (notification à la fin). Pas de recherche de vidéos dans l'app
 > (seul un florilège Tournesol est proposé sur l'accueil), pas de Hub : les
 > révisions (flashcards, quiz, Tuteur de chaque vidéo) vivent dans l'onglet Tuteur.
-> Le Tuteur oral est tour par tour (voix accélérable ×2 en maintenant un bouton) ;
-> chaque vidéo analysée a un titre (inventé d'après l'analyse pour TikTok,
-> Instagram et Facebook). Détails : `mobile/CLAUDE.md`.
+> Le Tuteur est écrit ; on peut dicter ses questions au micro (transcription
+> Mistral, rien n'est conservé). Plus d'appels vocaux ElevenLabs ni de
+> statistiques dans l'app (RGPD, décembre 2026 : voir `docs/rgpd/`) ; chaque
+> vidéo analysée a un titre (inventé d'après l'analyse pour TikTok, Instagram et
+> Facebook). Détails : `mobile/CLAUDE.md`.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
@@ -39,7 +41,7 @@ Chaque requête API porte le header : `?platform=web|mobile|extension`
 ### Rôle de chaque plateforme
 
 - **Extension Chrome** : hameçon d'acquisition. Analyse + synthèse + chat compact + Quick Chat. Tout le reste → CTA "Ouvrir dans l'app". Ne pas bloquer, convertir.
-- **App Mobile** (produit principal depuis décembre 2026) : coller un lien ou partager une vidéo, lire l'analyse, discuter avec la vidéo (texte ou voix), réviser avec le Tuteur de chaque vidéo (flashcards, quiz, dialogue écrit ou oral), florilège Tournesol sur l'accueil. Features complexes (cartes mentales, playlists, débat) → absentes de l'UI.
+- **App Mobile** (produit principal depuis décembre 2026) : coller un lien ou partager une vidéo, lire l'analyse, discuter avec la vidéo (texte ou dictée), réviser avec le Tuteur de chaque vidéo (flashcards, quiz, dialogue écrit), florilège Tournesol sur l'accueil. Features complexes (cartes mentales, playlists, débat) → absentes de l'UI.
 - **App Web** : plateforme complète. Playlists, recherche web, exports, gestion compte, Stripe, académique, mind maps. C'est là que se monétise.
 
 ---
