@@ -2564,7 +2564,8 @@ export const reliabilityApi = {
 
 // ============================================
 // 🎓 TUTOR API — Le Tuteur conversationnel (sessions Redis TTL 1h)
-// V2 mobile lite : text-only, pas de voice (pas de Voxtral/ElevenLabs côté mobile)
+// Mode text (dialogue écrit) et mode voice (révision orale : réponse transcrite
+// par Voxtral côté serveur, réplique lue avec la voix ElevenLabs)
 // ============================================
 import type {
   SessionStartRequest as TutorSessionStartRequest,

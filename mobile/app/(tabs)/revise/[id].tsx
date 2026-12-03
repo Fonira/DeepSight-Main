@@ -2,15 +2,16 @@
  * mobile/app/(tabs)/revise/[id].tsx — réviser une vidéo.
  *
  * Réviser une vidéo : flashcards, quiz, et le Tuteur de cette vidéo — par
- * écrit (dialogue) ou à l'oral (appel vocal, agent `tutor`). Le Tuteur part
- * de l'analyse de la vidéo, pas de toute la bibliothèque.
+ * écrit (dialogue) ou à l'oral (VoiceTutorSession : tour par tour, voix du
+ * Tuteur accélérable ×2 en maintenant un bouton). Le Tuteur part de
+ * l'analyse de la vidéo, pas de toute la bibliothèque.
  * Ouvert depuis l'onglet Tuteur, l'écran d'analyse (« Réviser ») ou un
  * passage surligné. Le paramètre `mode` ouvre directement un exercice ;
  * le fermer revient alors à l'écran précédent.
  *
  * Flashcards et quiz : tous les plans (comme le backend sur mobile).
  * Dialogue : Pro et Expert (fonction `companion_dialogue` côté serveur).
- * Oral : offres avec appels vocaux (useVoiceChatGate).
+ * Oral : offres avec appels vocaux (useVoiceChatGate) ; minutes vocales décomptées.
  */
 
 import React, { useCallback, useRef, useState } from "react";
@@ -44,13 +45,17 @@ import { normalizePlanId } from "@/config/planPrivileges";
 import { FlashcardDeck } from "@/components/study/FlashcardDeck";
 import { MultiAnswerQuiz } from "@/components/study/MultiAnswerQuiz";
 import { TutorDialogue } from "@/components/tutor/TutorDialogue";
-import { conversationRoute, type ReviseMode } from "@/utils/appRoutes";
+import { VoiceTutorSession } from "@/components/tutor/VoiceTutorSession";
+import type { ReviseMode } from "@/utils/appRoutes";
 import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize } from "@/theme/typography";
 import { palette } from "@/theme/colors";
 
 function parseMode(value: unknown): ReviseMode | null {
-  return value === "flashcards" || value === "quiz" || value === "dialogue"
+  return value === "flashcards" ||
+    value === "quiz" ||
+    value === "dialogue" ||
+    value === "voice"
     ? value
     : null;
 }
@@ -163,15 +168,15 @@ export default function ReviseScreen() {
     [isFree, openSubscription, tr],
   );
 
-  // Réviser à l'oral : appel vocal avec le Tuteur de cette vidéo.
+  // Réviser à l'oral : le Tuteur de cette vidéo, tour par tour.
   const openVoiceTutor = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     if (voiceGate.requiresUpgrade) {
       Alert.alert(
         tr("Réviser à l'oral", "Revise out loud"),
         tr(
-          "L'appel avec le Tuteur est inclus dans les offres Pro et Expert.",
-          "Calling the Tutor is included in the Pro and Expert plans.",
+          "Le Tuteur oral est inclus dans les offres Pro et Expert.",
+          "The spoken Tutor is included in the Pro and Expert plans.",
         ),
         [
           { text: tr("Plus tard", "Later"), style: "cancel" },
@@ -183,14 +188,9 @@ export default function ReviseScreen() {
       );
       return;
     }
-    router.push(
-      conversationRoute(id, {
-        agent: "tutor",
-        mode: "call",
-        title: summary?.title,
-      }) as never,
-    );
-  }, [voiceGate.requiresUpgrade, tr, openSubscription, router, id, summary]);
+    openedFromParam.current = false;
+    setActive("voice");
+  }, [voiceGate.requiresUpgrade, tr, openSubscription]);
 
   // ── Exercices en plein écran ────────────────────────────────────────────
   if (active === "flashcards" && id) {
@@ -198,6 +198,70 @@ export default function ReviseScreen() {
   }
   if (active === "quiz" && id) {
     return <MultiAnswerQuiz summaryId={id} onClose={closeExercise} />;
+  }
+  if (active === "voice" && id) {
+    if (voiceGate.requiresUpgrade) {
+      return (
+        <View
+          style={[
+            styles.locked,
+            { backgroundColor: colors.bgPrimary, paddingTop: insets.top },
+          ]}
+          testID="revise-voice-locked"
+        >
+          <Ionicons name="lock-closed" size={40} color={palette.gold} />
+          <Text style={[styles.lockedTitle, { color: colors.textPrimary }]}>
+            {tr("Réviser à l'oral", "Revise out loud")}
+          </Text>
+          <Text style={[styles.lockedText, { color: colors.textSecondary }]}>
+            {tr(
+              "Inclus dans les offres Pro et Expert.",
+              "Included in the Pro and Expert plans.",
+            )}
+          </Text>
+          <Pressable
+            onPress={openSubscription}
+            style={[styles.primaryBtn, { backgroundColor: palette.gold }]}
+            accessibilityRole="button"
+          >
+            <Text style={styles.primaryBtnText}>
+              {tr("Voir les offres", "See plans")}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={closeExercise}
+            style={styles.secondaryBtn}
+            accessibilityRole="button"
+          >
+            <Text
+              style={[styles.secondaryBtnText, { color: colors.textTertiary }]}
+            >
+              {tr("Retour", "Back")}
+            </Text>
+          </Pressable>
+        </View>
+      );
+    }
+    if (!summary) {
+      return (
+        <View
+          style={[styles.locked, { backgroundColor: colors.bgPrimary }]}
+          testID="revise-voice-loading"
+        >
+          <Text style={[styles.lockedText, { color: colors.textTertiary }]}>
+            {tr("Chargement…", "Loading…")}
+          </Text>
+        </View>
+      );
+    }
+    return (
+      <VoiceTutorSession
+        summaryId={Number(id)}
+        videoTitle={summary.title || tr("Cette vidéo", "This video")}
+        onClose={closeExercise}
+        onUpgrade={openSubscription}
+      />
+    );
   }
   if (active === "dialogue" && id) {
     if (isFree) {
@@ -376,8 +440,8 @@ export default function ReviseScreen() {
               "Revise out loud with the Tutor",
             )}
             subtitle={tr(
-              "Appel vocal : il t'interroge sur cette vidéo et corrige tes réponses",
-              "Voice call: it quizzes you on this video and corrects your answers",
+              "Il t'interroge à voix haute et corrige tes réponses — maintiens ×2 pour accélérer sa voix",
+              "It quizzes you out loud and corrects your answers — hold ×2 to speed up its voice",
             )}
             locked={voiceGate.requiresUpgrade}
             onPress={openVoiceTutor}

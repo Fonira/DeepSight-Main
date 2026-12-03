@@ -39,7 +39,7 @@ export function conversationRoute(
   return { pathname: "/conversation" as const, params };
 }
 
-export type ReviseMode = "flashcards" | "quiz" | "dialogue";
+export type ReviseMode = "flashcards" | "quiz" | "dialogue" | "voice";
 
 export function reviseRoute(summaryId: string | number, mode?: ReviseMode) {
   const params: Record<string, string> = { id: String(summaryId) };
