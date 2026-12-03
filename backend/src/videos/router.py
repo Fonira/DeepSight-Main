@@ -56,6 +56,7 @@ except ImportError:
     SECURITY_AVAILABLE = False
     logger.warning("⚠️ [VIDEO] Security module not available")
 
+from .title_generation import generate_video_title, needs_generated_title
 from .schemas import (
     AnalyzeVideoRequest,
     AnalyzePlaylistRequest,
@@ -1046,6 +1047,8 @@ async def analyze_video(
                         reliability_score=_cached.get("reliability_score", 0),
                         enrichment_data=_cached.get("enrichment_data"),
                         platform=platform,
+                        title_source=_cached.get("title_source"),
+                        original_title=_cached.get("original_title"),
                     )
                     try:
                         from core.plan_limits import increment_daily_usage
@@ -3598,6 +3601,26 @@ async def _analyze_video_background_v6(
             # (cf orchestrator), ou None si pas généré.
             _external_pages_dict_v6 = external_pages_result if isinstance(external_pages_result, dict) else None
 
+            # 🏷️ Titre : YouTube garde le sien ; TikTok, Instagram, Facebook (une
+            # légende, pas un titre) ou titre vide → titre inventé d'après l'analyse.
+            _title_source_v6: Optional[str] = "platform"
+            _original_title_v6 = None
+            if needs_generated_title(platform, video_info.get("title")):
+                # Échec : title_source reste vide, la tâche de rattrapage réessaiera.
+                _title_source_v6 = None
+                _task_store[task_id]["message"] = "🏷️ Choix du titre..."
+                _generated_title = await generate_video_title(
+                    platform=platform,
+                    caption=video_info.get("title") or video_info.get("description"),
+                    channel=video_info.get("channel"),
+                    analysis=summary_content,
+                    lang=lang,
+                )
+                if _generated_title:
+                    _original_title_v6 = (video_info.get("title") or "")[:500] or None
+                    video_info["title"] = _generated_title
+                    _title_source_v6 = "generated"
+
             # Sauvegarder le résumé
             summary_id = await save_summary(
                 session=session,
@@ -3638,6 +3661,9 @@ async def _analyze_video_background_v6(
                 community_analysis=_community_dict_v6,
                 # 🔗 External pages (alembic 031 — PR3)
                 external_pages=_external_pages_dict_v6,
+                # 🏷️ Titre généré (alembic 038)
+                title_source=_title_source_v6,
+                original_title=_original_title_v6,
             )
 
             logger.info(f"💾 Summary saved: id={summary_id}")
@@ -3741,6 +3767,8 @@ async def _analyze_video_background_v6(
                                 "entities_extracted": entities,
                                 "reliability_score": reliability,
                                 "enrichment_data": enrichment_metadata,
+                                "title_source": _title_source_v6,
+                                "original_title": _original_title_v6,
                             },
                         )
                 except Exception as _vce:

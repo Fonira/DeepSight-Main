@@ -399,6 +399,10 @@ class Summary(Base):
     music_author = Column(String(255), nullable=True)
     source_tags = Column(Text, nullable=True)  # JSON list
     carousel_images = Column(Text, nullable=True)  # JSON list
+    # 🏷️ Titre (alembic 038) : "platform" (titre gardé) ou "generated"
+    # (inventé d'après l'analyse : TikTok, Instagram, Facebook) ; légende d'origine.
+    title_source = Column(String(20), nullable=True)
+    original_title = Column(String(500), nullable=True)
 
     # Relations
     user = relationship("User", back_populates="summaries")

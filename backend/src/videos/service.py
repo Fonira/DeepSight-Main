@@ -181,6 +181,9 @@ async def save_summary(
     community_analysis: Optional[Dict] = None,
     # 🔗 External pages (NEW 2026-05-17 — alembic 031, PR3)
     external_pages: Optional[Dict] = None,
+    # 🏷️ Titre généré (alembic 038)
+    title_source: Optional[str] = None,
+    original_title: Optional[str] = None,
 ) -> int:
     """Sauvegarde un nouveau résumé et retourne son ID"""
     print(f"💾 [save_summary v2] Saving video_id={video_id}, user_id={user_id}", flush=True)
@@ -356,6 +359,12 @@ async def save_summary(
     # 🔗 External pages (alembic 031 — PR3) — best-effort, ne pas bloquer si attr absent
     if external_pages is not None and hasattr(summary, "external_pages"):
         summary.external_pages = external_pages
+
+    # 🏷️ Titre généré (alembic 038)
+    if title_source is not None and hasattr(summary, "title_source"):
+        summary.title_source = title_source
+    if original_title and hasattr(summary, "original_title"):
+        summary.original_title = original_title[:500]
 
     # Ajouter enrichment_data si le modèle le supporte
     if enrichment_data and hasattr(summary, "enrichment_data"):

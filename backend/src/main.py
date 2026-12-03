@@ -897,6 +897,28 @@ async def lifespan(app: FastAPI):
         # Warm the cache immediately on startup
         asyncio.create_task(_scheduled_trending_refresh())
 
+        # 🏷️ Titres des analyses d'avant (TikTok, Instagram, Facebook : une
+        # légende, pas un titre) — 25 par passage, chaque analyse une seule fois.
+        async def _scheduled_title_backfill():
+            try:
+                from db.database import async_session_maker
+                from videos.title_generation import backfill_generated_titles
+
+                renamed = await backfill_generated_titles(async_session_maker)
+                if renamed:
+                    logger.info(f"Title backfill: {renamed} analyses renamed")
+            except Exception as e:
+                logger.error(f"Title backfill failed: {e}")
+
+        scheduler.add_job(
+            _scheduled_title_backfill,
+            _IT(minutes=30),
+            id="title_backfill",
+            name="Generated titles for older analyses",
+            replace_existing=True,
+        )
+        logger.info("Title backfill scheduler registered (every 30 minutes)")
+
         # 📊 DeepSight trending pre-cache job (every hour)
         async def _scheduled_deepsight_trending_refresh():
             """Pre-cache DeepSight most-analyzed videos."""
