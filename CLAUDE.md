@@ -14,7 +14,9 @@ _Version 3.0 — Mars 2026_
 > arrière-plan (notification à la fin). Pas de recherche de vidéos dans l'app
 > (seul un florilège Tournesol est proposé sur l'accueil), pas de Hub : les
 > révisions (flashcards, quiz, Tuteur de chaque vidéo) vivent dans l'onglet Tuteur.
-> Détails : `mobile/CLAUDE.md`.
+> Le Tuteur oral est tour par tour (voix accélérable ×2 en maintenant un bouton) ;
+> chaque vidéo analysée a un titre (inventé d'après l'analyse pour TikTok,
+> Instagram et Facebook). Détails : `mobile/CLAUDE.md`.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
