@@ -10,24 +10,24 @@ import * as Updates from "expo-updates";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { AuthProvider, useAuth } from "../src/contexts/AuthContext";
 import { ThemeProvider } from "../src/contexts/ThemeContext";
-import { TTSProvider } from "../src/contexts/TTSContext";
 import { PlanProvider } from "../src/contexts/PlanContext";
 import { LanguageProvider } from "../src/contexts/LanguageContext";
 import { ErrorProvider } from "../src/contexts/ErrorContext";
 import { OfflineProvider } from "../src/contexts/OfflineContext";
-import { BackgroundAnalysisProvider } from "../src/contexts/BackgroundAnalysisContext";
-import { ElevenLabsProvider } from "@elevenlabs/react-native";
+import { ToastProvider } from "../src/components/ui/Toast";
+import { AnalysisTaskRunner } from "../src/components/analysis/AnalysisTaskRunner";
+import { useNotificationNavigation } from "../src/hooks/useNotificationNavigation";
 import { setAudioModeAsync } from "expo-audio";
 import { ShareIntentProvider } from "expo-share-intent";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createQueryClient } from "../src/utils/queryClient";
 import { darkColors } from "../src/theme/colors";
 import {
   useShareIntent,
-  PENDING_SHARE_URL_KEY,
+  takePendingShareUrl,
 } from "../src/hooks/useShareIntent";
 import { useAuthResumeHandler } from "../src/hooks/useAuthResumeHandler";
 import { DismissKeyboardView } from "../src/components/ui/DismissKeyboardView";
+import { removeLegacyLocalData } from "../src/utils/legacyLocalData";
 
 // Prevent splash screen from auto-hiding
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -130,9 +130,12 @@ export default function RootLayout() {
   }, []);
 
   // Audio session : mix with others au boot pour ne pas couper Spotify /
-  // Apple Music / Deezer. Les hooks audio (useTTS, useVoiceChat) basculent
-  // ensuite vers doNotMix quand l'user lance volontairement un son DeepSight.
+  // Apple Music / Deezer. La dictée (useDictation) bascule vers doNotMix le
+  // temps d'enregistrer, puis revient ici.
   useEffect(() => {
+    // RGPD : efface les données laissées par les fonctions retirées
+    // (statistiques, appel vocal, lecture audio).
+    void removeLegacyLocalData();
     setAudioModeAsync({
       playsInSilentMode: true,
       interruptionMode: "mixWithOthers",
@@ -163,13 +166,9 @@ export default function RootLayout() {
                     <AuthProvider>
                       <OfflineProvider>
                         <PlanProvider>
-                          <BackgroundAnalysisProvider>
-                            <ElevenLabsProvider>
-                              <TTSProvider>
-                                <RootNavigator />
-                              </TTSProvider>
-                            </ElevenLabsProvider>
-                          </BackgroundAnalysisProvider>
+                          <ToastProvider>
+                            <RootNavigator />
+                          </ToastProvider>
                         </PlanProvider>
                       </OfflineProvider>
                     </AuthProvider>
@@ -197,6 +196,9 @@ function RootNavigator() {
   // les tokens et RootNavigator redirige automatiquement vers /(auth).
   useAuthResumeHandler({ isAuthenticated, forceLogout });
 
+  // Toucher la notification « Analyse terminée » ouvre l'analyse.
+  useNotificationNavigation(isAuthenticated && !isLoading);
+
   useEffect(() => {
     if (isLoading) return;
 
@@ -208,9 +210,9 @@ function RootNavigator() {
       // Resume a pending shared URL captured before login, if any.
       (async () => {
         try {
-          const pending = await AsyncStorage.getItem(PENDING_SHARE_URL_KEY);
+          // Shared video kept while signing in (dropped after 30 min).
+          const pending = await takePendingShareUrl();
           if (pending) {
-            await AsyncStorage.removeItem(PENDING_SHARE_URL_KEY);
             router.replace({
               pathname: "/share-target",
               params: { url: pending },
@@ -228,10 +230,15 @@ function RootNavigator() {
   return (
     <View style={rootStyles.root}>
       <StatusBar style="light" backgroundColor={darkColors.bgPrimary} />
+      {/* Suit les analyses lancées, où que soit l'utilisateur. Toujours monté :
+          il ne sonde que connecté, et vide la liste à la déconnexion. */}
+      <AnalysisTaskRunner />
       {/*
         DismissKeyboardView wraps the navigator so any tap that reaches the
         background (i.e. not absorbed by an interactive child) dismisses the
-        keyboard. ScrollView/FlatList children should set
+        keyboard. It only takes touches while the keyboard is open: on iOS a
+        ScrollView does not scroll while one of its ancestors is the JS
+        responder. ScrollView/FlatList children should set
         `keyboardShouldPersistTaps="handled"` to keep their inner buttons
         tappable while the keyboard is open.
       */}
@@ -249,6 +256,13 @@ function RootNavigator() {
           <Stack.Screen
             name="share-target"
             options={{ presentation: "modal", animation: "slide_from_bottom" }}
+          />
+          <Stack.Screen
+            name="conversation"
+            options={{
+              presentation: "fullScreenModal",
+              animation: "slide_from_bottom",
+            }}
           />
         </Stack>
       </DismissKeyboardView>

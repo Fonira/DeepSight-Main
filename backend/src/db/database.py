@@ -148,6 +148,24 @@ class User(Base):
     # Index unique géré par migration Alembic 032 (ix_users_apple_sub).
     apple_sub = Column(String(255), unique=True, index=True, nullable=True)
 
+    # Facebook Login — identifiant « app-scoped » renvoyé par la Graph API (/me → id).
+    # Nullable pour ne pas casser les autres comptes. Index unique : migration 035.
+    facebook_id = Column(String(64), unique=True, index=True, nullable=True)
+
+    # Double authentification TOTP (auth/two_factor.py) — migration 037.
+    # Secret chiffré (Fernet), dernier pas accepté (anti-rejeu), codes de
+    # secours en HMAC (liste JSON).
+    totp_enabled = Column(Boolean, default=False, nullable=False, server_default="false")
+    totp_secret_enc = Column(Text, nullable=True)
+    totp_last_step = Column(BigInteger, nullable=True)
+    totp_recovery_codes = Column(Text, nullable=True)
+
+    @property
+    def auth_providers(self) -> list[str]:
+        """Connexions sociales reliées au compte (exposées par UserResponse)."""
+        linked = (("google", self.google_id), ("apple", self.apple_sub), ("facebook", self.facebook_id))
+        return [name for name, value in linked if value]
+
     # Clés API utilisateur (optionnel)
     mistral_key = Column(String(255))
     supadata_key = Column(String(255))
@@ -166,6 +184,8 @@ class User(Base):
     # Sessions
     session_token = Column(String(255))
     last_login = Column(DateTime)
+    # RGPD : préavis envoyé avant suppression d'un compte inactif (privacy/retention.py)
+    inactivity_notice_sent_at = Column(DateTime, nullable=True)
 
     # 🔑 API Keys (Plan Expert)
     api_key_hash = Column(String(64), unique=True, index=True)  # SHA256 hash
@@ -381,6 +401,10 @@ class Summary(Base):
     music_author = Column(String(255), nullable=True)
     source_tags = Column(Text, nullable=True)  # JSON list
     carousel_images = Column(Text, nullable=True)  # JSON list
+    # 🏷️ Titre (alembic 038) : "platform" (titre gardé) ou "generated"
+    # (inventé d'après l'analyse : TikTok, Instagram, Facebook) ; légende d'origine.
+    title_source = Column(String(20), nullable=True)
+    original_title = Column(String(500), nullable=True)
 
     # Relations
     user = relationship("User", back_populates="summaries")

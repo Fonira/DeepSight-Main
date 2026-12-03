@@ -107,6 +107,9 @@ class RichContext:
     structured_index: str = ""  # JSON index sérialisé
     video_tier: str = ""  # "short" | "medium" | "long"
 
+    # Couche visuelle : texte à l'écran et images, relevés horodatés
+    visual_context: str = ""
+
     # Fact-check & enrichissement
     fact_check: str = ""
     reliability_score: Optional[float] = None
@@ -272,6 +275,9 @@ async def build_rich_context(
             else:
                 ctx.video_tier = "marathon"
 
+    # ── Couche visuelle (ce qui est montré à l'écran) ───────────────────
+    ctx.visual_context = _extract_visual_context(summary)
+
     # ── Fact-check ──────────────────────────────────────────────────────
     ctx.fact_check = _extract_fact_check(summary)
     ctx.reliability_score = summary.reliability_score
@@ -292,6 +298,7 @@ async def build_rich_context(
         len(ctx.transcript)
         + len(ctx.summary_content)
         + len(ctx.full_digest)
+        + len(ctx.visual_context)
         + len(ctx.fact_check)
         + len(ctx.enrichment_sources)
         + len(ctx.enrichment_data)
@@ -307,6 +314,7 @@ async def build_rich_context(
             "transcript_total_chars": ctx.transcript_total_chars,
             "total_context_chars": ctx.total_chars,
             "has_digest": bool(ctx.full_digest),
+            "has_visual": bool(ctx.visual_context),
             "has_fact_check": bool(ctx.fact_check),
             "has_enrichment": bool(ctx.enrichment_sources),
             "academic_papers": len(ctx.academic_papers),
@@ -436,6 +444,31 @@ def _extract_key_segments(transcript: str, target_chars: int = 20_000) -> str:
 # ═══════════════════════════════════════════════════════════════════════════════
 # Extracteurs de données enrichies
 # ═══════════════════════════════════════════════════════════════════════════════
+
+
+def _extract_visual_context(summary: Summary) -> str:
+    """Couche visuelle du Summary, au format du prompt d'analyse ('' si absente).
+
+    `Summary.visual_analysis` (JSON) contient les relevés horodatés de ce qui
+    est montré à l'écran (Supadata Extract ou OCR des vignettes) ou l'ancien
+    format Pixtral : `format_visual_context_for_prompt` gère les deux.
+    """
+    visual = getattr(summary, "visual_analysis", None)
+    if isinstance(visual, str):
+        try:
+            visual = json.loads(visual)
+        except (json.JSONDecodeError, TypeError):
+            return ""
+    if not isinstance(visual, dict) or not visual:
+        return ""
+    try:
+        # Import local : videos.visual_integration tire tout le pipeline visuel.
+        from videos.visual_integration import STATUS_OK, format_visual_context_for_prompt
+
+        return format_visual_context_for_prompt({"status": STATUS_OK, "analysis": visual})
+    except Exception as e:  # noqa: BLE001 — le contexte ne doit jamais casser le chat
+        logger.warning(f"visual context skipped: {e}")
+        return ""
 
 
 def _extract_fact_check(summary: Summary) -> str:
@@ -597,6 +630,13 @@ def _format_context(
     if ctx.summary_content:
         header = "## Analyse DeepSight complète" if is_fr else "## Full DeepSight Analysis"
         sections.append(f"{header}\n{ctx.summary_content}")
+
+    # ── Section 2b : Couche visuelle (texte à l'écran, images) ──────────
+    # Juste après l'analyse : elle complète la transcription (slides,
+    # chiffres affichés, démonstrations) et reste courte (≤ ~7K chars).
+    if ctx.visual_context:
+        header = "## Ce qui est montré à l'écran" if is_fr else "## What the video shows on screen"
+        sections.append(f"{header}\n{ctx.visual_context}")
 
     # ── Section 3 : Full Digest (si disponible et différent du summary) ─
     if ctx.full_digest and ctx.full_digest != ctx.summary_content:

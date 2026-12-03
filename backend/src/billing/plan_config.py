@@ -136,13 +136,13 @@ PLANS: dict[str, dict[str, Any]] = {
             {"text": "Flashcards & Quiz", "icon": "🧠"},
             {"text": "Export texte", "icon": "📄"},
             {"text": "Historique 60 jours", "icon": "🗂️"},
+            {"text": "Dictée vocale", "icon": "🎙️"},
         ],
         "features_locked": [
             {"text": "Cartes mentales & Fact-check", "unlock_plan": "pro"},
             {"text": "Export PDF & Markdown", "unlock_plan": "pro"},
             {"text": "Recherche web IA", "unlock_plan": "pro"},
             {"text": "Playlists & Deep Research", "unlock_plan": "expert"},
-            {"text": "Chat vocal étendu & TTS", "unlock_plan": "expert"},
         ],
         "platforms": {
             "web": {
@@ -241,9 +241,10 @@ PLANS: dict[str, dict[str, Any]] = {
             "deep_research_enabled": False,
             "web_search_enabled": True,
             "web_search_monthly": 20,
-            "playlists_enabled": False,
-            "max_playlists": 0,
-            "max_playlist_videos": 0,
+            # Grille tarifaire v2 : 3 analyses de playlist par mois (Expert : 10)
+            "playlists_enabled": True,
+            "max_playlists": 3,
+            "max_playlist_videos": 10,
             "export_formats": ["txt", "md", "pdf"],
             "export_markdown": True,
             "export_pdf": True,
@@ -253,8 +254,9 @@ PLANS: dict[str, dict[str, Any]] = {
                 "mistral-medium-2508",
             ],
             "default_model": "mistral-medium-2508",
-            "voice_chat_enabled": True,  # ⚠ v2 H4 : Pro a voice
-            "voice_monthly_minutes": 30,  # ⚠ v2 H4 : 30 min/mo
+            # Appels vocaux ElevenLabs retirés (RGPD, décembre 2026) : la dictée les remplace.
+            "voice_chat_enabled": False,
+            "voice_monthly_minutes": 0,
             "academic_papers_per_analysis": 15,
             "scholar_deep_search_enabled": True,
             "scholar_daily_quota": 5,
@@ -279,7 +281,7 @@ PLANS: dict[str, dict[str, Any]] = {
             {"text": "Flashcards, Quiz, Mind Maps", "icon": "🧠", "highlight": True},
             {"text": "Fact-check automatique", "icon": "🔍", "highlight": True},
             {"text": "Recherche web IA (20/mois)", "icon": "🌐", "highlight": True},
-            {"text": "Chat vocal ElevenLabs (30 min/mois)", "icon": "🎙️", "highlight": True},
+            {"text": "Tuteur IA par vidéo, avec dictée vocale", "icon": "🎓", "highlight": True},
             {"text": "Export PDF + Markdown", "icon": "📄"},
             {"text": "Papers académiques (15/analyse)", "icon": "📚"},
             {"text": "Débat IA (3/mois)", "icon": "⚔️"},
@@ -289,8 +291,6 @@ PLANS: dict[str, dict[str, Any]] = {
         "features_locked": [
             {"text": "Playlists (jusqu'à 10)", "unlock_plan": "expert"},
             {"text": "Deep Research", "unlock_plan": "expert"},
-            {"text": "Chat vocal ElevenLabs étendu (120 min/mois)", "unlock_plan": "expert"},
-            {"text": "Lecture audio TTS", "unlock_plan": "expert"},
             {"text": "Modèle Mistral Large", "unlock_plan": "expert"},
             {"text": "File prioritaire", "unlock_plan": "expert"},
         ],
@@ -305,7 +305,7 @@ PLANS: dict[str, dict[str, Any]] = {
                 "web_search": True,
                 "export_md": True,
                 "export_pdf": True,
-                "playlists": False,
+                "playlists": True,
                 "history": True,
                 "semantic_search_tooltip": True,  # V1 — tooltip IA "pourquoi ce passage matche"
                 "voice_chat": False,
@@ -326,7 +326,7 @@ PLANS: dict[str, dict[str, Any]] = {
                 "web_search": False,
                 "export_md": False,
                 "export_pdf": False,
-                "playlists": False,
+                "playlists": True,  # comme Expert : accès API depuis le mobile
                 "history": True,
                 "semantic_search_tooltip": True,  # V1 — tooltip IA "pourquoi ce passage matche"
                 "voice_chat": False,
@@ -404,8 +404,9 @@ PLANS: dict[str, dict[str, Any]] = {
                 "mistral-large-2512",
             ],
             "default_model": "mistral-large-2512",
-            "voice_chat_enabled": True,
-            "voice_monthly_minutes": 120,  # ⚠ v2 H4 : Expert 120 min/mo (etait 45 v0)
+            # Appels vocaux ElevenLabs retirés (RGPD, décembre 2026) : la dictée les remplace.
+            "voice_chat_enabled": False,
+            "voice_monthly_minutes": 0,
             "academic_papers_per_analysis": 50,
             "scholar_deep_search_enabled": True,
             "scholar_daily_quota": 30,
@@ -436,8 +437,7 @@ PLANS: dict[str, dict[str, Any]] = {
             },
             {"text": "Recherche web IA (60/mois)", "icon": "🌐", "highlight": True},
             {"text": "Playlists (10 max, 20 vidéos)", "icon": "📋", "highlight": True},
-            {"text": "Chat vocal ElevenLabs (120 min/mois)", "icon": "🎙️", "highlight": True},
-            {"text": "Lecture audio TTS", "icon": "🔊", "highlight": True},
+            {"text": "Tuteur IA par vidéo, avec dictée vocale", "icon": "🎓", "highlight": True},
             {"text": "Débat IA (20/mois)", "icon": "⚔️"},
             {"text": "Export PDF + Markdown", "icon": "📄"},
             {"text": "Papers académiques (50/analyse + texte intégral)", "icon": "📚"},

@@ -18,8 +18,10 @@ import hashlib
 import time
 import asyncio
 
+from core.config import is_visual_analysis_enabled
 from core.logging import logger
 from db.database import get_session, User
+from auth.dependencies import enforce_private_mode, get_current_user
 from exports.markdown_builder import build_markdown_export, slug_for_summary
 
 # Optional imports - these features may not be available in all deployments
@@ -43,6 +45,31 @@ except ImportError:
     print("⚠️ [API Public] Chat service not available", flush=True)
 
 router = APIRouter(prefix="/api/v1")
+
+# Une analyse en cache sans couche visuelle n'est relancée qu'une fois par
+# semaine et par (user, vidéo) : si la couche échoue encore, la relancer à
+# chaque appel referait une analyse complète à chaque requête.
+VISUAL_BACKFILL_TTL_S = 7 * 24 * 3600
+
+
+async def _claim_visual_backfill(user_id: int, video_id: str) -> bool:
+    """True si ce (user, vidéo) n'a pas eu de ré-analyse visuelle cette semaine.
+
+    Marque la tentative au passage. Sans cache (Redis/mémoire indisponible),
+    renvoie False : on ne relance pas une analyse payante à l'aveugle.
+    """
+    key = f"api_v1:visual_backfill:{user_id}:{video_id}"
+    try:
+        from core.cache import cache_service
+
+        if await cache_service.get(key):
+            return False
+        await cache_service.set(key, 1, ttl=VISUAL_BACKFILL_TTL_S)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[CACHE_BYPASS] visual backfill claim failed: {e}")
+        return False
+    return True
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # 🔐 AUTHENTIFICATION API KEY
@@ -149,6 +176,9 @@ async def get_api_user(
         raise HTTPException(
             status_code=401, detail={"error": "invalid_api_key", "message": "Invalid or revoked API key"}
         )
+
+    # Mode privé : la clé API ne doit pas contourner le blocage appliqué au JWT.
+    enforce_private_mode(user)
 
     # Pro ET Expert ont accès à l'API publique. Admin bypass.
     if not (user.is_admin or user.plan in ("pro", "expert")):
@@ -384,11 +414,19 @@ async def analyze_video_api(
     # `visual_analysis` peuplée, on relance `_analyze_video_background_v6` au
     # lieu de retourner un payload tronqué. Le client peut aussi forcer un
     # re-analyze complet via `force_refresh=True`.
+    #
+    # 2026-12-01 : seulement si la couche visuelle est active sur le serveur
+    # (sinon la ré-analyse ne peut pas la remplir et repartait à chaque
+    # appel), et une fois par semaine et par vidéo (_claim_visual_backfill).
     existing = await get_summary_by_video_id(session, video_id, user.id)
     if existing and not req.force_refresh:
         visual_eligible = user.plan in ("pro", "expert") or user.is_admin
         needs_visual_backfill = (
-            req.include_visual_analysis and visual_eligible and getattr(existing, "visual_analysis", None) is None
+            req.include_visual_analysis
+            and visual_eligible
+            and getattr(existing, "visual_analysis", None) is None
+            and is_visual_analysis_enabled()
+            and await _claim_visual_backfill(user.id, video_id)
         )
 
         if needs_visual_backfill:
@@ -784,13 +822,14 @@ async def get_public_summary(
 async def update_summary_visibility(
     summary_id: int,
     body: VisibilityUpdate,
-    user: User = Depends(get_api_user),
+    user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ):
     """
     🔓 Active/désactive la page publique `/a/{slug}` d'une analyse (opt-in).
 
-    **Auth** : X-API-Key Pro/Expert (admin bypass via `get_api_user`).
+    **Auth** : session utilisateur (JWT), car le toggle est appelé par l'app web.
+    Avant, la route exigeait une clé API `ds_live_` : le toggle échouait toujours.
     **Owner check** : 404 si l'analyse appartient à un autre user (anti-leak).
 
     **Réponse** :

@@ -764,20 +764,6 @@
     "timeSaved": "Temps estimé gagné",
     "favoriteCategory": "Catégorie favorite"
   },
-  "videoDiscovery": {
-    "title": "Découverte de vidéos",
-    "subtitle": "Trouvez des vidéos à analyser",
-    "searchPlaceholder": "Rechercher des vidéos...",
-    "trending": "Tendances",
-    "recommended": "Recommandé",
-    "recent": "Récent",
-    "noResults": "Aucune vidéo trouvée",
-    "tryDifferent": "Essayez une autre recherche",
-    "analyze": "Analyser",
-    "preview": "Aperçu",
-    "searchInProgress": "Recherche en cours...",
-    "resultsFor": "Résultats pour"
-  },
   "concepts": {
     "title": "Concepts",
     "glossary": "Glossaire",
@@ -839,40 +825,6 @@
     "keywordsFound": "mots-clés trouvés",
     "keywordsExtracted": "Mots-clés extraits de la vidéo",
     "clickToSearch": "Cliquez pour rechercher"
-  },
-  "smartInput": {
-    "detectingUrl": "Détection de l'URL...",
-    "validUrl": "URL valide",
-    "invalidUrl": "URL invalide",
-    "loadingPreview": "Chargement de l'aperçu...",
-    "readyToAnalyze": "Prêt à analyser",
-    "searchingVideos": "Recherche de vidéos...",
-    "noVideosFound": "Aucune vidéo trouvée",
-    "selectVideo": "Sélectionner une vidéo",
-    "enterTextOrUrl": "Entrez une URL YouTube / TikTok ou du texte à analyser",
-    "pasteUrlHere": "Collez une URL YouTube / TikTok ici",
-    "searchForVideos": "Recherchez des vidéos par thème",
-    "analyzeRawText": "Analysez un texte brut"
-  },
-  "tournesol": {
-    "title": "Tournesol",
-    "score": "Score Tournesol",
-    "recommendations": "Recommandations",
-    "noScore": "Pas de score disponible",
-    "highlyRecommended": "Fortement recommandé",
-    "whatIsTournesol": "Qu'est-ce que Tournesol ?",
-    "tournesolDescription": "Tournesol est une plateforme collaborative qui évalue les vidéos selon des critères de qualité.",
-    "notRatedYet": "Pas encore évalué sur Tournesol",
-    "contributeToEthical": "Contribuez à la plateforme de recommandation éthique",
-    "rateThisVideo": "Évaluer cette vidéo",
-    "ethicalRecommendation": "Tournesol - Recommandation éthique collaborative",
-    "criteria": {
-      "reliability": "Fiabilité",
-      "importance": "Importance",
-      "pedagogy": "Pédagogie",
-      "accessibility": "Accessibilité",
-      "diversity": "Diversité"
-    }
   },
   "study": {
     "quiz": {

@@ -1,6 +1,10 @@
 /**
  * FlashcardDeck - Mode Flashcards plein écran
  * Flip 3D Reanimated + Swipe GestureHandler + Haptics
+ *
+ * Gestes : toucher la carte la retourne ; glisser de gauche à droite passe à
+ * la suivante (« je savais ») ; glisser vers la gauche la garde à revoir.
+ * Mode d'emploi à la première utilisation (StudyCoachMarks), rouvrable « ? ».
  */
 
 import React, { useState, useCallback, useEffect } from "react";
@@ -22,12 +26,21 @@ import {
 import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../../contexts/ThemeContext";
+import { useLanguage } from "../../contexts/LanguageContext";
 import { useStudy } from "../../hooks/useStudy";
+import { studyErrorMessage } from "../../utils/studyErrors";
+import { StudyLoadError } from "./StudyLoadError";
 import { sp, borderRadius } from "../../theme/spacing";
 import { fontFamily, fontSize } from "../../theme/typography";
 import { springs, duration } from "../../theme/animations";
 import { MicroConfetti } from "./MicroConfetti";
 import { FlashcardProgress } from "./FlashcardProgress";
+import {
+  StudyCoachMarks,
+  StudyHelpButton,
+  useStudyHelp,
+  FLASHCARDS_HELP_KEY,
+} from "./StudyCoachMarks";
 import type { Flashcard } from "../../types/v2";
 
 const { width: SCREEN_WIDTH } = Dimensions.get("window");
@@ -43,15 +56,24 @@ export const FlashcardDeck: React.FC<FlashcardDeckProps> = ({
   onClose,
 }) => {
   const { colors } = useTheme();
+  const { t, tr } = useLanguage();
   const { generateFlashcards, saveProgress } = useStudy(summaryId);
 
   const [cards, setCards] = useState<Flashcard[]>([]);
   const [index, setIndex] = useState(0);
   const [known, setKnown] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [finished, setFinished] = useState(false);
   const [isFlipped, setIsFlipped] = useState(false);
   const [showConfetti, setShowConfetti] = useState(false);
+
+  // Mode d'emploi : à la première utilisation, une fois les cartes prêtes.
+  const help = useStudyHelp(
+    FLASHCARDS_HELP_KEY,
+    !loading && !loadError && cards.length > 0,
+  );
 
   // Animation values
   const flipY = useSharedValue(0);
@@ -61,18 +83,27 @@ export const FlashcardDeck: React.FC<FlashcardDeckProps> = ({
 
   useEffect(() => {
     let mounted = true;
+    setLoading(true);
+    setLoadError(null);
     (async () => {
-      const result = await generateFlashcards();
-      if (mounted) {
-        setCards(result);
-        setLoading(false);
-        entryY.value = withSpring(0, springs.bouncy);
+      try {
+        const result = await generateFlashcards();
+        if (mounted) {
+          setCards(result);
+          entryY.value = withSpring(0, springs.bouncy);
+        }
+      } catch (error: unknown) {
+        if (mounted) setLoadError(studyErrorMessage(error, tr));
+      } finally {
+        if (mounted) setLoading(false);
       }
     })();
     return () => {
       mounted = false;
     };
-  }, [generateFlashcards, entryY]);
+    // tr volontairement hors dépendances : changer de langue ne relance pas la génération
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [generateFlashcards, entryY, loadAttempt]);
 
   const advanceCard = useCallback(
     (isKnown: boolean) => {
@@ -261,6 +292,19 @@ export const FlashcardDeck: React.FC<FlashcardDeckProps> = ({
     );
   }
 
+  if (loadError) {
+    return (
+      <View style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
+        <CloseButton onClose={onClose} />
+        <StudyLoadError
+          message={loadError}
+          retryLabel={t.errors.tryAgain}
+          onRetry={() => setLoadAttempt((n) => n + 1)}
+        />
+      </View>
+    );
+  }
+
   if (cards.length === 0) {
     return (
       <View style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
@@ -346,17 +390,27 @@ export const FlashcardDeck: React.FC<FlashcardDeckProps> = ({
           strokeWidth={4}
           label={`${index + 1}/${cards.length}`}
         />
-        <View style={{ width: 28 }} />
+        <StudyHelpButton onPress={help.open} testID="flashcards-help" />
       </View>
 
       {/* Swipe hints */}
       <View style={styles.hints}>
-        <Text style={[styles.hintText, { color: colors.accentError }]}>
-          ← À revoir
-        </Text>
-        <Text style={[styles.hintText, { color: colors.accentSuccess }]}>
-          Maîtrisé →
-        </Text>
+        <View style={styles.hint}>
+          <Ionicons name="arrow-back" size={18} color={colors.accentError} />
+          <Text style={[styles.hintText, { color: colors.accentError }]}>
+            {tr("À revoir", "Review later")}
+          </Text>
+        </View>
+        <View style={styles.hint}>
+          <Text style={[styles.hintText, { color: colors.accentSuccess }]}>
+            {tr("Je savais", "I knew it")}
+          </Text>
+          <Ionicons
+            name="arrow-forward"
+            size={18}
+            color={colors.accentSuccess}
+          />
+        </View>
       </View>
 
       {/* Confetti burst on correct answer */}
@@ -387,7 +441,10 @@ export const FlashcardDeck: React.FC<FlashcardDeckProps> = ({
                 {currentCard.front}
               </Text>
               <Text style={[styles.tapHint, { color: colors.textMuted }]}>
-                Tapez pour retourner
+                {tr(
+                  "Touche la carte pour la retourner",
+                  "Tap the card to flip it",
+                )}
               </Text>
             </Animated.View>
 
@@ -410,12 +467,45 @@ export const FlashcardDeck: React.FC<FlashcardDeckProps> = ({
                 {currentCard.back}
               </Text>
               <Text style={[styles.tapHint, { color: colors.textMuted }]}>
-                Glissez pour continuer
+                {tr(
+                  "Glisse → si tu savais, ← pour la revoir",
+                  "Swipe → if you knew it, ← to review it",
+                )}
               </Text>
             </Animated.View>
           </Animated.View>
         </GestureDetector>
       </View>
+
+      <StudyCoachMarks
+        visible={help.visible}
+        title={tr("Réviser avec les flashcards", "Revising with flashcards")}
+        marks={[
+          {
+            icon: "hand-left-outline",
+            text: tr(
+              "Touche le centre de la carte pour la retourner et voir la réponse.",
+              "Tap the middle of the card to flip it and see the answer.",
+            ),
+          },
+          {
+            icon: "arrow-forward-circle-outline",
+            text: tr(
+              "Glisse de gauche à droite pour passer à la suivante (je savais).",
+              "Swipe from left to right to go to the next card (I knew it).",
+            ),
+          },
+          {
+            icon: "arrow-back-circle-outline",
+            text: tr(
+              "Glisse vers la gauche pour la revoir plus tard.",
+              "Swipe to the left to review it later.",
+            ),
+          },
+        ]}
+        onDismiss={help.close}
+        testID="flashcards-help-overlay"
+      />
     </GestureHandlerRootView>
   );
 };
@@ -461,12 +551,17 @@ const styles = StyleSheet.create({
   hints: {
     flexDirection: "row",
     justifyContent: "space-between",
-    paddingHorizontal: sp["3xl"],
+    paddingHorizontal: sp["2xl"],
     marginTop: sp.lg,
   },
+  hint: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: sp.xs,
+  },
   hintText: {
-    fontFamily: fontFamily.body,
-    fontSize: fontSize.xs,
+    fontFamily: fontFamily.bodySemiBold,
+    fontSize: fontSize.base,
   },
   cardArea: {
     flex: 1,
@@ -508,8 +603,11 @@ const styles = StyleSheet.create({
   tapHint: {
     position: "absolute",
     bottom: sp.lg,
-    fontFamily: fontFamily.body,
-    fontSize: fontSize.xs,
+    left: sp.lg,
+    right: sp.lg,
+    textAlign: "center",
+    fontFamily: fontFamily.bodyMedium,
+    fontSize: fontSize.sm,
   },
   center: {
     flex: 1,

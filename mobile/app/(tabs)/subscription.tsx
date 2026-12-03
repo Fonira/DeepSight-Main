@@ -8,7 +8,7 @@
  * Apple Pay fonctionne automatiquement via le Stripe Checkout Web
  * lorsqu'on ouvre l'URL dans expo-web-browser sur iOS.
  */
-import React, { Suspense, lazy, useCallback, useState } from "react";
+import React, { useCallback, useState } from "react";
 import {
   View,
   Text,
@@ -20,26 +20,25 @@ import {
   ActivityIndicator,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import * as WebBrowser from "expo-web-browser";
 import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 
+import { AppHeader } from "@/components/navigation/AppHeader";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useAuth } from "@/contexts/AuthContext";
-import { billingApi, ApiError, type BillingCycle } from "@/services/api";
+import { billingApi, type BillingCycle } from "@/services/api";
+import { useLanguage } from "@/contexts/LanguageContext";
+import { showBillingError } from "@/utils/billingErrors";
+import { WEB_ACCOUNT_URL, WEB_UPGRADE_URL } from "@/constants/config";
 import { OfflineCache, CachePriority } from "@/services/OfflineCache";
 import { useIsOffline } from "@/hooks/useNetworkStatus";
 import { DoodleBackground } from "@/components/ui/DoodleBackground";
 import { CreditPacksModal } from "@/components/billing";
 
-// VoiceAddonModal is heavy (depends on billing API + LinearGradient + several
-// inputs) and only rendered when the user taps "Voice add-on" — defer the
-// module load until then to keep this tab's first-paint snappy.
-const VoiceAddonModal = lazy(
-  () => import("@/components/voice/VoiceAddonModal"),
-);
 import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize } from "@/theme/typography";
 import { palette } from "@/theme/colors";
@@ -84,6 +83,7 @@ const PLANS_CONFIG: PlanConfig[] = [
       "Vidéos jusqu'à 15 min",
       "Historique 60 jours",
       "Chat limité (10/jour)",
+      "Dictée vocale",
     ],
     cta: "Plan actuel",
   },
@@ -103,7 +103,7 @@ const PLANS_CONFIG: PlanConfig[] = [
       "Vidéos jusqu'à 1 h",
       "Mind Maps + Flashcards",
       "Export PDF + Markdown",
-      "Voice Chat 30 min/mois",
+      "Tuteur IA par vidéo, avec dictée",
       "Recherche web (20/mois)",
       "Fact-checking",
     ],
@@ -124,9 +124,9 @@ const PLANS_CONFIG: PlanConfig[] = [
       "100 analyses / mois",
       "Vidéos jusqu'à 4 h",
       "Playlists (10×20 vidéos)",
-      "Voice Chat 120 min/mois",
+      "Tuteur IA par vidéo, avec dictée",
       "Recherche web (60/mois)",
-      "Deep Research + TTS",
+      "Deep Research",
       "Support prioritaire",
     ],
     cta: "Passer Expert",
@@ -282,14 +282,15 @@ const PlanCard: React.FC<PlanCardProps> = ({
 
 export default function SubscriptionScreen() {
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const { colors } = useTheme();
   const { user } = useAuth();
+  const { tr } = useLanguage();
   const isOffline = useIsOffline();
 
   const [checkoutLoading, setCheckoutLoading] = useState<string | null>(null);
   const [portalLoading, setPortalLoading] = useState(false);
   const [creditPacksVisible, setCreditPacksVisible] = useState(false);
-  const [voiceAddonVisible, setVoiceAddonVisible] = useState(false);
   // Pricing v2 — toggle mensuel/annuel (default monthly, -17 % sur annuel)
   const [cycle, setCycle] = useState<BillingCycle>("monthly");
   const [trialLoading, setTrialLoading] = useState<PlanId | null>(null);
@@ -362,14 +363,18 @@ export default function SubscriptionScreen() {
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         }
       } catch (err) {
-        const message =
-          err instanceof ApiError ? err.message : "Erreur lors du paiement";
-        Alert.alert("Paiement impossible", message, [{ text: "OK" }]);
+        showBillingError({
+          error: err,
+          tr,
+          fallbackTitle: tr("Paiement impossible", "Payment failed"),
+          fallbackMessage: tr("Erreur lors du paiement", "Payment error"),
+          webUrl: WEB_UPGRADE_URL,
+        });
       } finally {
         setCheckoutLoading(null);
       }
     },
-    [cycle],
+    [cycle, tr],
   );
 
   const handleStartTrial = useCallback(
@@ -393,16 +398,21 @@ export default function SubscriptionScreen() {
           controlsColor: "#8b5cf6",
         });
       } catch (err) {
-        const message =
-          err instanceof ApiError
-            ? err.message
-            : "Impossible de démarrer l'essai";
-        Alert.alert("Erreur", message, [{ text: "OK" }]);
+        showBillingError({
+          error: err,
+          tr,
+          fallbackTitle: tr("Erreur", "Error"),
+          fallbackMessage: tr(
+            "Impossible de démarrer l'essai",
+            "Could not start the trial",
+          ),
+          webUrl: WEB_UPGRADE_URL,
+        });
       } finally {
         setTrialLoading(null);
       }
     },
-    [cycle],
+    [cycle, tr],
   );
 
   const handleManageSubscription = useCallback(async () => {
@@ -415,37 +425,46 @@ export default function SubscriptionScreen() {
         controlsColor: "#8b5cf6",
       });
     } catch (err) {
-      const message =
-        err instanceof ApiError
-          ? err.message
-          : "Impossible d'ouvrir le portail";
-      Alert.alert("Erreur", message, [{ text: "OK" }]);
+      showBillingError({
+        error: err,
+        tr,
+        fallbackTitle: tr("Erreur", "Error"),
+        fallbackMessage: tr(
+          "Impossible d'ouvrir le portail",
+          "Could not open the billing portal",
+        ),
+        webUrl: WEB_ACCOUNT_URL,
+      });
     } finally {
       setPortalLoading(false);
     }
-  }, []);
+  }, [tr]);
 
   // ── Render ─────────────────────────────────────────────────────────────────
 
   return (
     <View style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
       <DoodleBackground variant="default" density="low" />
+      <AppHeader
+        showBack
+        onBack={() => {
+          if (router.canGoBack()) router.back();
+          else router.replace("/(tabs)/profile");
+        }}
+        title={tr("Abonnement", "Subscription")}
+      />
 
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={[
           styles.scrollContent,
           {
-            paddingTop: insets.top + sp.lg,
+            paddingTop: sp.sm,
             paddingBottom: 90 + Math.max(insets.bottom, sp.sm),
           },
         ]}
         showsVerticalScrollIndicator={false}
       >
-        {/* ── Header ── */}
-        <Text style={[styles.title, { color: colors.textPrimary }]}>
-          Abonnement
-        </Text>
         <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
           🇫🇷 IA 100% Française — Propulsé par Mistral AI
         </Text>
@@ -731,30 +750,6 @@ export default function SubscriptionScreen() {
                 Analyses extra
               </Text>
             </Pressable>
-            <Pressable
-              onPress={() => setVoiceAddonVisible(true)}
-              style={({ pressed }) => [
-                styles.packCard,
-                {
-                  backgroundColor: colors.bgElevated,
-                  opacity: pressed ? 0.85 : 1,
-                },
-              ]}
-              accessibilityRole="button"
-              accessibilityLabel="Acheter des minutes vocales"
-            >
-              <Ionicons name="mic-outline" size={24} color={palette.indigo} />
-              <Text
-                style={[styles.packCardTitle, { color: colors.textPrimary }]}
-              >
-                Minutes vocales
-              </Text>
-              <Text
-                style={[styles.packCardSub, { color: colors.textSecondary }]}
-              >
-                ElevenLabs
-              </Text>
-            </Pressable>
           </View>
         </View>
 
@@ -774,14 +769,6 @@ export default function SubscriptionScreen() {
         visible={creditPacksVisible}
         onClose={() => setCreditPacksVisible(false)}
       />
-      {voiceAddonVisible && (
-        <Suspense fallback={null}>
-          <VoiceAddonModal
-            visible={voiceAddonVisible}
-            onClose={() => setVoiceAddonVisible(false)}
-          />
-        </Suspense>
-      )}
     </View>
   );
 }
@@ -794,10 +781,22 @@ const styles = StyleSheet.create({
   scrollContent: { paddingHorizontal: sp.lg },
 
   // Header
+  headerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: sp.sm,
+    marginBottom: sp.xs,
+  },
+  backButton: {
+    width: 36,
+    height: 36,
+    alignItems: "center",
+    justifyContent: "center",
+    marginLeft: -sp.xs,
+  },
   title: {
     fontFamily: fontFamily.bodySemiBold,
     fontSize: fontSize["3xl"],
-    marginBottom: sp.xs,
   },
   subtitle: {
     fontFamily: fontFamily.body,

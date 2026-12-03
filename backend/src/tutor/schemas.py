@@ -8,7 +8,9 @@ from typing import Literal, Optional, List
 from pydantic import BaseModel, Field
 
 
-TutorMode = Literal["text", "voice"]
+# Le Tuteur est écrit ; la voix passe par la dictée (/api/dictation), transcrite
+# par Mistral. Le mode oral (synthèse ElevenLabs) a été retiré (RGPD).
+TutorMode = Literal["text"]
 TutorLang = Literal["fr", "en"]
 
 
@@ -29,22 +31,16 @@ class SessionStartRequest(BaseModel):
 class SessionStartResponse(BaseModel):
     session_id: str
     first_prompt: str
-    audio_url: Optional[str] = Field(None, description="Présent si mode='voice'")
 
 
 class SessionTurnRequest(BaseModel):
-    """Body de POST /api/tutor/session/{id}/turn.
+    """Body de POST /api/tutor/session/{id}/turn : la réponse écrite (ou dictée)."""
 
-    Soit user_input (texte) soit audio_blob (base64) doit être présent.
-    """
-
-    user_input: Optional[str] = Field(None, max_length=2000)
-    audio_blob_b64: Optional[str] = Field(None, description="Audio user encodé base64 si mode voice")
+    user_input: str = Field(..., min_length=1, max_length=2000)
 
 
 class SessionTurnResponse(BaseModel):
     ai_response: str
-    audio_url: Optional[str] = None
     turn_count: int
 
 
@@ -77,3 +73,5 @@ class TutorSessionState(BaseModel):
     started_at_ms: int
     turns: List[TutorTurn] = []
     persona_version: str = "v1"
+    # Extrait de l'analyse (summary_id), référence du Tuteur.
+    analysis_context: Optional[str] = None

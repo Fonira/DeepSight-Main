@@ -41,9 +41,6 @@ export interface PlanFeatures {
   factCheckEnabled: boolean;
   webEnrichEnabled: boolean;
   academicSearchEnabled: boolean;
-  ttsEnabled: boolean;
-  voiceChatEnabled: boolean;
-  voiceChatMonthlyMinutes: number;
   historyDays: number;
   apiAccess: boolean;
 }
@@ -73,9 +70,6 @@ function buildPlanFeatures(planId: PlanId): PlanFeatures {
     factCheckEnabled: f.factCheckBasic || f.factCheckAdvanced,
     webEnrichEnabled: f.chatWebSearch,
     academicSearchEnabled: f.academicSearch,
-    ttsEnabled: f.ttsAudio,
-    voiceChatEnabled: planId !== "free",
-    voiceChatMonthlyMinutes: l.voiceChatMonthlyMinutes,
     historyDays: l.historyDays,
     apiAccess: f.apiAccess,
   };
@@ -353,16 +347,6 @@ export const useFeatureGate = (feature: keyof PlanFeatures) => {
   return {
     ...checkFeature(feature),
     canUse: canUseFeature(feature),
-  };
-};
-
-// Hook for voice chat feature gating
-export const useVoiceChatGate = () => {
-  const { features } = usePlan();
-  return {
-    enabled: features.voiceChatEnabled,
-    monthlyMinutes: features.voiceChatMonthlyMinutes,
-    requiresUpgrade: !features.voiceChatEnabled,
   };
 };
 

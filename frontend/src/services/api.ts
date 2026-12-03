@@ -134,12 +134,57 @@ export interface User {
   // Bag JSON merge non-destructivement par PUT /api/auth/preferences
   // (has_completed_onboarding, persona, etc.)
   preferences?: Record<string, unknown>;
+  // Couche visuelle activée sur le serveur (VISUAL_ANALYSIS_ENABLED)
+  visual_analysis_available?: boolean;
+  // Appels vocaux branchés sur le serveur : clé ElevenLabs présente et
+  // VOICE_CALL_DISABLED coupé (toujours vrai pour l'admin si la clé existe)
+  voice_available?: boolean;
 }
 
 export interface TokenResponse {
   access_token: string;
   refresh_token: string;
   user?: User;
+}
+
+/** GET /api/auth/access — mode privé (inscription fermée). */
+export interface AccessMode {
+  private_mode: boolean;
+  registration_open: boolean;
+}
+
+/** Double authentification (TOTP) — /api/auth/2fa/*. */
+export interface TwoFactorStatus {
+  enabled: boolean;
+  recovery_codes_remaining: number;
+}
+
+export interface TwoFactorSetup {
+  secret: string;
+  otpauth_uri: string;
+  setup_token: string;
+  expires_in: number;
+}
+
+export interface TwoFactorEnableResult {
+  enabled: boolean;
+  recovery_codes: string[];
+  access_token: string;
+  refresh_token: string;
+}
+
+/**
+ * Le premier facteur (mot de passe, Google…) répond 403 `mfa_required` avec un
+ * `mfa_token` quand le compte a la 2FA : renvoie ce jeton, sinon null.
+ */
+export function getMfaToken(error: unknown): string | null {
+  if (!(error instanceof ApiError) || error.status !== 403) return null;
+  const detail = error.data?.detail;
+  if (typeof detail !== "object" || detail === null) return null;
+  const { code, mfa_token: mfaToken } = detail as Record<string, unknown>;
+  return code === "mfa_required" && typeof mfaToken === "string" && mfaToken
+    ? mfaToken
+    : null;
 }
 
 // ? Quick Chat � Response type
@@ -756,7 +801,9 @@ interface RequestOptions {
   _retried?: boolean;
 }
 
-async function request<T>(
+// Exporté pour les appels encore hors des modules *Api (Historique, admin…) :
+// passer par ici donne le renouvellement du jeton sur 401.
+export async function request<T>(
   endpoint: string,
   options: RequestOptions = {},
 ): Promise<T> {
@@ -1011,6 +1058,22 @@ export const authApi = {
     return response;
   },
 
+  /** 2e étape de connexion : mfa_token (reçu à la 1re étape) + code 2FA. */
+  async verifyTwoFactor(mfaToken: string, code: string): Promise<TokenResponse> {
+    const response = await request<TokenResponse>("/api/auth/2fa/verify", {
+      method: "POST",
+      body: { mfa_token: mfaToken, code },
+      skipAuth: true,
+    });
+    setTokens(response.access_token, response.refresh_token);
+    return response;
+  },
+
+  /** Mode privé : l'inscription est fermée tant que `registration_open` est faux. */
+  async getAccessMode(): Promise<AccessMode> {
+    return request<AccessMode>("/api/auth/access", { skipAuth: true });
+  },
+
   async resendVerification(
     email: string,
   ): Promise<{ success: boolean; message: string }> {
@@ -1026,27 +1089,19 @@ export const authApi = {
   },
 
   /**
-   * Redirige vers Google OAuth
-   * Utilisé par useAuth.loginWithGoogle()
-   * Stratégie: fetch auth_url puis redirect côté client
-   * Fallback: navigation directe vers Railway si fetch échoue (Safari ITP)
+   * Redirige vers Google OAuth — utilisé par useAuth.loginWithGoogle().
+   * Navigation directe vers l'API : elle dépose le cookie de state (anti login
+   * CSRF) dans ce navigateur avant de rediriger vers Google.
    */
   async loginWithGoogle(): Promise<void> {
-    try {
-      // Fetch auth URL from API then redirect client-side
-      // Works even when proxy (api.deepsightsynthesis.com/Caddy) strips query params
-      const data = await request<{ auth_url: string }>(
-        "/api/auth/google/login",
-        { skipAuth: true },
-      );
-      if (data?.auth_url) {
-        window.location.href = data.auth_url;
-        return;
-      }
-    } catch {
-      // Fallback: direct navigation with ?redirect=true (Safari cross-origin fetch blocked)
-    }
     window.location.href = `${API_URL}/api/auth/google/login?redirect=true`;
+  },
+
+  /**
+   * Redirige vers Facebook Login (flow serveur, même principe que Google).
+   */
+  loginWithFacebook(): void {
+    window.location.href = `${API_URL}/api/auth/facebook/login?redirect=true`;
   },
 
   async googleCallback(code: string, state?: string): Promise<TokenResponse> {
@@ -1281,6 +1336,40 @@ export const authApi = {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+  },
+};
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 🔐 DOUBLE AUTHENTIFICATION (TOTP)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+export const twoFactorApi = {
+  async getStatus(): Promise<TwoFactorStatus> {
+    return request<TwoFactorStatus>("/api/auth/2fa/status");
+  },
+
+  async setup(): Promise<TwoFactorSetup> {
+    return request<TwoFactorSetup>("/api/auth/2fa/setup", { method: "POST" });
+  },
+
+  /**
+   * Active la 2FA. Le serveur ferme toutes les sessions ouvertes avant et
+   * renvoie de nouveaux jetons pour cet appareil : on les stocke aussitôt.
+   */
+  async enable(setupToken: string, code: string): Promise<TwoFactorEnableResult> {
+    const result = await request<TwoFactorEnableResult>("/api/auth/2fa/enable", {
+      method: "POST",
+      body: { setup_token: setupToken, code },
+    });
+    setTokens(result.access_token, result.refresh_token);
+    return result;
+  },
+
+  async disable(code: string): Promise<TwoFactorStatus> {
+    return request<TwoFactorStatus>("/api/auth/2fa/disable", {
+      method: "POST",
+      body: { code },
+    });
   },
 };
 
@@ -1745,7 +1834,8 @@ export const videoApi = {
     total: number;
   }> {
     const queryParams = new URLSearchParams();
-    if (params?.limit) queryParams.set("limit", String(params.limit));
+    // Le backend attend per_page (limit était ignoré → toujours 20 éléments)
+    if (params?.limit) queryParams.set("per_page", String(params.limit));
     if (params?.page) queryParams.set("page", String(params.page));
     const query = queryParams.toString();
     try {
@@ -2311,7 +2401,6 @@ export interface ApiBillingMyPlan {
 const ALLOWED_ACQUISITION_CHANNELS: ReadonlySet<string> = new Set([
   "product_hunt",
   "twitter",
-  "reddit",
   "linkedin",
   "indiehackers",
   "hackernews",
@@ -2367,7 +2456,6 @@ export function inferAcquisitionChannel(): string {
     }
     if (host.includes("producthunt.com")) return "product_hunt";
     if (host.includes("twitter.com") || host.includes("x.com")) return "twitter";
-    if (host.includes("reddit.com")) return "reddit";
     if (host.includes("linkedin.com")) return "linkedin";
     if (host.includes("indiehackers.com")) return "indiehackers";
     if (host.includes("news.ycombinator.com")) return "hackernews";
@@ -2764,16 +2852,48 @@ export const exportsApi = {
 // 📊 USAGE API
 // ═══════════════════════════════════════════════════════════════════════════════
 
-export const usageApi = {
-  async getStats(): Promise<{
-    total_analyses: number;
-    total_chats: number;
-    analyses_this_month: number;
+export interface UsageStats {
+  plan: string;
+  plan_name: string;
+  plan_color: string;
+  credits_remaining: number;
+  credits_monthly: number;
+  credits_used_this_month: number;
+  credits_percent_used: number;
+  analyses_this_month: number;
+  analyses_total: number;
+  chat_daily_limit: number;
+  chat_used_today: number;
+  chat_remaining_today: number;
+  web_search_enabled: boolean;
+  member_since?: string;
+}
+
+export interface DetailedUsage {
+  period_days: number;
+  totals: {
+    analyses: number;
+    duration_seconds: number;
+    duration_formatted: string;
+    words_generated: number;
     credits_used: number;
-    by_day: Array<{ date: string; count: number }>;
-    by_type: Array<{ type: string; count: number }>;
-  }> {
+  };
+  daily_analyses: { date: string; count: number }[];
+  categories: Record<string, number>;
+  models_used: Record<string, number>;
+  averages: {
+    analyses_per_day: number;
+    credits_per_day: number;
+  };
+}
+
+export const usageApi = {
+  async getStats(): Promise<UsageStats> {
     return request("/api/usage/stats");
+  },
+
+  async getDetailed(days = 30): Promise<DetailedUsage> {
+    return request(`/api/usage/detailed?days=${days}`);
   },
 };
 
@@ -2994,15 +3114,6 @@ export interface DeepSystemStatus extends SystemStatus {
 export const statusApi = {
   async getStatus(): Promise<SystemStatus> {
     return request("/api/health/status", { skipAuth: true });
-  },
-
-  async getDeepStatus(): Promise<DeepSystemStatus> {
-    // Call the Vercel serverless function which proxies to backend with secret
-    const resp = await fetch("/api/status");
-    if (!resp.ok) {
-      throw new Error(`Status check failed: ${resp.status}`);
-    }
-    return resp.json();
   },
 
   async ping(): Promise<{ status: string }> {

@@ -6,6 +6,7 @@
  */
 
 import { useState, useEffect, useCallback, useRef } from "react";
+import { create } from "zustand";
 import NetInfo, {
   NetInfoState,
   NetInfoStateType,
@@ -72,12 +73,56 @@ export function useNetworkStatus(): UseNetworkStatusResult {
   return { status, refresh };
 }
 
+// ── Hors ligne : un seul abonnement NetInfo partagé ─────────────────────────
+// Avant : chaque écran ouvrait son propre abonnement et recevait un nouvel
+// objet à chaque événement réseau, d'où des rafales de rendus (pendant le
+// scroll aussi). Les écrans ne re-rendent plus que si hors ligne change.
+
+const useOfflineStore = create<{ isOffline: boolean }>(() => ({
+  isOffline: false,
+}));
+
+let offlineSubscribers = 0;
+let stopOfflineListener: (() => void) | null = null;
+
+export function isOfflineState(state: NetInfoState): boolean {
+  return !state.isConnected || state.isInternetReachable === false;
+}
+
+function setOffline(state: NetInfoState) {
+  const next = isOfflineState(state);
+  if (useOfflineStore.getState().isOffline !== next) {
+    useOfflineStore.setState({ isOffline: next });
+  }
+}
+
+function retainOfflineListener() {
+  offlineSubscribers += 1;
+  if (offlineSubscribers === 1) {
+    NetInfo.fetch()
+      .then(setOffline)
+      .catch(() => {});
+    stopOfflineListener = NetInfo.addEventListener(setOffline);
+  }
+}
+
+function releaseOfflineListener() {
+  offlineSubscribers = Math.max(0, offlineSubscribers - 1);
+  if (offlineSubscribers === 0 && stopOfflineListener) {
+    stopOfflineListener();
+    stopOfflineListener = null;
+  }
+}
+
 /**
- * Simple hook for just getting offline status
+ * Simple hook for just getting offline status (shared subscription)
  */
 export function useIsOffline(): boolean {
-  const { status } = useNetworkStatus();
-  return status.isOffline;
+  useEffect(() => {
+    retainOfflineListener();
+    return releaseOfflineListener;
+  }, []);
+  return useOfflineStore((s) => s.isOffline);
 }
 
 export default useNetworkStatus;

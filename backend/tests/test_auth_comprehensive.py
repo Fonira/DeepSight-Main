@@ -960,21 +960,46 @@ async def test_validate_session_token_valid(mock_db_session):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_validate_session_token_multi_device_allowed(mock_db_session):
+async def test_validate_session_token_rejects_rotated_session(mock_db_session):
     """
-    Test : multi-device — un session_token JWT n'est plus rejeté juste parce
-    qu'un autre device s'est reconnecté entre-temps. Tant que la DB n'est
-    pas explicitement NULL (logout volontaire), on accepte.
+    Test : un jeton qui porte une session remplacée (déconnexion puis nouvelle
+    connexion, mot de passe réinitialisé, 2FA activée) est refusé.
+
+    Multi-device : les reconnexions sur d'autres appareils ne remplacent pas
+    la session (create_user_session réutilise celle en base), elles ne
+    déconnectent donc personne.
     """
     from auth.service import validate_session_token
 
     mock_db_session.execute = AsyncMock()
     mock_db_session.execute.return_value.scalar_one_or_none = MagicMock(return_value="current_session")
 
-    # JWT contient un ancien token, DB en a un nouveau (autre device s'est
-    # reconnecté) → on accepte quand même : le JWT signé est suffisant.
     result = await validate_session_token(mock_db_session, user_id=1, session_token="old_session")
-    assert result is True
+    assert result is False
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_get_current_user_rejects_token_without_session(mock_db_session):
+    """Test : un jeton sans claim `session` ne peut pas être révoqué, il est refusé."""
+    from fastapi import HTTPException
+
+    from auth.dependencies import get_current_user
+
+    user = create_test_user()
+    mock_db_session.execute = AsyncMock()
+    mock_db_session.execute.return_value.scalar_one_or_none = MagicMock(return_value=user)
+    credentials = MagicMock()
+    credentials.credentials = "token"
+
+    with patch("auth.dependencies.verify_token_with_flow", return_value=(
+        {"sub": str(user.id), "type": "access", "session": None}, "v1"
+    )), patch("auth.dependencies.SECURITY_AVAILABLE", False):
+        with pytest.raises(HTTPException) as exc:
+            await get_current_user(credentials=credentials, token=None, session=mock_db_session)
+
+    assert exc.value.status_code == 401
+    assert exc.value.detail["code"] == "session_expired"
 
 
 @pytest.mark.unit
@@ -1019,8 +1044,10 @@ async def test_get_current_user_valid_token(mock_db_session, jwt_secret):
     # qui retourne (payload, "v1" | "v2"). Patcher cette fonction (et pas
     # verify_token directement) pour bypasser le decode JWT dans ce test mocké.
     with patch("auth.dependencies.verify_token_with_flow", return_value=(
-        {"sub": str(user.id), "type": "access", "session": None}, "v1"
-    )), patch("auth.dependencies.SECURITY_AVAILABLE", False):
+        {"sub": str(user.id), "type": "access", "session": "session_123"}, "v1"
+    )), patch("auth.dependencies.validate_session_token", AsyncMock(return_value=True)), patch(
+        "auth.dependencies.SECURITY_AVAILABLE", False
+    ):
         result = await get_current_user(
             credentials=credentials, token=None, session=mock_db_session
         )

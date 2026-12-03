@@ -22,6 +22,7 @@ import httpx
 from typing import Optional, Dict, Any, Tuple
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from urllib.parse import urljoin
 
 from transcripts.audio_utils import (
     download_audio_ytdlp,
@@ -31,8 +32,12 @@ from transcripts.audio_utils import (
     executor as audio_executor,
     _yt_dlp_extra_args,
 )
-from core.config import get_supadata_key, get_mistral_key
+from core.config import get_supadata_key, get_mistral_key, is_public_data_only
 from core.http_client import get_proxied_client, record_proxied_response, smart_request
+from transcripts.supadata_metadata import supadata_media_duration, supadata_thumbnail_url
+from transcripts.supadata_transcript import SupadataMode, fetch_supadata_transcript
+from transcripts.voxtral_stt import VOXTRAL_METHOD, transcribe_without_captions, voxtral_stt_enabled
+from utils.tiktok_url import TikTokUrl, parse_tiktok_url
 
 logger = logging.getLogger(__name__)
 
@@ -128,49 +133,28 @@ class CircuitBreaker:
 
 _circuit_breaker = CircuitBreaker()
 
-# Patterns TikTok reconnus
-TIKTOK_PATTERNS = [
-    # URL standard : https://www.tiktok.com/@user/video/1234567890
-    re.compile(r"tiktok\.com/@[\w.-]+/video/(\d+)", re.IGNORECASE),
-    # URL courte : https://vm.tiktok.com/ZMxxxxxx/
-    re.compile(r"vm\.tiktok\.com/([\w-]+)", re.IGNORECASE),
-    # URL mobile : https://m.tiktok.com/v/1234567890
-    re.compile(r"m\.tiktok\.com/v/(\d+)", re.IGNORECASE),
-    # URL avec /t/ : https://www.tiktok.com/t/ZMxxxxxx/
-    re.compile(r"tiktok\.com/t/([\w-]+)", re.IGNORECASE),
-    # URL desktop sans @ : https://www.tiktok.com/video/1234567890
-    re.compile(r"tiktok\.com/video/(\d+)", re.IGNORECASE),
-]
-
-
 # ═══════════════════════════════════════════════════════════════════════════════
 # 🔍 DÉTECTION & EXTRACTION D'URL
 # ═══════════════════════════════════════════════════════════════════════════════
+#
+# Validation par nom d'hôte (utils.tiktok_url) : une URL ne passe pour TikTok
+# que si son hôte est tiktok.com, www., m., vm. ou vt.tiktok.com. Les anciennes
+# regex acceptaient « tiktok.com/t/x » n'importe où dans la chaîne (SSRF).
 
 
 def is_tiktok_url(url: str) -> bool:
-    """Vérifie si une URL est une URL TikTok valide."""
-    if not url:
-        return False
-    url = url.strip()
-    return any(pattern.search(url) for pattern in TIKTOK_PATTERNS)
+    """Vérifie si une URL est une URL TikTok valide (hôte TikTok vérifié)."""
+    return parse_tiktok_url(url) is not None
 
 
 def extract_tiktok_video_id(url: str) -> Optional[str]:
     """
     Extrait l'ID vidéo TikTok d'une URL.
-    Retourne l'ID numérique ou le short code pour les URLs courtes.
+    Retourne l'ID numérique ou le code court pour les liens courts
+    (vm.tiktok.com, vt.tiktok.com, tiktok.com/t/).
     """
-    if not url:
-        return None
-
-    url = url.strip()
-    for pattern in TIKTOK_PATTERNS:
-        match = pattern.search(url)
-        if match:
-            return match.group(1)
-
-    return None
+    ref = parse_tiktok_url(url)
+    return ref.video_id if ref else None
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -238,7 +222,8 @@ async def get_tiktok_video_info(url: str) -> Optional[Dict[str, Any]]:
                 if resp.status_code == 200:
                     data = resp.json()
                     vid = data.get("id", extract_tiktok_video_id(url) or "unknown")
-                    duration = data.get("duration", 0) or 0
+                    # Format unifié Supadata : durée sous media.duration.
+                    duration = int(supadata_media_duration(data) or 0)
                     # 📊 Support both new unified format (author/stats objects)
                     # and legacy flat format (likeCount, viewCount, etc.)
                     author = data.get("author", {})
@@ -278,7 +263,7 @@ async def get_tiktok_video_info(url: str) -> Optional[Dict[str, Any]]:
                         "video_id": str(vid),
                         "title": (data.get("title", "") or "")[:500],
                         "channel": channel_str,
-                        "thumbnail_url": data.get("thumbnail", "") or "",
+                        "thumbnail_url": supadata_thumbnail_url(data),
                         "duration": duration,
                         "upload_date": data.get("uploadDate") or data.get("createdAt"),
                         "description": (data.get("description", "") or "")[:2000],
@@ -307,6 +292,10 @@ async def get_tiktok_video_info(url: str) -> Optional[Dict[str, Any]]:
                     logger.warning(f"[TIKTOK] Supadata metadata error {resp.status_code}")
         except Exception as e:
             logger.warning(f"[TIKTOK] Supadata metadata exception: {e}")
+
+    # 🔒 PUBLIC_DATA_ONLY : yt-dlp = scraping ; repli sur oEmbed (endpoint public officiel).
+    if is_public_data_only():
+        return await _get_info_via_oembed(url)
 
     # ─── yt-dlp (fallback) ─────────────────────────────────────────────────
     # Circuit breaker check
@@ -415,32 +404,78 @@ async def get_tiktok_video_info(url: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+_REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+_MAX_SHORT_URL_HOPS = 4
+
+
 async def _resolve_short_url(url: str) -> Optional[str]:
     """
-    Résout une URL courte TikTok (vm.tiktok.com, tiktok.com/t/)
-    vers l'URL canonique en suivant les redirections.
+    Résout un lien court TikTok (vm.tiktok.com, vt.tiktok.com, tiktok.com/t/)
+    vers l'URL canonique de la vidéo, sans paramètres de suivi.
 
-    Routé via le proxy résidentiel Decodo (`get_proxied_client`) car les
-    short URLs vm.tiktok.com répondent 403/429 sur IP datacenter Hetzner.
-    Audit B5 (Wave 2).
+    Sécurité : les redirections sont suivies une par une et chaque saut doit
+    rester sur un hôte TikTok (utils.tiktok_url). Une URL d'un autre hôte, ou
+    un lien court qui redirige ailleurs, renvoie None sans autre requête.
+    Une URL longue est renvoyée sous sa forme canonique, sans requête réseau.
     """
-    if not any(p in url for p in ["vm.tiktok.com", "/t/", "m.tiktok.com"]):
-        return url  # Déjà une URL longue
-
-    try:
-        resp = await smart_request(
-            "HEAD",
-            url,
-            provider="tiktok_resolve_short",
-            direct_timeout=15.0,
-            follow_redirects=True,
-        )
-        resolved = str(resp.url)
-        logger.info(f"[TIKTOK] Resolved short URL → {resolved}")
-        return resolved
-    except Exception as e:
-        logger.warning(f"[TIKTOK] Short URL resolution failed: {e}")
+    ref = parse_tiktok_url(url)
+    if ref is None:
+        logger.warning("[TIKTOK] Refusing to resolve a URL outside TikTok hosts")
         return None
+    if not ref.is_short:
+        return ref.canonical_url
+
+    current = ref.canonical_url
+    for _ in range(_MAX_SHORT_URL_HOPS):
+        try:
+            resp = await smart_request(
+                "HEAD",
+                current,
+                provider="tiktok_resolve_short",
+                direct_timeout=10.0,
+                follow_redirects=False,
+            )
+        except Exception as e:
+            logger.warning(f"[TIKTOK] Short URL resolution failed: {type(e).__name__}")
+            return None
+        if resp.status_code not in _REDIRECT_STATUSES:
+            logger.info(f"[TIKTOK] Short URL not redirected (HTTP {resp.status_code})")
+            return None
+        location = resp.headers.get("location")
+        if not location:
+            return None
+        next_ref = parse_tiktok_url(urljoin(current, location))
+        if next_ref is None:
+            logger.warning("[TIKTOK] Short URL redirects outside TikTok video pages, stopping")
+            return None
+        if not next_ref.is_short and next_ref.username:
+            logger.info(f"[TIKTOK] Resolved short URL -> video {next_ref.video_id}")
+            return next_ref.canonical_url
+        current = next_ref.canonical_url
+    # Plus de sauts autorisés : on garde la meilleure forme obtenue si ce n'est
+    # plus un lien court (ex. m.tiktok.com/v/<id>.html).
+    last_ref = parse_tiktok_url(current)
+    if last_ref is not None and not last_ref.is_short:
+        return last_ref.canonical_url
+    return None
+
+
+async def resolve_tiktok_url(url: str) -> Optional[TikTokUrl]:
+    """
+    Valide une URL TikTok et résout les liens courts quand c'est possible.
+
+    Retourne la forme canonique (sans query) : l'URL de la vidéo avec son ID
+    numérique si la redirection a pu être suivie, sinon le lien court nettoyé
+    (Supadata sait le résoudre de son côté). None si l'URL n'est pas TikTok.
+    """
+    ref = parse_tiktok_url(url)
+    if ref is None:
+        return None
+    if not ref.is_short:
+        return ref
+    resolved = await _resolve_short_url(ref.canonical_url)
+    resolved_ref = parse_tiktok_url(resolved) if resolved else None
+    return resolved_ref or ref
 
 
 async def _get_info_via_oembed(url: str) -> Optional[Dict[str, Any]]:
@@ -460,14 +495,13 @@ async def _get_info_via_oembed(url: str) -> Optional[Dict[str, Any]]:
         # 2. Extraire le video_id depuis l'URL résolue
         video_id = extract_tiktok_video_id(resolved_url) or extract_tiktok_video_id(url) or "unknown"
 
-        # 3. Appeler l'API oEmbed (proxy Decodo — TikTok 429 IP datacenter)
-        oembed_url = f"https://www.tiktok.com/oembed?url={resolved_url}"
-
+        # 3. Appeler l'API oEmbed officielle (URL encodée en paramètre)
         resp = await smart_request(
             "GET",
-            oembed_url,
+            "https://www.tiktok.com/oembed",
             provider="tiktok_oembed",
             direct_timeout=10.0,
+            params={"url": resolved_url},
         )
         if resp.status_code != 200:
             logger.warning(f"[TIKTOK] oEmbed returned {resp.status_code}")
@@ -511,67 +545,23 @@ async def _get_info_via_oembed(url: str) -> Optional[Dict[str, Any]]:
 async def _get_transcript_supadata_tiktok(
     url: str,
     video_id: str,
+    mode: SupadataMode = "auto",
 ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
     """
-    Récupère le transcript TikTok via l'API unifiée Supadata.
-    Endpoint: GET https://api.supadata.ai/v1/transcript?url=...
-    Supadata gère nativement TikTok (captions + fallback STT côté serveur).
+    Récupère le transcript TikTok via l'API unifiée Supadata (GET /v1/transcript).
+
+    `mode` : "auto" = sous-titres existants, sinon génération IA par Supadata ;
+    "native" = sous-titres existants seulement (Voxtral prend la suite).
+    Supadata renvoie `content` en liste de segments horodatés : l'ancien code
+    appelait `.strip()` dessus, levait une exception et perdait la transcription.
     """
-    api_key = get_supadata_key()
-    if not api_key:
-        logger.info("[TIKTOK] Supadata skipped: no API key")
+    logger.info(f"[TIKTOK] Supadata ({mode}): trying for {video_id}")
+    result = await fetch_supadata_transcript(url, mode=mode)
+    if result is None:
         return None, None, None
-
-    logger.info(f"[TIKTOK] Supadata: trying for {video_id}")
-
-    try:
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.get(
-                "https://api.supadata.ai/v1/transcript",
-                params={"url": url},
-                headers={"x-api-key": api_key},
-            )
-
-            if resp.status_code == 200:
-                data = resp.json()
-
-                # Format: {"content": "...", "lang": "en", ...}
-                content = data.get("content", "")
-                lang = data.get("lang", "fr")
-
-                if content and len(content.strip()) >= 20:
-                    logger.info(f"[TIKTOK] Supadata SUCCESS: {len(content)} chars")
-                    return content.strip(), content.strip(), lang
-
-            elif resp.status_code == 202:
-                # Async job — poll for result
-                job_id = resp.json().get("jobId")
-                if job_id:
-                    logger.info(f"[TIKTOK] Supadata async job: {job_id}")
-                    for _ in range(12):  # 60s max (12 * 5s)
-                        await asyncio.sleep(5)
-                        poll_resp = await client.get(
-                            f"https://api.supadata.ai/v1/transcript/{job_id}",
-                            headers={"x-api-key": api_key},
-                        )
-                        if poll_resp.status_code == 200:
-                            poll_data = poll_resp.json()
-                            content = poll_data.get("content", "")
-                            lang = poll_data.get("lang", "fr")
-                            if content and len(content.strip()) >= 20:
-                                logger.info(f"[TIKTOK] Supadata async SUCCESS: {len(content)} chars")
-                                return content.strip(), content.strip(), lang
-                        elif poll_resp.status_code == 202:
-                            continue  # Still processing
-                        else:
-                            break
-            else:
-                logger.warning(f"[TIKTOK] Supadata error: {resp.status_code}")
-
-    except Exception as e:
-        logger.error(f"[TIKTOK] Supadata exception: {e}")
-
-    return None, None, None
+    simple, timestamped, lang = result
+    logger.info(f"[TIKTOK] Supadata SUCCESS ({mode}): {len(simple)} chars, timestamps={'yes' if timestamped else 'no'}")
+    return simple, timestamped or simple, lang
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -580,13 +570,20 @@ async def _get_transcript_supadata_tiktok(
 
 
 async def get_tiktok_transcript(
-    url: str, video_id: Optional[str] = None
+    url: str,
+    video_id: Optional[str] = None,
+    *,
+    duration: int = 0,
+    user_plan: Optional[str] = None,
 ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
     """
     🆕 v2.1: Pipeline multi-fallback de transcription TikTok.
     + Cache Redis L1 + DB L2 persistent (cross-user).
 
     Phase 0: Cache check (Redis L1 → DB L2)
+    Phase 0.5: Supadata (sous-titres existants)
+    PUBLIC_DATA_ONLY : sans sous-titres → Voxtral sur l'audio, puis IA Supadata
+    (transcripts.voxtral_stt) ; sinon :
     Phase 1: yt-dlp standard → Groq Whisper
     Phase 2: yt-dlp avec headers alternatifs → Groq Whisper
     Phase 3: Retry avec exponential backoff
@@ -595,6 +592,8 @@ async def get_tiktok_transcript(
     Args:
         url: URL TikTok complète
         video_id: ID vidéo (optionnel, pour les logs)
+        duration: durée connue en secondes (0 = inconnue), pour le plafond STT du plan
+        user_plan: plan de l'utilisateur (plafond STT : 20 / 40 / 60 min)
 
     Returns:
         (full_text, timestamped_text, detected_language) ou (None, None, None)
@@ -639,16 +638,38 @@ async def get_tiktok_transcript(
             except Exception as e:
                 logger.warning(f"[TIKTOK] Transcript cache save error for {vid}: {e}")
 
+    # 🎙️ PUBLIC_DATA_ONLY + Voxtral : Supadata ne cherche que les sous-titres
+    # existants (1 crédit) ; sans sous-titres, Voxtral transcrit l'audio au lieu
+    # de la génération IA Supadata (2 crédits/min).
+    no_caption_stt = is_public_data_only() and voxtral_stt_enabled()
+
     # ─── Phase 0.5 : Supadata API (PRIORITAIRE) ──────────────────────────
     logger.info(f"[TIKTOK] Phase 0.5: Supadata API (priority) for {vid}")
     try:
-        supadata_result = await _get_transcript_supadata_tiktok(url, vid)
+        supadata_result = await _get_transcript_supadata_tiktok(url, vid, mode="native" if no_caption_stt else "auto")
         if supadata_result[0]:
             _circuit_breaker.record_success()
             await _cache_result(supadata_result, "tiktok-supadata")
             return supadata_result
     except Exception as e:
         logger.warning(f"[TIKTOK] Supadata failed: {e}")
+
+    # 🔒 PUBLIC_DATA_ONLY : les phases suivantes (yt-dlp, téléchargement direct via
+    # des API tierces, OCR sur la vidéo téléchargée) sont du scraping.
+    # Exception (01/12/2026) : sans sous-titres, l'audio seul est transcrit par
+    # Voxtral, puis par l'IA Supadata en dernier recours (transcripts.voxtral_stt).
+    if is_public_data_only():
+        if no_caption_stt:
+            stt = await transcribe_without_captions(
+                platform="tiktok", video_id=vid, url=url, duration=duration, user_plan=user_plan
+            )
+            if stt is not None:
+                _circuit_breaker.record_success()
+                result = (stt.simple, stt.timestamped, stt.lang)
+                await _cache_result(result, "tiktok-voxtral" if stt.method == VOXTRAL_METHOD else "tiktok-supadata-ai")
+                return result
+        logger.info(f"[TIKTOK] PUBLIC_DATA_ONLY: no transcript for {vid} (no captions, no audio transcription)")
+        return None, None, None
 
     # ─── Phase 1 : yt-dlp standard ────────────────────────────────────────
     audio_data, audio_ext = await _download_with_retry(url, label="phase1-standard")
@@ -1064,10 +1085,15 @@ async def _transcribe_safely(
 def detect_platform(url: str) -> str:
     """
     Détecte la plateforme d'une URL.
-    Retourne "tiktok" ou "youtube" (défaut).
+    Retourne "tiktok", "instagram", "facebook" (hôte vérifié) ou "youtube" (défaut).
     """
     if is_tiktok_url(url):
         return "tiktok"
+    from utils.social_url import parse_social_url
+
+    social = parse_social_url(url)
+    if social is not None:
+        return social.platform
     return "youtube"
 
 
@@ -1286,6 +1312,11 @@ async def get_tiktok_account_context(username: str, limit: int = 50) -> Optional
     normalized_username = _normalize_tiktok_username(username)
     if not normalized_username:
         logger.warning("[TIKTOK] get_tiktok_account_context: empty username")
+        return None
+
+    # 🔒 PUBLIC_DATA_ONLY : yt-dlp et scraping HTML du profil = scraping.
+    if is_public_data_only():
+        logger.info(f"[TIKTOK] PUBLIC_DATA_ONLY: account context disabled (@{normalized_username})")
         return None
 
     safe_limit = max(1, min(limit, 200))  # bornes raisonnables

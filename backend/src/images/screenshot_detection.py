@@ -933,6 +933,11 @@ def _convert_messages_to_anthropic(messages: list) -> list:
 
 async def _ytdlp_search(query: str, search_prefix: str = "ytsearch5") -> Optional[str]:
     """Search YouTube via yt-dlp ytsearch."""
+    from core.config import is_public_data_only
+
+    if is_public_data_only():
+        # 🔒 PUBLIC_DATA_ONLY : yt-dlp search = scraping ; l'appelant passe à Brave (API officielle).
+        return None
     import json as json_module
 
     cmd = [
@@ -974,6 +979,11 @@ async def _ytdlp_search(query: str, search_prefix: str = "ytsearch5") -> Optiona
 
 async def _ytdlp_search_tiktok(query: str) -> Optional[str]:
     """Search TikTok via yt-dlp."""
+    from core.config import is_public_data_only
+
+    if is_public_data_only():
+        # 🔒 PUBLIC_DATA_ONLY : yt-dlp search = scraping ; l'appelant passe à Brave (API officielle).
+        return None
     import json as json_module
 
     cmd = [

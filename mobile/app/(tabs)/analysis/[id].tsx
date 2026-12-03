@@ -1,38 +1,47 @@
-import React, { useCallback, useRef, useState } from "react";
-import { View, Text, Pressable, StatusBar, StyleSheet } from "react-native";
+import React, { useCallback, useMemo, useRef, useState } from "react";
+import {
+  View,
+  Text,
+  Pressable,
+  StatusBar,
+  StyleSheet,
+  Alert,
+} from "react-native";
 import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTabBarFootprint } from "@/hooks/useTabBarFootprint";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import PagerView from "react-native-pager-view";
+import { useQuery } from "@tanstack/react-query";
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
   withSpring,
 } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
+import { AppHeader, HeaderIconButton } from "@/components/navigation/AppHeader";
 import { useTheme } from "@/contexts/ThemeContext";
 import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize } from "@/theme/typography";
 import { palette } from "@/theme/colors";
 import { springs } from "@/theme/animations";
-import { videoApi, historyApi } from "@/services/api";
-import { resetCircuitBreaker } from "@/services/RetryService";
+import { videoApi } from "@/services/api";
 import { OfflineCache, CachePriority } from "@/services/OfflineCache";
 import { useIsOffline } from "@/hooks/useNetworkStatus";
-import { useAnalysisStore } from "@/stores/analysisStore";
+import { useAnalysisTasksStore, selectTask } from "@/stores/analysisTasksStore";
+import {
+  useAnalysisExtrasStore,
+  selectExtras,
+} from "@/stores/analysisExtrasStore";
+import { useLaunchAnalysis } from "@/hooks/useLaunchAnalysis";
 import { useTabBarStore } from "@/stores/tabBarStore";
 import type { AnalysisSummary } from "@/types";
 import { AnalysisSkeleton } from "@/components/ui/SkeletonLoader";
 import { VideoPlayer } from "@/components/analysis/VideoPlayer";
+import { ExternalVideoLink } from "@/components/analysis/ExternalVideoLink";
 import { StreamingOverlay } from "@/components/analysis/StreamingOverlay";
 import { AnalysisContentDisplay } from "@/components/analysis/AnalysisContentDisplay";
 import { ActionBar } from "@/components/analysis/ActionBar";
-import { ConversationScreen } from "@/components/conversation";
+import { AskBar, ASK_BAR_HEIGHT } from "@/components/analysis/AskBar";
 import { DoodleBackground } from "@/components/ui/DoodleBackground";
-import { VoiceButton } from "@/components/voice/VoiceButton";
-import { TutorButton } from "@/components/tutor/TutorButton";
-import { TutorBottomSheet } from "@/components/tutor/TutorBottomSheet";
 import { ExportMenu } from "@/components/export";
 import { AcademicSourcesSection } from "@/components/academic";
 import { FactCheckButton } from "@/components/factcheck";
@@ -52,7 +61,8 @@ import {
 import { SearchBar as IntraSearchBar } from "@/components/search/SearchBar";
 import type { WithinMatchItem } from "@/services/api";
 
-const TAB_LABELS = ["Résumé", "Sources", "Visuel", "Chat"] as const;
+// Le chat vit dans la route /conversation (barre « Pose une question »).
+const TAB_LABELS = ["Résumé", "Sources", "Visuel"] as const;
 const TAB_COUNT = TAB_LABELS.length;
 
 // Sub-composant : contrôle l'ouverture du PassageActionSheet quand
@@ -120,27 +130,28 @@ function AnalysisDetailScreenInner() {
     highlight?: string;
   }>();
   const router = useRouter();
-  const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
   const tabBarFootprint = useTabBarFootprint();
   const { colors, isDark } = useTheme();
-  const store = useAnalysisStore();
+  // `id` est soit un task_id (analyse lancée depuis l'app, suivie par
+  // AnalysisTaskRunner), soit un summary_id (bibliothèque, notification…).
+  const task = useAnalysisTasksStore(
+    useCallback((state) => selectTask(state, id), [id]),
+  );
+  const setViewing = useAnalysisTasksStore((s) => s.setViewing);
+  const markSeen = useAnalysisTasksStore((s) => s.markSeen);
+  const removeTask = useAnalysisTasksStore((s) => s.removeTask);
+  const launchAnalysis = useLaunchAnalysis();
   const isOffline = useIsOffline();
 
-  const pagerRef = useRef<PagerView>(null);
-  const initialTabIndex = Number(initialTab ?? "0");
-
-  // Track whether we started from a new analysis (id = task_id) or library (id = summary_id).
-  // Refs are stable and evaluated once on mount — store.status is 'processing'/'pending' only
-  // when the user just submitted a new analysis.
-  const startedStreaming = useRef(
-    store.status === "processing" || store.status === "pending",
+  const initialTabIndex = Math.min(
+    Math.max(Number(initialTab ?? "0") || 0, 0),
+    TAB_COUNT - 1,
   );
+
   const [activeTab, setActiveTab] = useState(initialTabIndex);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [isVoiceVisible, setIsVoiceVisible] = useState(false);
   const [isExportVisible, setIsExportVisible] = useState(false);
-  const [isTutorVisible, setIsTutorVisible] = useState(false);
   const [searchBarVisible, setSearchBarVisible] = useState(Boolean(q));
   const [tabBarWidth, setTabBarWidth] = useState(0);
   const scrollY = useSharedValue(0);
@@ -148,47 +159,54 @@ function AnalysisDetailScreenInner() {
   const { plan } = usePlan();
   const { language } = useLanguage();
 
-  // Sync PagerView to initialTab (only on mount)
-  React.useEffect(() => {
-    if (initialTabIndex > 0) {
-      pagerRef.current?.setPage(initialTabIndex);
-      tabIndicatorX.value = initialTabIndex;
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const [resolvedSummaryId, setResolvedSummaryId] = useState<string | null>(
-    null,
+  // Overlay de progression : visible pendant l'analyse, puis le temps de
+  // l'animation de fin. Une analyse déjà terminée à l'ouverture s'affiche
+  // directement.
+  const [overlayDone, setOverlayDone] = useState(
+    () => task?.status === "completed",
   );
-  const [summaryNotFound, setSummaryNotFound] = useState(false);
-
-  // Reset local state when the route param `id` changes (navigating to a different analysis).
-  // Without this, resolvedSummaryId from the previous analysis persists and effectiveId
-  // keeps pointing to the old summary → user is "stuck" on the previous analysis.
   const prevIdRef = useRef(id);
   React.useEffect(() => {
     if (id !== prevIdRef.current) {
       prevIdRef.current = id;
-      setResolvedSummaryId(null);
+      setOverlayDone(
+        selectTask(useAnalysisTasksStore.getState(), id)?.status ===
+          "completed",
+      );
       setIsFullscreen(false);
-      startedStreaming.current =
-        store.status === "processing" || store.status === "pending";
     }
-  }, [id, store.status]);
+  }, [id]);
 
-  // If we started from a new analysis (task_id navigation), NEVER use id directly
-  // as summary_id — wait until resolvedSummaryId is set by handleStreamingComplete.
-  // If we came from the library (id = summary_id), use id directly.
-  const effectiveId =
-    resolvedSummaryId ?? (!startedStreaming.current ? id : null);
+  const isProcessing = task?.status === "running";
+  const effectiveId = task
+    ? task.status === "completed"
+      ? (task.summaryId ?? null)
+      : null
+    : (id ?? null);
+  const showStreamingOverlay =
+    !!task &&
+    (task.status === "running" ||
+      task.status === "failed" ||
+      (task.status === "completed" && !overlayDone));
+  // Terminée sans summary_id retrouvé (rare) : l'analyse est dans la bibliothèque.
+  const summaryNotFound = task?.status === "completed" && !task.summaryId;
+  const canFetchSummary = !!effectiveId;
+  // Options supplémentaires choisies au lancement (onglet Sources).
+  const extras = useAnalysisExtrasStore(
+    useCallback((state) => selectExtras(state, effectiveId), [effectiveId]),
+  );
 
-  const isProcessing =
-    store.status === "processing" || store.status === "pending";
-  const isStreaming = store.status === "streaming";
-  // En mode "failed", on garde l'overlay visible pour ne pas déclencher le query avec le task_id
-  const showStreamingOverlay = isProcessing || store.status === "failed";
-  const canFetchSummary =
-    !!effectiveId && !isProcessing && store.status !== "failed";
+  // Pas de toast « Analyse prête » pour l'analyse affichée ; ouverte = vue.
+  useFocusEffect(
+    useCallback(() => {
+      if (!id) return undefined;
+      setViewing(id);
+      return () => setViewing(null);
+    }, [id, setViewing]),
+  );
+  React.useEffect(() => {
+    if (task?.status === "completed" && id) markSeen(id);
+  }, [task?.status, id, markSeen]);
 
   const {
     data: summary,
@@ -232,52 +250,41 @@ function AnalysisDetailScreenInner() {
   });
 
   const [isFavorite, setIsFavorite] = useState(summary?.isFavorite ?? false);
-  // Mode conversation = quel mode initial pour ConversationScreen quand on ouvre
-  // depuis le bouton voice (FAB). 'call' déclenche auto-start mic. 'chat' = mic gris.
-  const [conversationInitialMode, setConversationInitialMode] = useState<
-    "chat" | "call"
-  >("call");
 
   React.useEffect(() => {
     if (summary) setIsFavorite(summary.isFavorite);
   }, [summary]);
 
   const handleBack = useCallback(() => {
-    store.resetAnalysis();
     if (backTo === "library") {
       router.replace("/(tabs)/library");
-    } else if (backTo === "study") {
-      router.replace("/(tabs)/study");
+    } else if (backTo === "tutor") {
+      router.replace("/(tabs)/tutor");
     } else if (backTo === "home") {
       router.replace("/(tabs)");
     } else {
       router.back();
     }
-  }, [router, store, backTo]);
+  }, [router, backTo]);
 
   /** Lance une nouvelle analyse depuis l'accueil */
   const handleNewAnalysis = useCallback(() => {
-    store.resetAnalysis();
     router.replace("/(tabs)");
-  }, [router, store]);
+  }, [router]);
 
   const handleTabPress = useCallback(
     (index: number) => {
       setActiveTab(index);
-      pagerRef.current?.setPage(index);
       tabIndicatorX.value = withSpring(index, springs.slide);
     },
     [tabIndicatorX],
   );
 
-  const handlePageSelected = useCallback(
-    (e: { nativeEvent: { position: number } }) => {
-      const pos = e.nativeEvent.position;
-      setActiveTab(pos);
-      tabIndicatorX.value = withSpring(pos, springs.slide);
-    },
-    [tabIndicatorX],
-  );
+  /** Quitter l'écran : l'analyse continue (suivi global + push à la fin). */
+  const handleBackground = useCallback(() => {
+    if (router.canGoBack()) router.back();
+    else router.replace("/(tabs)");
+  }, [router]);
 
   const handleCancelAnalysis = useCallback(async () => {
     // Notify backend to stop processing
@@ -287,53 +294,36 @@ function AnalysisDetailScreenInner() {
       } catch (err) {
         if (__DEV__) console.warn("[CANCEL] Error cancelling task:", err);
       }
+      removeTask(id);
     }
-    store.resetAnalysis();
-    router.back();
-  }, [store, router, id]);
+    handleBackground();
+  }, [removeTask, handleBackground, id]);
 
-  const handleStreamingComplete = useCallback(
-    async (summaryId?: string) => {
-      // Normalize: backend may send integer (number) or string
-      const sid =
-        summaryId != null && summaryId !== "" ? String(summaryId) : null;
+  /** Relance l'analyse après un échec (nouvelle tâche, même vidéo). */
+  const handleRetryAnalysis = useCallback(async () => {
+    if (!task) return;
+    try {
+      const newTaskId = await launchAnalysis({
+        url: task.url,
+        platform: task.platform,
+        thumbnail: task.thumbnail,
+      });
+      removeTask(task.taskId);
+      router.replace({
+        pathname: "/(tabs)/analysis/[id]",
+        params: { id: newTaskId },
+      });
+    } catch (err) {
+      Alert.alert(
+        "L'analyse n'a pas démarré",
+        err instanceof Error ? err.message : "Réessaie dans un instant.",
+      );
+    }
+  }, [task, launchAnalysis, removeTask, router]);
 
-      if (sid) {
-        // Reset circuit breaker for this endpoint — previous failed attempts (if any)
-        // during analysis must not block the first legitimate fetch.
-        resetCircuitBreaker(`/api/videos/summary/${sid}`);
-        setResolvedSummaryId(sid);
-        store.resetAnalysis();
-        queryClient.invalidateQueries({ queryKey: ["summary"] });
-      } else {
-        // Backend did not return summary_id (edge case) — poll history to find latest.
-        // Reset store first so the overlay closes, then resolve the id.
-        store.resetAnalysis();
-        let foundId: string | null = null;
-        for (let attempt = 0; attempt < 4; attempt++) {
-          await new Promise<void>((r) => setTimeout(r, 1500 * (attempt + 1)));
-          try {
-            const hist = await historyApi.getHistory(1, 1);
-            const latestId = hist.items[0]?.id;
-            if (latestId) {
-              foundId = latestId;
-              break;
-            }
-          } catch {
-            /* silent — retry */
-          }
-        }
-        if (foundId) {
-          resetCircuitBreaker(`/api/videos/summary/${foundId}`);
-          setResolvedSummaryId(foundId);
-        } else {
-          setSummaryNotFound(true);
-        }
-        queryClient.invalidateQueries({ queryKey: ["summary"] });
-      }
-    },
-    [store, queryClient],
-  );
+  const handleOverlayComplete = useCallback(() => {
+    setOverlayDone(true);
+  }, []);
 
   const handleToggleFullscreen = useCallback(() => {
     setIsFullscreen((prev) => !prev);
@@ -350,21 +340,6 @@ function AnalysisDetailScreenInner() {
       return () => setTabBarHidden(false);
     }, [isFullscreen, setTabBarHidden]),
   );
-
-  // Sync PagerView page after fullscreen toggle — the conditional rendering
-  // (`!isFullscreen && Pager` vs `isFullscreen && Pager`) causes React to
-  // unmount/remount the PagerView, which resets to initialPage=0.
-  // This effect restores the correct tab position after the remount.
-  React.useEffect(() => {
-    if (activeTab > 0) {
-      // Small delay to ensure PagerView is mounted before calling setPage
-      const timer = setTimeout(() => {
-        pagerRef.current?.setPage(activeTab);
-      }, 50);
-      return () => clearTimeout(timer);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isFullscreen]);
 
   const tabWidth = tabBarWidth > 0 ? tabBarWidth / TAB_COUNT : 0;
   const tabIndicatorStyle = useAnimatedStyle(() => ({
@@ -427,156 +402,129 @@ function AnalysisDetailScreenInner() {
     </View>
   );
 
-  const effectiveSummaryIdStr = resolvedSummaryId || (id as string) || "";
+  const effectiveSummaryIdStr = effectiveId ?? "";
   const canExport = !!summary && !isProcessing;
   const sourcesEnabled = !!summary && !!effectiveSummaryIdStr;
 
-  /** PagerView — instance unique, toujours dans le flow normal */
-  const Pager = (
-    <PagerView
-      ref={pagerRef}
-      style={styles.pager}
-      initialPage={0}
-      onPageSelected={handlePageSelected}
-    >
-      <View key="summary" style={styles.page}>
-        <AnalysisContentDisplay
-          content={summary?.content}
-          isStreaming={isStreaming}
-          streamingText={store.streamingText}
-          isLoading={isLoading && canFetchSummary}
-          error={error && !isProcessing ? "Erreur de chargement" : null}
-          onRetry={() => refetch()}
-          // Le container parent réserve déjà la footprint TabBar — le scroll
-          // du content peut donc se contenter d'une marge respiration.
-          bottomPadding={isFullscreen ? insets.bottom + sp.lg : sp["2xl"]}
-          // 💬 Verdict communauté (Sprint Comments PR3 mobile) +
-          // 🔗 Sources externes citées (PR4 mobile).
-          // Spec : docs/superpowers/specs/2026-05-17-comments-community-take.md §7.2
-          //        docs/superpowers/specs/2026-05-17-pages-externes-citees.md §9
-          // Rendu dans le scrollable du résumé pour bénéficier du même scroll.
-          footer={
-            <>
-              <CommunityTakeSection
-                take={
-                  (summary as { community_analysis?: CommunityTake | null } | undefined)
-                    ?.community_analysis ?? null
-                }
-                language={(language as "fr" | "en") || "fr"}
-                onUpgradeClick={() => router.push("/(tabs)/subscription")}
-              />
-              <ExternalSourcesSection
-                data={
-                  (summary as { external_pages?: ExternalPagesData | null } | undefined)
-                    ?.external_pages ?? null
-                }
-                language={(language as "fr" | "en") || "fr"}
-                onUpgradeClick={() => router.push("/(tabs)/subscription")}
-              />
-            </>
-          }
+  /**
+   * Pages : seule la page active est montée. Le PagerView montait les
+   * 4 pages d'un coup et volait les glissements verticaux (Android).
+   * Rendu au même endroit en mode normal et plein écran : basculer en plein
+   * écran ne remonte plus toute l'analyse.
+   */
+  // Props stables pour le document mémorisé (AnalysisContentDisplay) : un
+  // `footer` ou un `onRetry` recréés à chaque rendu le redessinaient en entier.
+  const handleRetryFetch = useCallback(() => {
+    refetch();
+  }, [refetch]);
+  const openSubscription = useCallback(() => {
+    router.push("/(tabs)/subscription");
+  }, [router]);
+  const communityTake =
+    (summary as { community_analysis?: CommunityTake | null } | undefined)
+      ?.community_analysis ?? null;
+  const externalPages =
+    (summary as { external_pages?: ExternalPagesData | null } | undefined)
+      ?.external_pages ?? null;
+  const contentLanguage = (language as "fr" | "en") || "fr";
+  // 💬 Verdict communauté + 🔗 Sources externes citées, dans le scroll du résumé.
+  // Spec : docs/superpowers/specs/2026-05-17-comments-community-take.md §7.2
+  //        docs/superpowers/specs/2026-05-17-pages-externes-citees.md §9
+  const summaryFooter = useMemo(
+    () => (
+      <>
+        <CommunityTakeSection
+          take={communityTake}
+          language={contentLanguage}
+          onUpgradeClick={openSubscription}
         />
-      </View>
-      <View key="sources" style={styles.page}>
-        {sourcesEnabled ? (
-          <Animated.ScrollView
-            contentContainerStyle={styles.sourcesScrollContent}
-            showsVerticalScrollIndicator={false}
-          >
-            <View style={styles.sourcesHeader}>
-              <FactCheckButton
-                summaryId={effectiveSummaryIdStr}
-                disabled={isOffline}
-              />
-            </View>
-            <WebEnrichment
-              summaryId={effectiveSummaryIdStr}
-              disabled={isOffline}
-            />
-            <AcademicSourcesSection
-              summaryId={effectiveSummaryIdStr}
-              userPlan={plan}
-              onUpgrade={() => router.push("/(tabs)/subscription")}
-            />
-          </Animated.ScrollView>
-        ) : (
-          <View style={styles.sourcesEmpty}>
-            <Ionicons
-              name="library-outline"
-              size={48}
-              color={colors.textTertiary}
-            />
-            <Text
-              style={[styles.sourcesEmptyText, { color: colors.textSecondary }]}
-            >
-              Sources disponibles après l'analyse
-            </Text>
-          </View>
-        )}
-      </View>
-      <View key="visual" style={styles.page}>
-        <VisualTab
-          visualAnalysis={
-            (summary as { visual_analysis?: VisualAnalysis | null } | undefined)
-              ?.visual_analysis ?? null
-          }
-          bottomPadding={isFullscreen ? insets.bottom + sp.lg : sp["2xl"]}
+        <ExternalSourcesSection
+          data={externalPages}
+          language={contentLanguage}
+          onUpgradeClick={openSubscription}
         />
-      </View>
-      <View key="chat" style={[styles.page, styles.chatPlaceholder]}>
-        <Ionicons
-          name="chatbubbles-outline"
-          size={48}
-          color={colors.textTertiary}
-        />
-        <Text
-          style={[styles.chatPlaceholderTitle, { color: colors.textPrimary }]}
-        >
-          Conversations dans le Hub
-        </Text>
-        <Text
-          style={[styles.chatPlaceholderText, { color: colors.textTertiary }]}
-        >
-          Le chat avec cette vidéo se passe maintenant dans l'onglet Hub.
-        </Text>
-        <Pressable
-          style={[
-            styles.chatPlaceholderBtn,
-            { backgroundColor: palette.indigo },
-          ]}
-          onPress={() => {
-            router.push({
-              pathname: "/(tabs)/hub",
-              params: {
-                summaryId: String(resolvedSummaryId || id),
-                initialMode: "chat",
-              },
-            } as any);
-          }}
-          accessibilityLabel="Continuer la conversation dans le Hub"
-          accessibilityRole="button"
-        >
-          <Text style={styles.chatPlaceholderBtnText}>
-            Continuer dans le Hub
-          </Text>
-          <Ionicons name="arrow-forward" size={18} color="#fff" />
-        </Pressable>
-      </View>
-    </PagerView>
+      </>
+    ),
+    [communityTake, externalPages, contentLanguage, openSubscription],
   );
 
-  const BackHeader = (
-    <View style={[styles.header, { paddingTop: insets.top + sp.sm }]}>
-      <Pressable
-        onPress={handleBack}
-        style={styles.iconButton}
-        accessibilityLabel="Retour"
-        accessibilityRole="button"
-      >
-        <Ionicons name="arrow-back" size={24} color={colors.textPrimary} />
-      </Pressable>
+  const Pages = (
+    <View style={styles.pages}>
+      {activeTab === 0 ? (
+        <View style={styles.page}>
+          <AnalysisContentDisplay
+            content={summary?.content}
+            isLoading={isLoading && canFetchSummary}
+            error={error && !isProcessing ? "Erreur de chargement" : null}
+            onRetry={handleRetryFetch}
+            // Le container parent réserve déjà la footprint TabBar — le scroll
+            // du content peut donc se contenter d'une marge respiration.
+            bottomPadding={isFullscreen ? insets.bottom + sp.lg : sp["2xl"]}
+            footer={summaryFooter}
+          />
+        </View>
+      ) : activeTab === 1 ? (
+        <View style={styles.page}>
+          {sourcesEnabled ? (
+            <Animated.ScrollView
+              contentContainerStyle={styles.sourcesScrollContent}
+              showsVerticalScrollIndicator={false}
+            >
+              <View style={styles.sourcesHeader}>
+                <FactCheckButton
+                  summaryId={effectiveSummaryIdStr}
+                  disabled={isOffline}
+                  prefetch={!!extras?.factCheck}
+                />
+              </View>
+              <WebEnrichment
+                summaryId={effectiveSummaryIdStr}
+                disabled={isOffline}
+                prefetch={!!extras?.webEnrich}
+              />
+              <AcademicSourcesSection
+                summaryId={effectiveSummaryIdStr}
+                userPlan={plan}
+                onUpgrade={openSubscription}
+                autoSearch={!!extras?.academic}
+              />
+            </Animated.ScrollView>
+          ) : (
+            <View style={styles.sourcesEmpty}>
+              <Ionicons
+                name="library-outline"
+                size={48}
+                color={colors.textTertiary}
+              />
+              <Text
+                style={[
+                  styles.sourcesEmptyText,
+                  { color: colors.textSecondary },
+                ]}
+              >
+                Sources disponibles après l'analyse
+              </Text>
+            </View>
+          )}
+        </View>
+      ) : (
+        <View style={styles.page}>
+          <VisualTab
+            visualAnalysis={
+              (
+                summary as
+                  | { visual_analysis?: VisualAnalysis | null }
+                  | undefined
+              )?.visual_analysis ?? null
+            }
+            bottomPadding={isFullscreen ? insets.bottom + sp.lg : sp["2xl"]}
+          />
+        </View>
+      )}
     </View>
   );
+
+  const BackHeader = <AppHeader showBack onBack={handleBack} title="Analyse" />;
 
   // Loading state
   if (isLoading && !isProcessing) {
@@ -621,7 +569,7 @@ function AnalysisDetailScreenInner() {
   }
 
   // Error state
-  if (error && !isProcessing && store.status !== "failed" && !summary) {
+  if (error && !task && !summary) {
     const isOfflineNoCache =
       isOffline || (error as Error)?.message === "OFFLINE_NO_CACHE";
     return (
@@ -711,85 +659,55 @@ function AnalysisDetailScreenInner() {
         <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
 
         {/* Streaming Overlay */}
-        {showStreamingOverlay && id && (
+        {showStreamingOverlay && task && (
           <StreamingOverlay
-            taskId={id}
+            progress={task.progress}
+            status={task.status}
+            errorMessage={task.error}
+            onComplete={handleOverlayComplete}
+            onBackground={handleBackground}
             onCancel={handleCancelAnalysis}
-            onComplete={handleStreamingComplete}
+            onRetry={handleRetryAnalysis}
+            bottomInset={tabBarFootprint}
           />
         )}
 
-        {/* ── MODE NORMAL ─────────────────────────────────── */}
-
-        {/* Header normal — masqué en fullscreen */}
-        {!isFullscreen && (
-          <View style={[styles.header, { paddingTop: insets.top + sp.sm }]}>
-            <Pressable
-              onPress={handleBack}
-              style={styles.iconButton}
-              accessibilityLabel="Retour"
-              accessibilityRole="button"
-            >
-              <Ionicons
-                name="arrow-back"
-                size={24}
-                color={colors.textPrimary}
-              />
-            </Pressable>
-            <Text
-              style={[styles.headerTitle, { color: colors.textPrimary }]}
-              numberOfLines={1}
-            >
-              {summary?.title || "Analyse"}
-            </Text>
-            {/* Bouton loupe — recherche intra-analyse (Semantic Search V1) */}
-            <Pressable
-              onPress={() => setSearchBarVisible((v) => !v)}
-              style={styles.iconButton}
-              accessibilityLabel={
-                searchBarVisible
-                  ? "Fermer la recherche"
-                  : "Rechercher dans cette analyse"
-              }
-              accessibilityRole="button"
-              hitSlop={8}
-            >
-              <Ionicons
-                name={searchBarVisible ? "close" : "search"}
-                size={22}
-                color={colors.textTertiary}
-              />
-            </Pressable>
-            {/* Bouton export */}
-            {canExport && (
-              <Pressable
-                onPress={() => setIsExportVisible(true)}
-                style={styles.iconButton}
-                accessibilityLabel="Exporter l'analyse"
-                accessibilityRole="button"
-              >
-                <Ionicons
-                  name="share-outline"
-                  size={22}
-                  color={colors.textTertiary}
+        {/* ── En-tête : logo DeepSight (accueil), retour, actions ──
+            Même élément en mode normal et plein écran : basculer ne remonte
+            pas le reste de l'écran. */}
+        <AppHeader
+          showBack
+          onBack={handleBack}
+          title={summary?.title || "Analyse"}
+          right={
+            isFullscreen ? undefined : (
+              <>
+                {/* Recherche intra-analyse (Semantic Search V1) */}
+                <HeaderIconButton
+                  icon={searchBarVisible ? "close" : "search"}
+                  onPress={() => setSearchBarVisible((v) => !v)}
+                  accessibilityLabel={
+                    searchBarVisible
+                      ? "Fermer la recherche"
+                      : "Rechercher dans cette analyse"
+                  }
                 />
-              </Pressable>
-            )}
-            {/* Bouton nouvelle analyse */}
-            <Pressable
-              onPress={handleNewAnalysis}
-              style={styles.iconButton}
-              accessibilityLabel="Nouvelle analyse"
-              accessibilityRole="button"
-            >
-              <Ionicons
-                name="add-circle-outline"
-                size={24}
-                color={colors.textTertiary}
-              />
-            </Pressable>
-          </View>
-        )}
+                {canExport ? (
+                  <HeaderIconButton
+                    icon="share-outline"
+                    onPress={() => setIsExportVisible(true)}
+                    accessibilityLabel="Exporter l'analyse"
+                  />
+                ) : null}
+                <HeaderIconButton
+                  icon="add-circle-outline"
+                  onPress={handleNewAnalysis}
+                  accessibilityLabel="Nouvelle analyse"
+                />
+              </>
+            )
+          }
+        />
 
         {/* Search bar intra-analyse — visible quand searchBarVisible=true */}
         {!isFullscreen && searchBarVisible && <IntraAnalysisSearchInput />}
@@ -798,30 +716,36 @@ function AnalysisDetailScreenInner() {
           NB: la condition de visibilité (videoId valide, plateforme connue,
           thumbnail TikTok dispo) est gérée DANS VideoPlayer pour garantir un
           rendu null systématique si le contenu n'est pas affichable. */}
-        {!isFullscreen && summary && (
-          <VideoPlayer
-            videoId={summary.videoId}
-            title={summary.title}
-            scrollY={scrollY}
-            platform={summary.platform}
-            thumbnail={summary.thumbnail}
-          />
-        )}
-
-        {/* Tab bar — masqué en fullscreen */}
-        {!isFullscreen && TabBar}
-
-        {/* PagerView normal — masqué en fullscreen */}
-        {!isFullscreen && Pager}
-
-        {/* Action Bar — masquée en fullscreen */}
-        {!isFullscreen && summary && (
-          <View>
-            <TutorButton
-              onPress={() => setIsTutorVisible(true)}
-              disabled={!summary.title}
-              style={styles.tutorButtonInline}
+        {!isFullscreen && summary ? (
+          summary.platform === "instagram" ||
+          summary.platform === "facebook" ? (
+            // Pas de lecteur intégré pour Meta : lien vers la vidéo d'origine.
+            summary.video_url ? (
+              <ExternalVideoLink
+                platform={summary.platform}
+                url={summary.video_url}
+              />
+            ) : null
+          ) : (
+            <VideoPlayer
+              videoId={summary.videoId}
+              title={summary.title}
+              scrollY={scrollY}
+              platform={summary.platform}
+              thumbnail={summary.thumbnail}
             />
+          )
+        ) : null}
+
+        {TabBar}
+
+        {Pages}
+
+        {/* Actions + question — masquées en plein écran. Pas de repli au
+            scroll : redimensionner des vues autour du texte pendant le
+            défilement bloquait le doigt (iOS compense le déplacement). */}
+        {!isFullscreen && summary ? (
+          <View>
             <ActionBar
               summaryId={summary.id}
               title={summary.title}
@@ -829,20 +753,9 @@ function AnalysisDetailScreenInner() {
               isFavorite={isFavorite}
               onFavoriteChange={setIsFavorite}
             />
+            <AskBar summaryId={summary.id} videoTitle={summary.title} />
           </View>
-        )}
-
-        {/* Tuteur V2 mobile lite — bottom-sheet text-only sur le concept de l'analyse */}
-        {summary && (
-          <TutorBottomSheet
-            isOpen={isTutorVisible}
-            onClose={() => setIsTutorVisible(false)}
-            conceptTerm={summary.title ?? null}
-            conceptDef={summary.title ?? null}
-            summaryId={Number(summary.id)}
-            sourceVideoTitle={summary.title ?? undefined}
-          />
-        )}
+        ) : null}
 
         {/* Export Menu */}
         {summary && (
@@ -854,105 +767,18 @@ function AnalysisDetailScreenInner() {
           />
         )}
 
-        {/* Voice Chat — bouton FAB ouvre ConversationScreen en mode 'call' */}
-        {summary && (
-          <>
-            <VoiceButton
-              summaryId={id as string}
-              videoTitle={summary.title || "Vidéo"}
-              onSessionStart={() => {
-                setConversationInitialMode("call");
-                setIsVoiceVisible(true);
-              }}
-            />
-            <ConversationScreen
-              visible={isVoiceVisible}
-              summaryId={summary.id}
-              initialMode={conversationInitialMode}
-              videoTitle={summary.title || "Vidéo"}
-              channelName={summary.channel}
-              platform={
-                (summary.platform === "tiktok" ? "tiktok" : "youtube") as
-                  | "youtube"
-                  | "tiktok"
-              }
-              initialFavorite={summary.isFavorite}
-              onClose={() => setIsVoiceVisible(false)}
-            />
-          </>
-        )}
-
-        {/* ── MODE FULLSCREEN ──────────────────────────────── */}
-        {/* paddingBottom du container est 0 → l'overlay couvre l'écran entier.
-          La TabBar globale est cachée via tabBarStore (cf. useEffect ci-dessus)
-          donc on n'a plus besoin de réserver TAB_BAR_HEIGHT — seul le safe area
-          bottom suffit. */}
-        {isFullscreen && (
-          <View
-            style={[
-              styles.fullscreenOverlay,
-              {
-                backgroundColor: colors.bgPrimary,
-                paddingTop: insets.top,
-                paddingBottom: insets.bottom,
-              },
-            ]}
-          >
-            {/* Header compact fullscreen */}
-            <View style={styles.fullscreenHeader}>
-              <Pressable
-                onPress={handleBack}
-                style={styles.iconButton}
-                accessibilityLabel="Retour"
-                accessibilityRole="button"
-              >
-                <Ionicons
-                  name="arrow-back"
-                  size={24}
-                  color={colors.textPrimary}
-                />
-              </Pressable>
-              <Text
-                style={[styles.headerTitle, { color: colors.textPrimary }]}
-                numberOfLines={1}
-              >
-                {summary?.title || "Analyse"}
-              </Text>
-              <Pressable
-                onPress={handleToggleFullscreen}
-                style={styles.iconButton}
-                accessibilityLabel="Quitter le plein écran"
-                accessibilityRole="button"
-              >
-                <Ionicons
-                  name="contract-outline"
-                  size={22}
-                  color={colors.textPrimary}
-                />
-              </Pressable>
-            </View>
-
-            {/* Tab bar en fullscreen */}
-            {TabBar}
-
-            {/* PagerView plein écran — instance distincte mais même comportement */}
-            {Pager}
-          </View>
-        )}
-
         {/* ── Semantic Search V1 — overlays intra-analyse ─────────────── */}
         {!isFullscreen && (
           <>
             {/*
-            Stack vertical : la nav bar se positionne AU-DESSUS du `VoiceButton`
-            (rendu uniquement quand `summary` existe). Sinon (fallback pré-summary),
-            offset court près de la tab bar. Décision arbitrée 2026-05-04 :
-            VoiceButton à `tabBarFootprint + 88`, hauteur 64, gap stack 12 →
-            nav bar à `tabBarFootprint + 88 + 64 + 12 = tabBarFootprint + 164`.
+            La nav bar des passages se place au-dessus des barres du bas
+            (actions ~64 + question) quand l'analyse est affichée.
           */}
             <HighlightNavigationBar
               bottomOffset={
-                summary ? tabBarFootprint + 164 : tabBarFootprint + 20
+                summary
+                  ? tabBarFootprint + 64 + ASK_BAR_HEIGHT + sp.md
+                  : tabBarFootprint + 20
               }
             />
             <HighlightActionSheetController
@@ -977,10 +803,6 @@ export default function AnalysisDetailScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  tutorButtonInline: {
-    marginHorizontal: sp.lg,
-    marginBottom: sp.sm,
-  },
   // Headers
   header: {
     flexDirection: "row",
@@ -1027,8 +849,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  // Pager
-  pager: { flex: 1 },
+  // Pages
+  pages: { flex: 1 },
   page: { flex: 1, paddingTop: sp.md },
   // Sources tab
   sourcesScrollContent: {
@@ -1052,22 +874,11 @@ const styles = StyleSheet.create({
     fontSize: fontSize.base,
     textAlign: "center",
   },
-  // Fullscreen overlay — position absolute avec bottom: 0
-  // Le container parent a paddingBottom=0 en fullscreen → cet overlay couvre tout l'écran
-  fullscreenOverlay: {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    zIndex: 50,
-  },
   fullscreenHeader: {
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: sp.md,
     paddingBottom: sp.sm,
-    paddingTop: sp.sm,
   },
   // Error / action states
   errorContainer: {
@@ -1093,37 +904,5 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.bodyMedium,
     fontSize: fontSize.sm,
     color: "#ffffff",
-  },
-  // Tab Chat placeholder → CTA Hub
-  chatPlaceholder: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: sp["2xl"],
-    gap: sp.md,
-  },
-  chatPlaceholderTitle: {
-    fontFamily: fontFamily.bodySemiBold,
-    fontSize: fontSize.lg,
-    marginTop: sp.sm,
-  },
-  chatPlaceholderText: {
-    fontFamily: fontFamily.body,
-    fontSize: fontSize.sm,
-    textAlign: "center",
-    marginBottom: sp.md,
-  },
-  chatPlaceholderBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: sp.sm,
-    paddingVertical: sp.md,
-    paddingHorizontal: sp["2xl"],
-    borderRadius: borderRadius.lg,
-  },
-  chatPlaceholderBtnText: {
-    fontFamily: fontFamily.bodyMedium,
-    fontSize: fontSize.sm,
-    color: "#fff",
   },
 });

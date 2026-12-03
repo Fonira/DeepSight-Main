@@ -203,9 +203,8 @@ async def call_mistral_json(
     temperature: float = 0.1,
 ) -> str:
     """
-    Appelle l'API Mistral avec fallback automatique (Mistral → DeepSeek).
-    Note: JSON mode n'est pas garanti via le fallback DeepSeek,
-    mais le prompt demande du JSON donc ça marche en pratique.
+    Appelle l'API Mistral avec fallback automatique entre modèles Mistral.
+    Le prompt demande du JSON.
     Retourne le contenu brut de la réponse.
     """
     log(f"🤖 Appel Mistral [{model}] max_tokens={max_tokens}...")

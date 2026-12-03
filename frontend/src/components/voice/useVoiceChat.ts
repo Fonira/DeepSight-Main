@@ -153,10 +153,42 @@ const ERROR_MESSAGES = {
   QUOTA_EXCEEDED:
     "Quota de conversation vocale épuisé. Passez à un plan supérieur pour continuer.",
   SESSION_FAILED: "Impossible de démarrer la session vocale. Réessayez.",
+  VOICE_DISABLED: "Les appels vocaux sont coupés pour le moment.",
   SDK_LOAD_FAILED: "Impossible de charger le module de conversation vocale.",
   SESSION_TIMEOUT: "Session terminée : durée maximale atteinte.",
   UNKNOWN: "Une erreur inattendue est survenue. Réessayez.",
 } as const;
+
+interface ProviderError {
+  status?: number;
+  code?: string | null;
+  message?: string;
+}
+
+/**
+ * Message d'un refus de POST /api/voice/session que l'on sait expliquer :
+ * appels coupés côté serveur, ou raison ElevenLabs (`provider_error`, que
+ * l'API n'envoie qu'à un admin). `null` pour le message générique.
+ */
+async function describeSessionRefusal(
+  response: Response,
+): Promise<string | null> {
+  const body: unknown = await response.json().catch(() => null);
+  const detail =
+    body && typeof body === "object" && "detail" in body
+      ? (body as { detail: unknown }).detail
+      : null;
+  if (!detail || typeof detail !== "object") return null;
+  const { code, provider_error: provider } = detail as {
+    code?: unknown;
+    provider_error?: ProviderError;
+  };
+  if (code === "voice_call_disabled") return ERROR_MESSAGES.VOICE_DISABLED;
+  if (!provider?.message) return null;
+  const label = [provider.status, provider.code].filter(Boolean).join(" ");
+  const reason = label ? `${label} - ${provider.message}` : provider.message;
+  return `${ERROR_MESSAGES.SESSION_FAILED} (ElevenLabs : ${reason})`;
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Hook
@@ -436,12 +468,75 @@ export function useVoiceChat({
       setElapsedSeconds(0);
       setStatus("connecting");
 
-      // 1. Lancer en PARALLÈLE : accès micro + preload SDK ElevenLabs
-      //    (sans attendre la session, économie de ~200-500ms vs exécution séquentielle)
+      // 1. Précharger le SDK ElevenLabs pendant la création de la session
       const sdkPromise = import("@elevenlabs/client").catch((e) => {
         console.warn("SDK preload failed:", e);
         return null;
       });
+
+      // 2. Créer la session AVANT de demander le micro : si la voix est
+      //    indisponible (quota, plan, service non configuré), l'utilisateur
+      //    n'a pas à accorder une permission micro pour rien.
+      let sessionData: SessionResponse;
+      try {
+        const token = getAccessToken();
+        const response = await fetch(`${API_URL}/api/voice/session`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            ...(debateId != null
+              ? { debate_id: debateId }
+              : { summary_id: summaryId }),
+            language,
+            agent_type:
+              agentType ?? (debateId != null ? "debate_moderator" : "explorer"),
+          }),
+          credentials: "include",
+        });
+
+        if (response.status === 403 || response.status === 429) {
+          setStatus("quota_exceeded");
+          setError(ERROR_MESSAGES.QUOTA_EXCEEDED);
+          onError?.(ERROR_MESSAGES.QUOTA_EXCEEDED);
+          return;
+        }
+
+        if (!response.ok) {
+          const refusal = await describeSessionRefusal(response);
+          if (refusal) {
+            reportError(refusal);
+            return;
+          }
+          throw new Error(`HTTP ${response.status}`);
+        }
+
+        sessionData = await response.json();
+        setRemainingMinutes(sessionData.quota_remaining_minutes);
+        maxSecondsRef.current = sessionData.max_session_minutes * 60;
+        // Spec #5 — expose session_id pour la persistance des transcripts
+        setVoiceSessionId(sessionData.session_id);
+        voiceSessionIdRef.current = sessionData.session_id;
+        // Store input mode from session response
+        const sessionInputMode = sessionData.input_mode || "ptt";
+        inputModeRef.current = sessionInputMode;
+        setInputMode(sessionInputMode);
+        const sessionPttKey = sessionData.ptt_key || " ";
+        pttKeyRef.current = sessionPttKey;
+        setPttKey(sessionPttKey);
+      } catch (err) {
+        if (err instanceof TypeError) {
+          // TypeError = network failure (fetch)
+          reportError(ERROR_MESSAGES.NETWORK);
+        } else {
+          reportError(ERROR_MESSAGES.SESSION_FAILED);
+        }
+        return;
+      }
+
+      // 2b. Session obtenue : maintenant seulement, accès au micro
       const micPromise = navigator.mediaDevices
         .getUserMedia({ audio: true })
         .catch((err: unknown) => err as DOMException);
@@ -465,63 +560,6 @@ export function useVoiceChat({
           reportError(ERROR_MESSAGES.MICROPHONE_NOT_FOUND);
         } else {
           reportError(ERROR_MESSAGES.MICROPHONE_GENERIC);
-        }
-        return;
-      }
-
-      // 2. Créer la session via notre API
-      let sessionData: SessionResponse;
-      try {
-        const token = getAccessToken();
-        const response = await fetch(`${API_URL}/api/voice/session`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({
-            ...(debateId != null
-              ? { debate_id: debateId }
-              : { summary_id: summaryId }),
-            language,
-            agent_type:
-              agentType ?? (debateId != null ? "debate_moderator" : "explorer"),
-          }),
-          credentials: "include",
-        });
-
-        if (response.status === 403 || response.status === 429) {
-          releaseMediaStream();
-          setStatus("quota_exceeded");
-          setError(ERROR_MESSAGES.QUOTA_EXCEEDED);
-          onError?.(ERROR_MESSAGES.QUOTA_EXCEEDED);
-          return;
-        }
-
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
-        }
-
-        sessionData = await response.json();
-        setRemainingMinutes(sessionData.quota_remaining_minutes);
-        maxSecondsRef.current = sessionData.max_session_minutes * 60;
-        // Spec #5 — expose session_id pour la persistance des transcripts
-        setVoiceSessionId(sessionData.session_id);
-        voiceSessionIdRef.current = sessionData.session_id;
-        // Store input mode from session response
-        const sessionInputMode = sessionData.input_mode || "ptt";
-        inputModeRef.current = sessionInputMode;
-        setInputMode(sessionInputMode);
-        const sessionPttKey = sessionData.ptt_key || " ";
-        pttKeyRef.current = sessionPttKey;
-        setPttKey(sessionPttKey);
-      } catch (err) {
-        releaseMediaStream();
-        if (err instanceof TypeError) {
-          // TypeError = network failure (fetch)
-          reportError(ERROR_MESSAGES.NETWORK);
-        } else {
-          reportError(ERROR_MESSAGES.SESSION_FAILED);
         }
         return;
       }

@@ -25,11 +25,8 @@
         "applinks:deepsight.app"
       ],
       "infoPlist": {
-        "NSCameraUsageDescription": "DeepSight needs camera access to take profile photos.",
-        "NSMicrophoneUsageDescription": "DeepSight needs microphone access for voice input.",
-        "NSPhotoLibraryUsageDescription": "DeepSight needs photo library access to select a profile photo.",
+        "NSMicrophoneUsageDescription": "DeepSight utilise le micro seulement quand tu touches le bouton de dictée. Ta voix est transcrite en texte par Mistral AI (France), puis effacée.",
         "ITSAppUsesNonExemptEncryption": false,
-        "NSFaceIDUsageDescription": "DeepSight uses Face ID for secure authentication.",
         "UIBackgroundModes": ["fetch", "remote-notification"]
       },
       "config": {
@@ -67,11 +64,8 @@
       "package": "com.deepsight.app",
       "versionCode": 5,
       "permissions": [
-        "android.permission.CAMERA",
         "android.permission.RECORD_AUDIO",
-        "android.permission.MODIFY_AUDIO_SETTINGS",
-        "android.permission.USE_BIOMETRIC",
-        "android.permission.USE_FINGERPRINT"
+        "android.permission.MODIFY_AUDIO_SETTINGS"
       ],
       "intentFilters": [
         {
@@ -131,8 +125,18 @@
         }
       ],
       "expo-font",
-      "expo-secure-store",
-      "expo-audio",
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": false
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "DeepSight utilise le micro seulement quand tu touches le bouton de dictée. Ta voix est transcrite en texte par Mistral AI (France), puis effacée."
+        }
+      ],
       "expo-apple-authentication",
       [
         "expo-notifications",
@@ -140,13 +144,6 @@
           "icon": "./src/assets/images/notification-icon.png",
           "color": "#C8903A",
           "sounds": []
-        }
-      ],
-      [
-        "expo-image-picker",
-        {
-          "photosPermission": "DeepSight needs photo library access to select a profile photo.",
-          "cameraPermission": "DeepSight needs camera access to take profile photos."
         }
       ],
       [
@@ -169,6 +166,10 @@
         }
       ]
     ],
+    "locales": {
+      "fr": "./locales/fr.json",
+      "en": "./locales/en.json"
+    },
     "notification": {
       "icon": "./src/assets/images/notification-icon.png",
       "color": "#C8903A",

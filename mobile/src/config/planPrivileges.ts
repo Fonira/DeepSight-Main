@@ -9,8 +9,10 @@
  * Avec toggle mensuel/annuel −17 % et trial 7 j sans CB sur Pro et Expert.
  *
  * Migration v0 → v2 :
- *   - "plus" v0 (4,99 €) → "pro" v2 (8,99 €) + voice 30 min/mo
- *   - "pro" v0 (9,99 €) → "expert" v2 (19,99 €) + voice 120 min/mo
+ *   - "plus" v0 (4,99 €) → "pro" v2 (8,99 €)
+ *   - "pro" v0 (9,99 €) → "expert" v2 (19,99 €)
+ *   Décembre 2026 : appels vocaux ElevenLabs retirés (RGPD) ; la dictée
+ *   (Mistral) est ouverte à toutes les offres, le Tuteur à Pro et Expert.
  *   Mappings via normalizePlanId (cf. backend normalize_plan_id et flag User.is_legacy_pricing).
  */
 
@@ -41,8 +43,6 @@ export interface PlanLimits {
   studyDailyLimit: number; // -1 = unlimited
   // Academic sources
   academicPapersPerAnalysis: number;
-  // Voice chat
-  voiceChatMonthlyMinutes: number; // 0 = disabled
   // Debate
   debateMonthly: number; // 0 = disabled, -1 = unlimited
   // Phase 2 Visual Analysis (storyboards + Mistral Vision)
@@ -76,7 +76,6 @@ export const PLAN_LIMITS: Record<PlanId, PlanLimits> = {
     studyCanGenerateMore: false,
     studyDailyLimit: 2,
     academicPapersPerAnalysis: 5,
-    voiceChatMonthlyMinutes: 0,
     debateMonthly: 0,
     visualAnalysisMonthly: 0,
   },
@@ -100,7 +99,6 @@ export const PLAN_LIMITS: Record<PlanId, PlanLimits> = {
     studyCanGenerateMore: true,
     studyDailyLimit: 20,
     academicPapersPerAnalysis: 15,
-    voiceChatMonthlyMinutes: 30, // ⚠ v2 H4 — Pro a maintenant la voice
     debateMonthly: 3,
     visualAnalysisMonthly: 30, // Phase 2 (Mai 2026)
   },
@@ -124,7 +122,6 @@ export const PLAN_LIMITS: Record<PlanId, PlanLimits> = {
     studyCanGenerateMore: true,
     studyDailyLimit: 50,
     academicPapersPerAnalysis: 50,
-    voiceChatMonthlyMinutes: 120, // ⚠ v2 H4
     debateMonthly: 20,
     visualAnalysisMonthly: -1, // illimité (Phase 2 Mai 2026)
   },
@@ -155,7 +152,6 @@ export interface PlanFeatures {
   exportMarkdown: boolean;
   exportTxt: boolean;
   exportWatermark: boolean;
-  ttsAudio: boolean;
   apiAccess: boolean;
   prioritySupport: boolean;
   sharedWorkspace: boolean;
@@ -164,7 +160,8 @@ export interface PlanFeatures {
   academicSearch: boolean;
   bibliographyExport: boolean;
   academicFullText: boolean;
-  voiceChat: boolean;
+  // Tuteur de chaque vidéo (dialogue écrit, avec dictée) — companion_dialogue
+  videoTutor: boolean;
   debate: boolean;
   deepResearch: boolean;
   // Semantic Search V1 — tooltip IA sur passage match (web only V1, mobile V1.1).
@@ -198,7 +195,6 @@ export const PLAN_FEATURES: Record<PlanId, PlanFeatures> = {
     exportMarkdown: false,
     exportTxt: true,
     exportWatermark: true,
-    ttsAudio: false,
     apiAccess: false,
     prioritySupport: false,
     sharedWorkspace: false,
@@ -207,7 +203,7 @@ export const PLAN_FEATURES: Record<PlanId, PlanFeatures> = {
     academicSearch: true,
     bibliographyExport: false,
     academicFullText: false,
-    voiceChat: false,
+    videoTutor: false,
     debate: false,
     deepResearch: false,
     semanticSearchTooltip: false,
@@ -237,7 +233,6 @@ export const PLAN_FEATURES: Record<PlanId, PlanFeatures> = {
     exportMarkdown: true,
     exportTxt: true,
     exportWatermark: false,
-    ttsAudio: false,
     apiAccess: false,
     prioritySupport: false,
     sharedWorkspace: false,
@@ -246,7 +241,7 @@ export const PLAN_FEATURES: Record<PlanId, PlanFeatures> = {
     academicSearch: true,
     bibliographyExport: true,
     academicFullText: false,
-    voiceChat: true, // ⚠ v2 : Pro a la voice (avant Plus n'avait pas)
+    videoTutor: true,
     debate: true,
     deepResearch: false,
     semanticSearchTooltip: true,
@@ -276,7 +271,6 @@ export const PLAN_FEATURES: Record<PlanId, PlanFeatures> = {
     exportMarkdown: true,
     exportTxt: true,
     exportWatermark: false,
-    ttsAudio: true,
     apiAccess: false,
     prioritySupport: true,
     sharedWorkspace: false,
@@ -285,7 +279,7 @@ export const PLAN_FEATURES: Record<PlanId, PlanFeatures> = {
     academicSearch: true,
     bibliographyExport: true,
     academicFullText: true,
-    voiceChat: true,
+    videoTutor: true,
     debate: true,
     deepResearch: true,
     semanticSearchTooltip: true,
@@ -398,8 +392,8 @@ export const PLANS_INFO: PlanInfo[] = [
     order: 1,
     targetAudience: { fr: "Étudiants & Curieux", en: "Students & Curious" },
     killerFeature: {
-      fr: "25 analyses + Mind Maps + Voice 30 min",
-      en: "25 analyses + Mind Maps + Voice 30 min",
+      fr: "25 analyses + Mind Maps + Tuteur IA",
+      en: "25 analyses + Mind Maps + AI Tutor",
     },
   },
   {
@@ -423,8 +417,8 @@ export const PLANS_INFO: PlanInfo[] = [
     order: 2,
     targetAudience: { fr: "Pros & Chercheurs", en: "Pros & Researchers" },
     killerFeature: {
-      fr: "100 analyses + Tout illimité + Voice 120 min",
-      en: "100 analyses + Everything unlimited + Voice 120 min",
+      fr: "100 analyses + Tout illimité + Tuteur IA",
+      en: "100 analyses + Everything unlimited + AI Tutor",
     },
   },
 ];
@@ -517,12 +511,12 @@ export const DIFFERENTIATORS: Differentiator[] = [
   {
     icon: "🎙️",
     ionicon: "mic-outline",
-    title: { fr: "Chat vocal sur vos vidéos", en: "Voice chat on your videos" },
+    title: { fr: "Dictez vos questions", en: "Dictate your questions" },
     description: {
-      fr: "Discutez à voix haute avec l'IA sur le contenu de vos vidéos. Mains libres, contexte complet.",
-      en: "Talk to AI about your video content. Hands-free, full context.",
+      fr: "Parlez au lieu de taper : votre voix est transcrite par Mistral AI, puis effacée.",
+      en: "Speak instead of typing: your voice is transcribed by Mistral AI, then deleted.",
     },
-    tag: { fr: "Pro", en: "Pro" },
+    tag: { fr: "Gratuit", en: "Free" },
   },
 ];
 
@@ -614,12 +608,12 @@ export const PRO_BENEFITS: ProBenefit[] = [
   {
     icon: "shield-checkmark-outline",
     title: {
-      fr: "Voice Chat + Deep Research",
-      en: "Voice Chat + Deep Research",
+      fr: "Tuteur IA + Deep Research",
+      en: "AI Tutor + Deep Research",
     },
     description: {
-      fr: "Voice ElevenLabs (Pro 30 min, Expert 120 min) et Deep Research (Expert)",
-      en: "Voice ElevenLabs (Pro 30 min, Expert 120 min) and Deep Research (Expert)",
+      fr: "Un Tuteur pour chaque vidéo (Pro et Expert) et Deep Research (Expert)",
+      en: "A Tutor for every video (Pro and Expert) and Deep Research (Expert)",
     },
   },
 ];
@@ -880,15 +874,6 @@ export function getFeatureListForDisplay(
         ? `Playlists (${limits.maxPlaylistVideos} vidéos)`
         : `Playlists (${limits.maxPlaylistVideos} videos)`;
 
-  const voiceText =
-    limits.voiceChatMonthlyMinutes === 0
-      ? language === "fr"
-        ? "Chat vocal"
-        : "Voice chat"
-      : language === "fr"
-        ? `Chat vocal (${limits.voiceChatMonthlyMinutes} min/mois)`
-        : `Voice chat (${limits.voiceChatMonthlyMinutes} min/mo)`;
-
   return [
     {
       text: analysesText,
@@ -927,18 +912,18 @@ export function getFeatureListForDisplay(
       included: features.bibtexExport,
     },
     {
-      text: language === "fr" ? "Lecture audio TTS" : "TTS audio playback",
-      included: features.ttsAudio,
-    },
-    {
       text: language === "fr" ? "Deep Research" : "Deep Research",
       included: features.deepResearch,
       highlight: features.deepResearch,
     },
     {
-      text: voiceText,
-      included: features.voiceChat,
-      highlight: features.voiceChat,
+      text: language === "fr" ? "Tuteur IA par vidéo" : "Per-video AI Tutor",
+      included: features.videoTutor,
+      highlight: features.videoTutor,
+    },
+    {
+      text: language === "fr" ? "Dictée vocale" : "Voice dictation",
+      included: true,
     },
   ].filter((f) => f.included || plan === "free");
 }

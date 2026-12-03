@@ -1,10 +1,11 @@
 // mobile/src/types/tutor.ts
 //
-// Le Tuteur V2 mobile lite — types portés depuis frontend/src/types/tutor.ts.
-// Mobile V2 lite : mode TEXT only (pas de voice → pas d'audio_url côté request).
-// TutorPhase simplifié : "idle" | "active" (pas de prompting/deep-session sur mobile lite).
+// Le Tuteur mobile — types portés depuis frontend/src/types/tutor.ts.
+// Dialogue écrit (useTutor). La voix passe par la dictée (useDictation), qui
+// remplit le champ de saisie ; le serveur n'a plus de mode oral.
+// TutorPhase simplifié : "idle" | "active" (pas de prompting/deep-session sur mobile).
 
-export type TutorMode = "text" | "voice";
+export type TutorMode = "text";
 export type TutorLang = "fr" | "en";
 
 /**
@@ -32,18 +33,14 @@ export interface SessionStartRequest {
 export interface SessionStartResponse {
   session_id: string;
   first_prompt: string;
-  /** V2 lite mobile : toujours null côté text-only — l'API peut renvoyer un URL si voice. */
-  audio_url: string | null;
 }
 
 export interface SessionTurnRequest {
-  user_input?: string;
-  audio_blob_b64?: string;
+  user_input: string;
 }
 
 export interface SessionTurnResponse {
   ai_response: string;
-  audio_url: string | null;
   turn_count: number;
 }
 

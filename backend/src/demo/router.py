@@ -15,6 +15,8 @@ from typing import Dict, List
 
 from fastapi import APIRouter, HTTPException, Request
 
+from auth.dependencies import enforce_private_mode
+
 from .schemas import (
     DemoAnalyzeRequest,
     DemoAnalyzeResponse,
@@ -105,6 +107,9 @@ async def demo_analyze(request: DemoAnalyzeRequest, raw_request: Request):
     - Resume ultra-court (3-5 points cles + conclusion)
     - Retourne un demo_session_id pour le chat
     """
+    # Mode privé : pas de démo anonyme (elle consomme Supadata + Mistral)
+    enforce_private_mode(None)
+
     # 1. Rate limit
     client_ip = _get_client_ip(raw_request)
     remaining = _check_rate_limit(client_ip)
@@ -118,6 +123,18 @@ async def demo_analyze(request: DemoAnalyzeRequest, raw_request: Request):
                     "code": "RATE_LIMITED",
                     "message": "Vous avez utilise vos 3 analyses gratuites. Creez un compte pour continuer !",
                 },
+            },
+        )
+
+    # 🛡️ Plafond journalier global (attaque répartie sur beaucoup d'IP)
+    from core.anonymous_budget import CAP_REACHED_MESSAGE, DEMO_ANALYSIS, consume_anonymous_budget
+
+    if client_ip not in _WHITELIST_IPS and not await consume_anonymous_budget(DEMO_ANALYSIS):
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "status": "error",
+                "error": {"code": "DEMO_DAILY_CAP", "message": CAP_REACHED_MESSAGE},
             },
         )
 
@@ -260,6 +277,7 @@ async def demo_chat(request: DemoChatRequest):
     - Reponses concises (3-5 phrases)
     - Pas d'auth requise
     """
+    enforce_private_mode(None)
     # 1. Get session
     session_data = await get_demo_session(request.demo_session_id)
     if not session_data:

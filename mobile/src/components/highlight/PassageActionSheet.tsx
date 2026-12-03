@@ -2,7 +2,7 @@
  * PassageActionSheet — BottomSheet d'actions sur un passage surligné mobile.
  *
  * 3 actions tap-friendly (pas de tooltip IA mobile, cf. spec §5.3) :
- *   1. Demander à l'IA → naviguer vers Hub avec prefillQuery
+ *   1. Demander à l'IA → ouvrir la conversation avec le passage pré-rempli
  *   2. Sauter timecode → si metadata.start_ts présent
  *   3. Voir dans <Tab> → naviguer vers le tab d'origine du match
  */
@@ -20,6 +20,7 @@ import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize } from "@/theme/typography";
 import { palette } from "@/theme/colors";
 import type { WithinMatchItem } from "@/services/api";
+import { conversationRoute, reviseRoute } from "@/utils/appRoutes";
 
 interface PassageActionSheetProps {
   match: WithinMatchItem | null;
@@ -58,14 +59,11 @@ export const PassageActionSheet: React.FC<PassageActionSheetProps> = ({
 
   const handleAskAI = useCallback(() => {
     if (!match) return;
-    router.push({
-      pathname: "/(tabs)/hub",
-      params: {
-        summaryId: String(summaryId),
-        prefillQuery: `Explique-moi ce passage : ${match.text}`,
-        initialMode: "chat",
-      },
-    } as never);
+    router.push(
+      conversationRoute(summaryId, {
+        prefill: `Explique-moi ce passage : ${match.text}`,
+      }) as never,
+    );
     onClose();
   }, [match, router, summaryId, onClose]);
 
@@ -82,15 +80,9 @@ export const PassageActionSheet: React.FC<PassageActionSheetProps> = ({
   const handleViewInTab = useCallback(() => {
     if (!match) return;
     if (match.tab === "chat") {
-      router.push({
-        pathname: "/(tabs)/hub",
-        params: { summaryId: String(summaryId), initialMode: "chat" },
-      } as never);
+      router.push(conversationRoute(summaryId) as never);
     } else if (match.tab === "flashcards" || match.tab === "quiz") {
-      router.push({
-        pathname: "/(tabs)/study",
-        params: { summaryId: String(summaryId) },
-      } as never);
+      router.push(reviseRoute(summaryId, match.tab) as never);
     }
     // synthesis/digest/transcript = tab Résumé déjà actif → on ferme juste.
     onClose();

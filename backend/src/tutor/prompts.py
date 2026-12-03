@@ -34,11 +34,26 @@ ou à appliquer le concept à un cas concret. 2 phrases maximum.
 """
 
 
+ANALYSIS_CONTEXT_MAX_CHARS = 6000
+
+
+def _analysis_block(analysis_context: Optional[str]) -> str:
+    """Extrait de l'analyse de la vidéo, référence du Tuteur."""
+    if not analysis_context or not analysis_context.strip():
+        return ""
+    excerpt = analysis_context.strip()[:ANALYSIS_CONTEXT_MAX_CHARS]
+    return (
+        "\n\nANALYSE DE LA VIDÉO (ta référence : tes questions et tes corrections s'appuient dessus,"
+        ' n\'invente rien qui la contredise) :\n"""\n' + excerpt + '\n"""\n'
+    )
+
+
 def build_tutor_system_prompt(
     concept_term: str,
     concept_def: str,
     source_video_title: Optional[str],
     lang: str = "fr",
+    analysis_context: Optional[str] = None,
 ) -> str:
     """Construit le system prompt final.
 
@@ -58,4 +73,4 @@ def build_tutor_system_prompt(
         concept_def=concept_def,
         source_clause=source_clause,
         lang=lang,
-    )
+    ) + _analysis_block(analysis_context)

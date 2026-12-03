@@ -22,9 +22,9 @@ Fix Option C :
 Ces tests verrouillent le contrat :
 1. `extract_storyboard_frames(duration_hint=3600)` utilise bien le hint quand
    les 4 fallbacks classiques retournent rien.
-2. `maybe_enrich_with_visual(duration_hint=3600)` propage bien le hint
-   jusqu'à `extract_storyboard_frames`.
-3. Sans `duration_hint`, le comportement legacy reste intact (None retourné).
+2. `maybe_enrich_with_visual(duration_hint=3600)` propage le hint jusqu'à
+   Supadata Extract (refonte 2026-12-01 : la durée fixe son coût).
+3. Sans `duration_hint`, la durée est demandée à Supadata /v1/metadata.
 """
 
 import io
@@ -258,64 +258,64 @@ class TestExtractStoryboardFramesDurationHint:
 
 
 class TestMaybeEnrichWithVisualDurationHint:
-    @pytest.mark.asyncio
-    async def test_duration_hint_propagated_to_extract(self, monkeypatch):
-        """
-        Vérifie que maybe_enrich_with_visual passe bien duration_hint
-        à extract_storyboard_frames.
-        """
+    """Depuis 2026-12-01 la durée fixe le coût Supadata Extract : elle doit arriver jusqu'à lui."""
+
+    @staticmethod
+    def _patch(monkeypatch, *, metadata_duration=None):
         from videos import visual_integration as vi
 
-        db = AsyncMock()
-        user = _make_user("expert")  # Bypass quota
+        captured = {"supadata": {}, "metadata": []}
 
-        captured_kwargs = {}
+        async def fake_supadata(url, **kwargs):
+            captured["supadata"] = kwargs
+            return None, "too_long", 0
 
-        async def fake_extract(*args, **kwargs):
-            captured_kwargs.update(kwargs)
-            return None  # On veut juste vérifier la propagation
+        async def fake_thumbs(url, **kwargs):
+            return None, "no_text"
 
-        monkeypatch.setattr(vi, "extract_storyboard_frames", fake_extract)
+        async def fake_metadata(url, **kwargs):
+            captured["metadata"].append(url)
+            return metadata_duration
+
+        monkeypatch.setattr(vi, "run_supadata_extract", fake_supadata)
+        monkeypatch.setattr(vi, "run_thumbnails_ocr", fake_thumbs)
+        monkeypatch.setattr(vi, "fetch_duration_via_metadata", fake_metadata)
+        monkeypatch.setattr(vi, "is_supadata_visual_enabled", lambda: True)
+        return captured
+
+    @pytest.mark.asyncio
+    async def test_duration_hint_propagated_to_supadata(self, monkeypatch):
+        from videos import visual_integration as vi
+
+        captured = self._patch(monkeypatch)
 
         await vi.maybe_enrich_with_visual(
-            db,
-            user,
+            AsyncMock(),
+            _make_user("expert"),
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             transcript_excerpt="hello",
             duration_hint=3600.0,
         )
 
-        assert "duration_hint" in captured_kwargs, (
-            "maybe_enrich_with_visual must forward duration_hint kwarg "
-            "to extract_storyboard_frames"
-        )
-        assert captured_kwargs["duration_hint"] == 3600.0
+        assert captured["supadata"]["duration_s"] == 3600.0
+        assert captured["metadata"] == []
 
     @pytest.mark.asyncio
-    async def test_no_duration_hint_passes_none(self, monkeypatch):
-        """Sans duration_hint → forwarded as None (pas d'effet de bord)."""
+    async def test_no_duration_hint_asks_supadata_metadata(self, monkeypatch):
+        """Sans duration_hint → durée demandée à /v1/metadata ; None si introuvable."""
         from videos import visual_integration as vi
 
-        db = AsyncMock()
-        user = _make_user("expert")
-
-        captured_kwargs = {}
-
-        async def fake_extract(*args, **kwargs):
-            captured_kwargs.update(kwargs)
-            return None
-
-        monkeypatch.setattr(vi, "extract_storyboard_frames", fake_extract)
+        captured = self._patch(monkeypatch, metadata_duration=None)
 
         await vi.maybe_enrich_with_visual(
-            db,
-            user,
+            AsyncMock(),
+            _make_user("expert"),
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             transcript_excerpt="hello",
         )
 
-        # duration_hint forwarded comme None ou absent
-        assert captured_kwargs.get("duration_hint") in (None, 0, 0.0)
+        assert captured["metadata"] == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"]
+        assert captured["supadata"]["duration_s"] is None
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -362,6 +362,8 @@ class TestEnrichAndCaptureVisualDurationHint:
             flag_enabled=True,
             log_tag="TEST",
             duration_hint=7200.0,
+            lang="en",
         )
 
         assert captured_kwargs.get("duration_hint") == 7200.0
+        assert captured_kwargs.get("lang") == "en"

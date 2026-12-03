@@ -164,7 +164,7 @@ async def test_session_start_pro_user_text_mode(authenticated_pro_client):
     assert data["session_id"].startswith("tutor-")
     assert isinstance(data["first_prompt"], str)
     assert len(data["first_prompt"]) > 10
-    assert data["audio_url"] is None  # text mode
+    assert "audio_url" not in data  # plus de voix
 
 
 @pytest.mark.asyncio
@@ -237,7 +237,7 @@ async def test_session_turn_invalid_session(authenticated_pro_client):
 
 @pytest.mark.asyncio
 async def test_session_turn_empty_input(authenticated_pro_client):
-    """Ni user_input ni audio_blob -> 400."""
+    """Sans texte -> 422 (le Tuteur est écrit ; la dictée passe par /api/dictation)."""
     with patch(
         "tutor.router.llm_complete",
         new_callable=AsyncMock,
@@ -254,7 +254,7 @@ async def test_session_turn_empty_input(authenticated_pro_client):
             f"/api/tutor/session/{session_id}/turn",
             json={},
         )
-    assert response.status_code == 400
+    assert response.status_code == 422
 
 
 @pytest.mark.asyncio
@@ -263,7 +263,11 @@ async def test_session_end(authenticated_pro_client):
     with patch(
         "tutor.router.llm_complete",
         new_callable=AsyncMock,
-    ) as mock_llm:
+    ) as mock_llm, patch(
+        # summary_id : l'analyse est chargée (elle appartient à l'utilisateur).
+        "tutor.router.load_analysis_context",
+        new=AsyncMock(return_value=("Vidéo Test", "Contenu de l'analyse")),
+    ):
         mock_llm.return_value = _make_llm_result()
 
         start_resp = await authenticated_pro_client.post(
@@ -299,89 +303,59 @@ async def test_session_end(authenticated_pro_client):
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# V1.1 — TTS ElevenLabs (mode voice)
+# Le Tuteur part de l'analyse de la vidéo ; plus de mode oral (fin d'ElevenLabs).
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
 @pytest.mark.asyncio
-async def test_session_start_voice_mode_returns_audio_url(authenticated_pro_client, monkeypatch):
-    """Mode voice → audio_url est un data URL non-null (TTS appelé)."""
-    fake_data_url = "data:audio/mpeg;base64,ZmFrZQ=="
-
-    async def fake_synth(text, lang="fr", voice_id=None):
-        return fake_data_url
-
-    monkeypatch.setattr("tutor.router.synthesize_audio_data_url", fake_synth)
-
-    with patch(
-        "tutor.router.llm_complete",
-        new_callable=AsyncMock,
-    ) as mock_llm:
+async def test_text_tutor_gets_the_analysis(authenticated_pro_client):
+    with patch("tutor.router.llm_complete", new_callable=AsyncMock) as mock_llm, patch(
+        "tutor.router.load_analysis_context",
+        new=AsyncMock(return_value=("Titre", "Contenu de référence ABC")),
+    ):
         mock_llm.return_value = _make_llm_result()
-
-        response = await authenticated_pro_client.post(
+        start = await authenticated_pro_client.post(
             "/api/tutor/session/start",
-            json={
-                "concept_term": "X",
-                "concept_def": "Y",
-                "mode": "voice",
-                "lang": "fr",
-            },
+            json={"concept_term": "Titre", "summary_id": 3, "mode": "text", "lang": "fr"},
         )
-    assert response.status_code == 200, response.text
-    data = response.json()
-    assert data["audio_url"] == fake_data_url
+    assert start.status_code == 200
+    assert "Contenu de référence ABC" in mock_llm.await_args.kwargs["messages"][0]["content"]
 
 
 @pytest.mark.asyncio
-async def test_session_start_text_mode_audio_url_is_null(authenticated_pro_client):
-    """Mode text → audio_url reste None (régression V1.0 préservée)."""
-    with patch(
-        "tutor.router.llm_complete",
-        new_callable=AsyncMock,
-    ) as mock_llm:
-        mock_llm.return_value = _make_llm_result()
-
-        response = await authenticated_pro_client.post(
+async def test_start_refuses_an_analysis_of_someone_else(authenticated_pro_client):
+    with patch("tutor.router.llm_complete", new_callable=AsyncMock), patch(
+        "tutor.router.load_analysis_context",
+        new=AsyncMock(return_value=None),
+    ):
+        start = await authenticated_pro_client.post(
             "/api/tutor/session/start",
-            json={
-                "concept_term": "X",
-                "concept_def": "Y",
-                "mode": "text",
-                "lang": "fr",
-            },
+            json={"concept_term": "X", "summary_id": 999, "mode": "text", "lang": "fr"},
         )
-    assert response.status_code == 200
-    assert response.json()["audio_url"] is None
+    assert start.status_code == 404
 
 
 @pytest.mark.asyncio
-async def test_session_turn_voice_mode_returns_audio_url(authenticated_pro_client, monkeypatch):
-    """Mode voice → /turn renvoie aussi audio_url non-null."""
-    fake_data_url = "data:audio/mpeg;base64,dHVybg=="
-
-    async def fake_synth(text, lang="fr", voice_id=None):
-        return fake_data_url
-
-    monkeypatch.setattr("tutor.router.synthesize_audio_data_url", fake_synth)
-
-    with patch(
-        "tutor.router.llm_complete",
-        new_callable=AsyncMock,
-    ) as mock_llm:
-        mock_llm.return_value = _make_llm_result()
-
-        # Start in voice mode
-        start_resp = await authenticated_pro_client.post(
+async def test_voice_mode_is_gone(authenticated_pro_client):
+    with patch("tutor.router.llm_complete", new_callable=AsyncMock) as mock_llm:
+        start = await authenticated_pro_client.post(
             "/api/tutor/session/start",
             json={"concept_term": "X", "concept_def": "Y", "mode": "voice", "lang": "fr"},
         )
-        session_id = start_resp.json()["session_id"]
+    assert start.status_code == 422
+    mock_llm.assert_not_awaited()
 
-        # Turn
-        turn_resp = await authenticated_pro_client.post(
-            f"/api/tutor/session/{session_id}/turn",
-            json={"user_input": "Mon idée"},
+
+@pytest.mark.asyncio
+async def test_turn_rejects_an_audio_answer(authenticated_pro_client):
+    with patch("tutor.router.llm_complete", new_callable=AsyncMock) as mock_llm:
+        mock_llm.return_value = _make_llm_result()
+        start = await authenticated_pro_client.post(
+            "/api/tutor/session/start",
+            json={"concept_term": "X", "concept_def": "Y", "mode": "text", "lang": "fr"},
         )
-    assert turn_resp.status_code == 200
-    assert turn_resp.json()["audio_url"] == fake_data_url
+        turn = await authenticated_pro_client.post(
+            f"/api/tutor/session/{start.json()['session_id']}/turn",
+            json={"audio_blob_b64": "ZmFrZQ==", "audio_duration_ms": 1200},
+        )
+    assert turn.status_code == 422

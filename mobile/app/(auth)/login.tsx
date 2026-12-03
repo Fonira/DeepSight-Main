@@ -15,11 +15,9 @@ import {
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
-import * as Google from "expo-auth-session/providers/google";
-import * as WebBrowser from "expo-web-browser";
-import * as AppleAuthentication from "expo-apple-authentication";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { SocialAuthButtons } from "@/components/auth/SocialAuthButtons";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { ApiError } from "@/services/api";
@@ -27,46 +25,27 @@ import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize, textStyles } from "@/theme/typography";
 import { palette } from "@/theme/colors";
 import { DoodleBackground } from "@/components/ui/DoodleBackground";
-import {
-  GOOGLE_CLIENT_ID,
-  GOOGLE_ANDROID_CLIENT_ID,
-  GOOGLE_IOS_CLIENT_ID,
-} from "@/constants/config";
-
-WebBrowser.maybeCompleteAuthSession();
+import { PlatformLogoRow, PoweredByRow } from "@/components/brand/BrandLogos";
+import { TwoFactorStep } from "@/components/auth/TwoFactorStep";
 
 export default function LoginScreen() {
   const router = useRouter();
-  const { colors, isDark } = useTheme();
-  const { login: contextLogin, loginWithGoogleToken, loginWithApple } =
-    useAuth();
+  const { colors } = useTheme();
+  const {
+    login: contextLogin,
+    pendingMfaToken,
+    completeTwoFactor,
+    cancelTwoFactor,
+  } = useAuth();
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
-  const [googleLoading, setGoogleLoading] = useState(false);
-  const [appleLoading, setAppleLoading] = useState(false);
-  const [appleAvailable, setAppleAvailable] = useState(false);
   const [errors, setErrors] = useState<{ email?: string; password?: string }>(
     {},
   );
 
   const passwordRef = useRef<TextInput>(null);
-
-  // Google OAuth via expo-auth-session — useIdTokenAuthRequest retourne un
-  // id_token JWT signé par Google. Sur iOS/Android, Google exige un client ID
-  // mobile (custom scheme). Le backend accepte les 3 audiences (Web + iOS + Android).
-  const [, googleResponse, promptAsync] = Google.useIdTokenAuthRequest({
-    clientId: GOOGLE_CLIENT_ID,
-    iosClientId: GOOGLE_IOS_CLIENT_ID,
-    androidClientId: GOOGLE_ANDROID_CLIENT_ID,
-  });
-
-  React.useEffect(() => {
-    if (googleResponse?.type === "success" && googleResponse.params?.id_token) {
-      handleGoogleLogin(googleResponse.params.id_token);
-    }
-  }, [googleResponse]);
 
   const validate = useCallback((): boolean => {
     const newErrors: { email?: string; password?: string } = {};
@@ -117,88 +96,6 @@ export default function LoginScreen() {
     }
   }, [email, password, validate, contextLogin, router]);
 
-  const handleGoogleLogin = useCallback(
-    async (idToken: string) => {
-      setGoogleLoading(true);
-      try {
-        // Backend expects a Google id_token (JWT), not an access_token
-        await loginWithGoogleToken(idToken);
-      } catch (error) {
-        if (error instanceof ApiError) {
-          Alert.alert(
-            "Erreur Google",
-            error.message || "Échec de la connexion Google",
-          );
-        } else {
-          Alert.alert("Erreur", "Impossible de se connecter avec Google.");
-        }
-      } finally {
-        setGoogleLoading(false);
-      }
-    },
-    [loginWithGoogleToken],
-  );
-
-  const handleGooglePress = useCallback(() => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    promptAsync();
-  }, [promptAsync]);
-
-  // Sign in with Apple — iOS only. Indispo sur Android & Expo Go web,
-  // donc on check `isAvailableAsync` au mount + on cache le bouton sinon.
-  React.useEffect(() => {
-    if (Platform.OS !== "ios") return;
-    AppleAuthentication.isAvailableAsync()
-      .then((available) => setAppleAvailable(available))
-      .catch(() => setAppleAvailable(false));
-  }, []);
-
-  const handleApplePress = useCallback(async () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setAppleLoading(true);
-    try {
-      const credential = await AppleAuthentication.signInAsync({
-        requestedScopes: [
-          AppleAuthentication.AppleAuthenticationScope.EMAIL,
-          AppleAuthentication.AppleAuthenticationScope.FULL_NAME,
-        ],
-      });
-      if (!credential.identityToken) {
-        Alert.alert(
-          "Erreur Apple",
-          "Apple n'a pas retourné de jeton d'identité.",
-        );
-        return;
-      }
-      const fullName = credential.fullName
-        ? `${credential.fullName.givenName ?? ""} ${
-            credential.fullName.familyName ?? ""
-          }`.trim() || null
-        : null;
-      await loginWithApple({
-        identityToken: credential.identityToken,
-        email: credential.email ?? null,
-        fullName,
-      });
-    } catch (error) {
-      // Apple lance `ERR_REQUEST_CANCELED` quand l'user annule la sheet — pas une erreur réelle
-      const code = (error as { code?: string } | null)?.code;
-      if (code === "ERR_REQUEST_CANCELED") {
-        return;
-      }
-      if (error instanceof ApiError) {
-        Alert.alert(
-          "Erreur Apple",
-          error.message || "Échec de la connexion Apple",
-        );
-      } else {
-        Alert.alert("Erreur", "Impossible de se connecter avec Apple.");
-      }
-    } finally {
-      setAppleLoading(false);
-    }
-  }, [loginWithApple]);
-
   return (
     <SafeAreaView
       style={[styles.container, { backgroundColor: colors.bgPrimary }]}
@@ -236,176 +133,80 @@ export default function LoginScreen() {
             Connexion
           </Text>
           <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-            Analysez vos vidéos YouTube & TikTok en profondeur
+            Analysez vos vidéos YouTube, TikTok, Instagram et Facebook en
+            profondeur
           </Text>
 
-          {/* Platform logos — YouTube & TikTok prominent */}
-          <View style={styles.platformLogos}>
-            <Image
-              source={
-                isDark
-                  ? require("@/assets/platforms/youtube-logo-white.png")
-                  : require("@/assets/platforms/youtube-logo-dark.png")
-              }
-              style={styles.platformLogoYt}
-              resizeMode="contain"
-            />
-            <View
-              style={[
-                styles.platformDivider,
-                { backgroundColor: colors.border },
-              ]}
-            />
-            <Image
-              source={
-                isDark
-                  ? require("@/assets/platforms/tiktok-logo-white.png")
-                  : require("@/assets/platforms/tiktok-logo-black.png")
-              }
-              style={styles.platformLogoTk}
-              resizeMode="contain"
-            />
-          </View>
-          {/* Mistral + Tournesol — separate row, smaller */}
-          <View style={styles.poweredRow}>
-            <Text style={[styles.poweredText, { color: colors.textMuted }]}>
-              Propulsé par
-            </Text>
-            <Image
-              source={require("@/assets/platforms/mistral-logo-white.png")}
-              style={[styles.mistralLogo, !isDark && { tintColor: "#1a1a2e" }]}
-              resizeMode="contain"
-            />
-            <View
-              style={[styles.poweredSep, { backgroundColor: colors.border }]}
-            />
-            <Image
-              source={require("@/assets/platforms/tournesol-logo.png")}
-              style={styles.tournesolLogo}
-              resizeMode="contain"
-            />
-            <Text style={[styles.tournesolLabel, { color: colors.textMuted }]}>
-              Tournesol
-            </Text>
-          </View>
+          {/* Plateformes analysées, puis « Propulsé par » Mistral · Tournesol */}
+          <PlatformLogoRow style={styles.platformLogos} />
+          <PoweredByRow style={styles.poweredRow} />
 
-          {/* Form */}
-          <View style={styles.form}>
-            <Input
-              label="Email"
-              placeholder="votre@email.com"
-              value={email}
-              onChangeText={setEmail}
-              error={errors.email}
-              leftIcon="mail-outline"
-              keyboardType="email-address"
-              autoCapitalize="none"
-              autoComplete="email"
-              returnKeyType="next"
-              onSubmitEditing={() => passwordRef.current?.focus()}
+          {/* Double authentification : saisie du code après le mot de passe */}
+          {pendingMfaToken ? (
+            <TwoFactorStep
+              onSubmit={completeTwoFactor}
+              onCancel={() => {
+                cancelTwoFactor();
+                setPassword("");
+              }}
             />
-
-            <Input
-              ref={passwordRef}
-              label="Mot de passe"
-              placeholder="Votre mot de passe"
-              value={password}
-              onChangeText={setPassword}
-              error={errors.password}
-              leftIcon="lock-closed-outline"
-              secureTextEntry
-              autoComplete="password"
-              returnKeyType="done"
-              onSubmitEditing={handleLogin}
-            />
-
-            {/* Forgot password */}
-            <Pressable
-              onPress={() => router.push("/(auth)/forgot-password")}
-              style={styles.forgotLink}
-              hitSlop={8}
-            >
-              <Text style={[styles.forgotText, { color: palette.indigo }]}>
-                Mot de passe oublié ?
-              </Text>
-            </Pressable>
-
-            {/* Login button */}
-            <Button
-              title="Se connecter"
-              variant="primary"
-              size="lg"
-              fullWidth
-              loading={loading}
-              disabled={loading || googleLoading}
-              onPress={handleLogin}
-            />
-
-            {/* Separator */}
-            <View style={styles.separator}>
-              <View
-                style={[
-                  styles.separatorLine,
-                  { backgroundColor: colors.border },
-                ]}
+          ) : (
+            /* Form */
+            <View style={styles.form}>
+              <Input
+                label="Email"
+                placeholder="votre@email.com"
+                value={email}
+                onChangeText={setEmail}
+                error={errors.email}
+                leftIcon="mail-outline"
+                keyboardType="email-address"
+                autoCapitalize="none"
+                autoComplete="email"
+                returnKeyType="next"
+                onSubmitEditing={() => passwordRef.current?.focus()}
               />
-              <Text style={[styles.separatorText, { color: colors.textMuted }]}>
-                ou
-              </Text>
-              <View
-                style={[
-                  styles.separatorLine,
-                  { backgroundColor: colors.border },
-                ]}
+
+              <Input
+                ref={passwordRef}
+                label="Mot de passe"
+                placeholder="Votre mot de passe"
+                value={password}
+                onChangeText={setPassword}
+                error={errors.password}
+                leftIcon="lock-closed-outline"
+                secureTextEntry
+                autoComplete="password"
+                returnKeyType="done"
+                onSubmitEditing={handleLogin}
               />
+
+              {/* Forgot password */}
+              <Pressable
+                onPress={() => router.push("/(auth)/forgot-password")}
+                style={styles.forgotLink}
+                hitSlop={8}
+              >
+                <Text style={[styles.forgotText, { color: palette.indigo }]}>
+                  Mot de passe oublié ?
+                </Text>
+              </Pressable>
+
+              {/* Login button */}
+              <Button
+                title="Se connecter"
+                variant="primary"
+                size="lg"
+                fullWidth
+                loading={loading}
+                disabled={loading}
+                onPress={handleLogin}
+              />
+
+              {/* Apple / Google / Facebook selon la configuration du serveur */}
+              <SocialAuthButtons disabled={loading} showTermsNotice />
             </View>
-
-            {/* Google button */}
-            <Button
-              title="Continuer avec Google"
-              variant="secondary"
-              size="lg"
-              fullWidth
-              loading={googleLoading}
-              disabled={loading || googleLoading || appleLoading}
-              onPress={handleGooglePress}
-              icon={
-                <Ionicons
-                  name="logo-google"
-                  size={20}
-                  color={colors.textPrimary}
-                />
-              }
-            />
-
-            {/* Apple button — iOS only (Apple Authentication SDK indispo Android) */}
-            {Platform.OS === "ios" && appleAvailable && (
-              <View style={styles.appleButtonWrap} pointerEvents="box-none">
-                <AppleAuthentication.AppleAuthenticationButton
-                  buttonType={
-                    AppleAuthentication.AppleAuthenticationButtonType.SIGN_IN
-                  }
-                  buttonStyle={
-                    isDark
-                      ? AppleAuthentication.AppleAuthenticationButtonStyle.WHITE
-                      : AppleAuthentication.AppleAuthenticationButtonStyle.BLACK
-                  }
-                  cornerRadius={borderRadius.md}
-                  style={styles.appleButton}
-                  onPress={handleApplePress}
-                />
-                {appleLoading && (
-                  <View
-                    style={[
-                      styles.appleButtonOverlay,
-                      { backgroundColor: colors.bgPrimary + "AA" },
-                    ]}
-                    pointerEvents="auto"
-                  />
-                )}
-              </View>
-            )}
-          </View>
+          )}
 
           {/* Register link */}
           <View style={styles.footer}>
@@ -460,56 +261,11 @@ const styles = StyleSheet.create({
     marginBottom: sp["3xl"],
   },
   platformLogos: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: sp.lg,
     marginBottom: sp.lg,
-    opacity: 0.9,
   },
   poweredRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: sp.sm,
     marginBottom: sp.xl,
-    opacity: 0.5,
-  },
-  poweredText: {
-    fontFamily: fontFamily.body,
-    fontSize: fontSize.xs,
-    textTransform: "uppercase",
-    letterSpacing: 1,
-  },
-  mistralLogo: {
-    height: 18,
-    width: 70,
-  },
-  poweredSep: {
-    width: 1,
-    height: 14,
-    opacity: 0.3,
-  },
-  tournesolLogo: {
-    width: 18,
-    height: 18,
-  },
-  tournesolLabel: {
-    fontFamily: fontFamily.body,
-    fontSize: fontSize.xs,
-  },
-  platformLogoYt: {
-    height: 28,
-    width: 120,
-  },
-  platformLogoTk: {
-    height: 28,
-    width: 105,
-  },
-  platformDivider: {
-    width: 1,
-    height: 20,
-    opacity: 0.3,
+    opacity: 0.6,
   },
   form: {
     gap: 0,
@@ -523,20 +279,6 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.bodyMedium,
     fontSize: fontSize.sm,
   },
-  separator: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginVertical: sp.xl,
-  },
-  separatorLine: {
-    flex: 1,
-    height: 1,
-  },
-  separatorText: {
-    fontFamily: fontFamily.body,
-    fontSize: fontSize.sm,
-    marginHorizontal: sp.lg,
-  },
   footer: {
     flexDirection: "row",
     justifyContent: "center",
@@ -549,21 +291,5 @@ const styles = StyleSheet.create({
   footerLink: {
     fontFamily: fontFamily.bodySemiBold,
     fontSize: fontSize.sm,
-  },
-  appleButtonWrap: {
-    marginTop: sp.md,
-    position: "relative",
-  },
-  appleButton: {
-    width: "100%",
-    height: 48,
-  },
-  appleButtonOverlay: {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    borderRadius: borderRadius.md,
   },
 });

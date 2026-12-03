@@ -1,23 +1,24 @@
 /**
- * DismissKeyboardView — Wrapper qui dismiss le clavier sur tap-outside.
+ * DismissKeyboardView — ferme le clavier quand on touche une zone vide.
  *
- * Posé en racine de l'app au-dessus du `<Slot />`, il intercepte tous les taps
- * qui ne sont pas absorbés par un enfant interactif (TextInput, Pressable,
- * Button, ScrollView avec keyboardShouldPersistTaps, etc.). Lorsqu'un tap
- * "vide" est détecté, on appelle `Keyboard.dismiss()`.
+ * Posé à la racine de l'app autour de la navigation : un toucher qu'aucun
+ * enfant interactif (TextInput, Pressable, Button…) ne prend remonte jusqu'ici
+ * et ferme le clavier.
  *
- * Pourquoi `Pressable` plutôt que `TouchableWithoutFeedback` ?
- * - `Pressable` propage correctement aux enfants et coopère avec le système
- *   de responder de RN sans dépendre du wrap inutile en single child.
- * - `accessible={false}` empêche le wrapper d'apparaître comme un élément
- *   focusable pour les lecteurs d'écran.
- *
- * NB : on n'utilise PAS `pointerEvents="box-none"` car on a besoin de capter
- * le tap quand il atteint le wrapper (pas absorbé en amont).
+ * Il ne prend le toucher QUE quand le clavier est ouvert. Sur iOS (nouvelle
+ * architecture), une ScrollView refuse de défiler dès qu'un de ses ancêtres
+ * est le « répondeur » JS (RCTScrollViewComponentView,
+ * _shouldDisableScrollInteraction). L'ancien Pressable racine devenait ce
+ * répondeur pour tout doigt posé sur du texte simple : le texte d'une
+ * analyse ne défilait plus du tout.
  */
 
 import React from "react";
-import { Keyboard, Pressable, StyleSheet, type ViewProps } from "react-native";
+import { Keyboard, StyleSheet, View, type ViewProps } from "react-native";
+
+/** Le toucher remonté jusqu'à la racine ne sert qu'à fermer le clavier. */
+export const shouldCaptureTouchForKeyboard = (): boolean =>
+  Keyboard.isVisible();
 
 export const DismissKeyboardView: React.FC<ViewProps> = ({
   children,
@@ -25,16 +26,14 @@ export const DismissKeyboardView: React.FC<ViewProps> = ({
   ...rest
 }) => {
   return (
-    <Pressable
-      onPress={() => Keyboard.dismiss()}
+    <View
       style={[styles.container, style]}
-      accessible={false}
-      android_disableSound
-      android_ripple={null}
+      onStartShouldSetResponder={shouldCaptureTouchForKeyboard}
+      onResponderRelease={() => Keyboard.dismiss()}
       {...rest}
     >
       {children}
-    </Pressable>
+    </View>
   );
 };
 

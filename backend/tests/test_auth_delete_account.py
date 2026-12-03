@@ -72,8 +72,8 @@ async def test_delete_account_purges_r2_for_each_summary():
         return 1
 
     with patch("storage.r2.delete_objects_by_prefix", side_effect=fake_delete), patch(
-        "auth.router.invalidate_user_session", new=AsyncMock()
-    ), patch("auth.router.log_audit", new=AsyncMock()):
+        "auth.account_deletion.invalidate_user_session", new=AsyncMock()
+    ), patch("auth.account_deletion.log_audit", new=AsyncMock()):
         result = await delete_account(
             data=DeleteAccountRequest(password=None),
             current_user=user,
@@ -110,8 +110,8 @@ async def test_delete_account_proceeds_when_r2_fails():
     audit_mock = AsyncMock()
 
     with patch("storage.r2.delete_objects_by_prefix", side_effect=r2_boom), patch(
-        "auth.router.invalidate_user_session", new=invalidate_mock
-    ), patch("auth.router.log_audit", new=audit_mock):
+        "auth.account_deletion.invalidate_user_session", new=invalidate_mock
+    ), patch("auth.account_deletion.log_audit", new=audit_mock):
         result = await delete_account(
             data=DeleteAccountRequest(password=None),
             current_user=user,
@@ -147,8 +147,8 @@ async def test_delete_account_skips_r2_when_no_summaries():
         return 0
 
     with patch("storage.r2.delete_objects_by_prefix", side_effect=fake_delete), patch(
-        "auth.router.invalidate_user_session", new=AsyncMock()
-    ), patch("auth.router.log_audit", new=AsyncMock()):
+        "auth.account_deletion.invalidate_user_session", new=AsyncMock()
+    ), patch("auth.account_deletion.log_audit", new=AsyncMock()):
         result = await delete_account(
             data=DeleteAccountRequest(password=None),
             current_user=user,
@@ -182,8 +182,8 @@ async def test_delete_account_wrong_password_blocks_everything():
         return 1
 
     with patch("storage.r2.delete_objects_by_prefix", side_effect=fake_delete), patch(
-        "auth.router.invalidate_user_session", new=AsyncMock()
-    ), patch("auth.router.log_audit", new=AsyncMock()), patch(
+        "auth.account_deletion.invalidate_user_session", new=AsyncMock()
+    ), patch("auth.account_deletion.log_audit", new=AsyncMock()), patch(
         "db.database.verify_password", return_value=False
     ):
         with pytest.raises(HTTPException) as excinfo:

@@ -1,5 +1,17 @@
+/**
+ * StreamingOverlay — écran de progression d'une analyse.
+ *
+ * Piloté par le suivi global (analysisTasksStore + AnalysisTaskRunner) : il
+ * n'interroge plus le serveur lui-même. Quitter cet écran n'arrête donc pas
+ * le suivi, et l'analyse continue côté serveur même app fermée (notification
+ * push à la fin). L'écran le dit, et propose « Continuer en arrière-plan ».
+ *
+ * La progression affichée suit une courbe douce (le serveur annonce peu
+ * d'étapes) et ne dépasse 98 % qu'à la vraie fin.
+ */
+
 import React, { useEffect, useRef, useCallback, useState } from "react";
-import { View, Text, Pressable, Image, StyleSheet } from "react-native";
+import { View, Text, Pressable, Image, StyleSheet, Alert } from "react-native";
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -7,56 +19,85 @@ import Animated, {
   withRepeat,
   withTiming,
   runOnJS,
+  cancelAnimation,
   Easing,
 } from "react-native-reanimated";
 import Svg, { Circle } from "react-native-svg";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../../contexts/ThemeContext";
+import { useLanguage } from "../../contexts/LanguageContext";
+import { usePushPermissionPrompt } from "../../hooks/usePushPermissionPrompt";
 import { sp, borderRadius } from "../../theme/spacing";
 import { fontFamily, fontSize } from "../../theme/typography";
 import { palette } from "../../theme/colors";
-import { videoApi } from "../../services/api";
-import { useAnalysisStore } from "../../stores/analysisStore";
 
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
 
 // DeepSight spinner assets — wheel only (cosmic background removed to avoid double-logo overlay)
 const SPINNER_WHEEL = require("../../../assets/images/spinner-wheel.jpg");
 
+export type OverlayStatus = "running" | "completed" | "failed";
+
 interface StreamingOverlayProps {
-  taskId: string;
+  /** Progression réelle annoncée par le serveur (0-100). */
+  progress: number;
+  status: OverlayStatus;
+  /** Message d'échec (status "failed"). */
+  errorMessage?: string;
+  /** Appelé après l'animation de fin (status "completed"). */
+  onComplete: () => void;
+  /** Quitter l'écran : l'analyse continue. */
+  onBackground: () => void;
+  /** Annuler l'analyse côté serveur (après confirmation). */
   onCancel: () => void;
-  onComplete: (summaryId?: string) => void;
+  /** Relancer l'analyse après un échec. */
+  onRetry?: () => void;
+  /** Espace réservé en bas (barre d'onglets). */
+  bottomInset?: number;
 }
 
 interface StepConfig {
-  label: string;
+  fr: string;
+  en: string;
   icon: keyof typeof Ionicons.glyphMap;
   targetProgress: number;
 }
 
 const STEPS: StepConfig[] = [
-  { label: "Connexion au serveur", icon: "cloud-outline", targetProgress: 5 },
   {
-    label: "Récupération des métadonnées",
+    fr: "Connexion au serveur",
+    en: "Connecting",
+    icon: "cloud-outline",
+    targetProgress: 5,
+  },
+  {
+    fr: "Récupération des métadonnées",
+    en: "Fetching the metadata",
     icon: "information-circle-outline",
     targetProgress: 15,
   },
   {
-    label: "Extraction de la transcription",
+    fr: "Extraction de la transcription",
+    en: "Extracting the transcript",
     icon: "document-text-outline",
     targetProgress: 40,
   },
   {
-    label: "Analyse IA en cours",
+    fr: "Analyse IA en cours",
+    en: "AI analysis in progress",
     icon: "sparkles-outline",
     targetProgress: 85,
   },
-  { label: "Terminé !", icon: "checkmark-circle-outline", targetProgress: 100 },
+  {
+    fr: "Terminé !",
+    en: "Done!",
+    icon: "checkmark-circle-outline",
+    targetProgress: 100,
+  },
 ];
 
 // Spinner dimensions
-const SPINNER_SIZE = 180;
+const SPINNER_SIZE = 140;
 const RING_SIZE = SPINNER_SIZE + 16;
 const RING_STROKE = 3;
 const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2;
@@ -83,7 +124,7 @@ const FAKE_PROGRESS_TIMELINE = [
   { time: 260000, progress: 98 },
 ];
 
-function getFakeProgress(elapsedMs: number): number {
+export function getFakeProgress(elapsedMs: number): number {
   for (let i = FAKE_PROGRESS_TIMELINE.length - 1; i >= 0; i--) {
     if (elapsedMs >= FAKE_PROGRESS_TIMELINE[i].time) {
       if (i === FAKE_PROGRESS_TIMELINE.length - 1) {
@@ -106,22 +147,28 @@ function getActiveStep(progress: number): number {
   return 0;
 }
 
-const MOTIVATIONAL_MESSAGES = [
-  "Patience, la qualité prend du temps...",
-  "Analyse approfondie en cours...",
-  "Extraction des points clés...",
-  "Évaluation de la fiabilité...",
-  "Structuration du résumé...",
-  "Vérification des sources...",
+const MOTIVATIONAL_MESSAGES: Array<[string, string]> = [
+  ["Patience, la qualité prend du temps...", "Quality takes a little time..."],
+  ["Analyse approfondie en cours...", "In-depth analysis in progress..."],
+  ["Extraction des points clés...", "Extracting the key points..."],
+  ["Évaluation de la fiabilité...", "Assessing reliability..."],
+  ["Structuration du résumé...", "Structuring the summary..."],
+  ["Vérification des sources...", "Checking the sources..."],
 ];
 
 export const StreamingOverlay: React.FC<StreamingOverlayProps> = ({
-  taskId,
-  onCancel,
+  progress,
+  status,
+  errorMessage,
   onComplete,
+  onBackground,
+  onCancel,
+  onRetry,
+  bottomInset = 0,
 }) => {
   const { colors } = useTheme();
-  const store = useAnalysisStore();
+  const { tr } = useLanguage();
+  const push = usePushPermissionPrompt();
   const animProgress = useSharedValue(0);
   const fadeAnim = useSharedValue(1);
   const scaleAnim = useSharedValue(1);
@@ -130,38 +177,43 @@ export const StreamingOverlay: React.FC<StreamingOverlayProps> = ({
   const [displayProgress, setDisplayProgress] = useState(0);
   const [messageIndex, setMessageIndex] = useState(0);
   const [isCompleted, setIsCompleted] = useState(false);
-  const [failedError, setFailedError] = useState<string | null>(null);
-  const failCountRef = useRef(0);
 
   const startTimeRef = useRef(Date.now());
-  const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const fakeProgressRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const realProgressRef = useRef(0);
+  const realProgressRef = useRef(progress);
+  realProgressRef.current = progress;
   const completedRef = useRef(false);
-  const summaryIdRef = useRef<string | undefined>(undefined);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
 
-  // Wheel rotation animation (continuous spin)
+  const isRunning = status === "running";
+
+  // Roue : tourne seulement pendant l'analyse.
   useEffect(() => {
+    if (!isRunning) {
+      cancelAnimation(wheelRotation);
+      return;
+    }
     wheelRotation.value = withRepeat(
       withTiming(360, { duration: 5000, easing: Easing.linear }),
       -1,
       false,
     );
-  }, [wheelRotation]);
+    return () => cancelAnimation(wheelRotation);
+  }, [isRunning, wheelRotation]);
 
-  // Rotate motivational messages
+  // Messages tournants
   useEffect(() => {
+    if (!isRunning) return;
     const interval = setInterval(() => {
       setMessageIndex((prev) => (prev + 1) % MOTIVATIONAL_MESSAGES.length);
     }, 4000);
     return () => clearInterval(interval);
-  }, []);
+  }, [isRunning]);
 
-  // Update display + animated progress
   const updateProgress = useCallback(
-    (progress: number) => {
-      setDisplayProgress(Math.round(progress));
-      animProgress.value = withTiming(progress / 100, {
+    (value: number) => {
+      setDisplayProgress(Math.round(value));
+      animProgress.value = withTiming(value / 100, {
         duration: 800,
         easing: Easing.out(Easing.cubic),
       });
@@ -169,159 +221,55 @@ export const StreamingOverlay: React.FC<StreamingOverlayProps> = ({
     [animProgress],
   );
 
-  // Handle completion animation
-  // ⚠️ Ne PAS appeler store.completeAnalysis() ici : ça mettrait status="completed",
-  // ce qui ferait disparaître l'overlay immédiatement (showStreamingOverlay devient false)
-  // et démontrerait ce composant avant que le setTimeout/onComplete s'exécute.
-  // Résultat : onComplete jamais appelé, summary_id jamais transmis à l'écran parent.
-  // C'est handleStreamingComplete (parent) qui fera resetAnalysis() après réception du summaryId.
-  const handleComplete = useCallback(() => {
-    if (completedRef.current) return;
+  // Progression affichée : la plus haute entre la courbe et le serveur,
+  // plafonnée à 98 % jusqu'à la vraie fin.
+  useEffect(() => {
+    if (!isRunning) return;
+    const tick = () => {
+      const elapsed = Date.now() - startTimeRef.current;
+      const effective = Math.max(
+        getFakeProgress(elapsed),
+        realProgressRef.current,
+      );
+      updateProgress(Math.min(effective, 98));
+    };
+    tick();
+    const interval = setInterval(tick, 500);
+    return () => clearInterval(interval);
+  }, [isRunning, updateProgress]);
+
+  // Fin : 100 %, petite célébration, puis l'écran affiche l'analyse.
+  useEffect(() => {
+    if (status !== "completed" || completedRef.current) return;
     completedRef.current = true;
     setIsCompleted(true);
-
-    // Animate to 100%
     updateProgress(100);
-
-    // Fade out after celebration, then propagate summary_id to parent
     const timer = setTimeout(() => {
       fadeAnim.value = withTiming(0, { duration: 400 });
       scaleAnim.value = withTiming(0.9, { duration: 400 }, () => {
-        runOnJS(onComplete)(summaryIdRef.current);
+        runOnJS(onCompleteRef.current)();
       });
-    }, 1200);
-
+    }, 1000);
     return () => clearTimeout(timer);
-  }, [updateProgress, fadeAnim, scaleAnim, onComplete]);
+  }, [status, updateProgress, fadeAnim, scaleAnim]);
 
-  // Poll backend for real status
-  useEffect(() => {
-    if (!taskId || completedRef.current) return;
-
-    const poll = async () => {
-      try {
-        const status = await videoApi.getStatus(taskId);
-
-        if (completedRef.current) return;
-
-        // Successful poll — reset failure counter
-        failCountRef.current = 0;
-
-        // Update real progress from backend
-        if (status.progress > realProgressRef.current) {
-          realProgressRef.current = status.progress;
-          store.setProgress(status.progress);
-        }
-
-        if (status.summary_id) {
-          summaryIdRef.current = status.summary_id;
-        }
-
-        if (status.status === "cancelled") {
-          if (pollingRef.current) clearInterval(pollingRef.current);
-          if (fakeProgressRef.current) clearInterval(fakeProgressRef.current);
-          onCancel();
-          return;
-        }
-
-        if (status.status === "completed") {
-          summaryIdRef.current = status.summary_id || summaryIdRef.current;
-          handleComplete();
-        } else if (status.status === "failed") {
-          // On ne propage PAS l'échec au store immédiatement pour éviter que
-          // [id].tsx tente de fetcher avec le task_id (≠ summary_id) et affiche une erreur.
-          // On affiche l'erreur dans l'overlay après 3 échecs consécutifs.
-          failCountRef.current += 1;
-          if (failCountRef.current >= 3) {
-            setFailedError(
-              status.error || "L'analyse a échoué. Veuillez réessayer.",
-            );
-            if (pollingRef.current) clearInterval(pollingRef.current);
-            if (fakeProgressRef.current) clearInterval(fakeProgressRef.current);
-          }
-        }
-      } catch (error: unknown) {
-        // Log detailed error info for debugging
-        if (__DEV__) {
-          const apiErr = error as {
-            status?: number;
-            code?: string;
-            message?: string;
-          };
-          console.warn(
-            "[Polling] Status check failed:",
-            JSON.stringify({
-              status: apiErr.status,
-              code: apiErr.code,
-              message: apiErr.message ?? String(error),
-              taskId,
-            }),
-          );
-        }
-
-        // If 401/session expired, don't count as poll failure — token refresh will handle it
-        const apiErr = error as { status?: number; code?: string };
-        if (apiErr.status === 401 || apiErr.code === "SESSION_EXPIRED") {
-          return; // Let RetryService/token refresh handle it
-        }
-
-        // If 404, the task doesn't exist (server restarted or wrong user)
-        if (apiErr.status === 404) {
-          failCountRef.current += 1;
-          if (failCountRef.current >= 3) {
-            setFailedError(
-              "La tâche d'analyse n'a pas été trouvée. Le serveur a peut-être redémarré. Veuillez relancer l'analyse.",
-            );
-            if (pollingRef.current) clearInterval(pollingRef.current);
-            if (fakeProgressRef.current) clearInterval(fakeProgressRef.current);
-          }
-          return;
-        }
-
-        // Network/timeout errors — silently retry next cycle (transient)
-        failCountRef.current += 1;
-        if (failCountRef.current >= 10) {
-          setFailedError("Connexion perdue — on réessaie dans un instant");
-          if (pollingRef.current) clearInterval(pollingRef.current);
-          if (fakeProgressRef.current) clearInterval(fakeProgressRef.current);
-        }
-      }
-    };
-
-    // First poll immediately
-    poll();
-
-    // Then every 3 seconds
-    pollingRef.current = setInterval(poll, 3000);
-
-    return () => {
-      if (pollingRef.current) clearInterval(pollingRef.current);
-    };
-  }, [taskId, store, handleComplete]);
-
-  // Fake progress ticker — runs every 500ms, always moves forward
-  useEffect(() => {
-    if (completedRef.current) return;
-
-    fakeProgressRef.current = setInterval(() => {
-      if (completedRef.current) return;
-
-      const elapsed = Date.now() - startTimeRef.current;
-      const fakeProgress = getFakeProgress(elapsed);
-      const realProgress = realProgressRef.current;
-
-      // Use whichever is higher: fake or real
-      const effectiveProgress = Math.max(fakeProgress, realProgress);
-
-      // Cap at 98% until real completion (backend posts progress=100 only at the very end)
-      const cappedProgress = Math.min(effectiveProgress, 98);
-      updateProgress(cappedProgress);
-    }, 500);
-
-    return () => {
-      if (fakeProgressRef.current) clearInterval(fakeProgressRef.current);
-    };
-  }, [updateProgress]);
+  const confirmCancel = useCallback(() => {
+    Alert.alert(
+      tr("Annuler l'analyse ?", "Cancel the analysis?"),
+      tr(
+        "L'analyse sera arrêtée. Pour la garder, choisis plutôt « Continuer en arrière-plan ».",
+        "The analysis will stop. To keep it, choose “Continue in the background” instead.",
+      ),
+      [
+        { text: tr("Non", "No"), style: "cancel" },
+        {
+          text: tr("Annuler l'analyse", "Cancel the analysis"),
+          style: "destructive",
+          onPress: onCancel,
+        },
+      ],
+    );
+  }, [onCancel, tr]);
 
   const activeStep = getActiveStep(displayProgress);
 
@@ -338,32 +286,53 @@ export const StreamingOverlay: React.FC<StreamingOverlayProps> = ({
     transform: [{ rotate: `${wheelRotation.value}deg` }],
   }));
 
-  // ── Écran d'erreur définitif (après 3 sondages 'failed') ──────────────────
-  if (failedError) {
+  // ── Échec ──────────────────────────────────────────────────────────────
+  if (status === "failed") {
     return (
-      <View style={[styles.overlay, { backgroundColor: colors.bgPrimary }]}>
+      <View
+        style={[
+          styles.overlay,
+          { backgroundColor: colors.bgPrimary, paddingBottom: bottomInset },
+        ]}
+        testID="streaming-overlay-failed"
+      >
         <Ionicons
           name="alert-circle-outline"
           size={64}
           color={palette.red ?? "#ef4444"}
         />
         <Text style={[styles.errorTitle, { color: colors.textPrimary }]}>
-          Analyse échouée
+          {tr("Analyse échouée", "Analysis failed")}
         </Text>
         <Text style={[styles.errorMessage, { color: colors.textSecondary }]}>
-          {failedError}
+          {errorMessage ||
+            tr(
+              "L'analyse a échoué. Réessaie dans un instant.",
+              "The analysis failed. Try again in a moment.",
+            )}
         </Text>
+        {onRetry ? (
+          <Pressable
+            onPress={onRetry}
+            style={[
+              styles.primaryButton,
+              { backgroundColor: colors.accentPrimary },
+            ]}
+            accessibilityRole="button"
+            testID="streaming-overlay-retry"
+          >
+            <Text style={styles.primaryButtonText}>
+              {tr("Relancer l'analyse", "Start again")}
+            </Text>
+          </Pressable>
+        ) : null}
         <Pressable
-          onPress={onCancel}
-          style={[
-            styles.cancelButton,
-            { borderColor: colors.border, marginTop: sp["2xl"] },
-          ]}
-          accessibilityLabel="Retour"
+          onPress={onBackground}
+          style={styles.linkButton}
           accessibilityRole="button"
         >
-          <Text style={[styles.cancelText, { color: colors.textTertiary }]}>
-            Retour
+          <Text style={[styles.linkButtonText, { color: colors.textTertiary }]}>
+            {tr("Retour", "Back")}
           </Text>
         </Pressable>
       </View>
@@ -374,13 +343,13 @@ export const StreamingOverlay: React.FC<StreamingOverlayProps> = ({
     <Animated.View
       style={[
         styles.overlay,
-        { backgroundColor: colors.bgPrimary },
+        { backgroundColor: colors.bgPrimary, paddingBottom: bottomInset },
         containerStyle,
       ]}
+      testID="streaming-overlay"
     >
       {/* DeepSight Spinner + Progress Ring */}
       <View style={styles.spinnerWrapper}>
-        {/* Thin progress ring around the spinner */}
         <Svg width={RING_SIZE} height={RING_SIZE} style={styles.progressRing}>
           <Circle
             cx={RING_SIZE / 2}
@@ -406,7 +375,6 @@ export const StreamingOverlay: React.FC<StreamingOverlayProps> = ({
           />
         </Svg>
 
-        {/* Wheel (rotating) — single layer, no static background overlay */}
         <Animated.View style={[styles.spinnerImageWrapper, wheelStyle]}>
           <Image
             source={SPINNER_WHEEL}
@@ -415,17 +383,15 @@ export const StreamingOverlay: React.FC<StreamingOverlayProps> = ({
           />
         </Animated.View>
 
-        {/* Percentage overlay */}
         <View style={styles.percentageContainer}>
           <Text style={styles.progressText}>{displayProgress}%</Text>
         </View>
       </View>
 
-      {/* Motivational message */}
       <Text style={[styles.motivationalText, { color: colors.textTertiary }]}>
         {isCompleted
-          ? "Analyse terminée !"
-          : MOTIVATIONAL_MESSAGES[messageIndex]}
+          ? tr("Analyse terminée !", "Analysis complete!")
+          : tr(...MOTIVATIONAL_MESSAGES[messageIndex])}
       </Text>
 
       {/* Steps */}
@@ -445,14 +411,14 @@ export const StreamingOverlay: React.FC<StreamingOverlayProps> = ({
           }
 
           return (
-            <View key={step.label} style={styles.stepRow}>
+            <View key={step.fr} style={styles.stepRow}>
               <Ionicons
                 name={
                   isStepComplete || (isCompleted && index === STEPS.length - 1)
                     ? "checkmark-circle"
                     : step.icon
                 }
-                size={20}
+                size={18}
                 color={iconColor}
               />
               <Text
@@ -462,7 +428,7 @@ export const StreamingOverlay: React.FC<StreamingOverlayProps> = ({
                   isActive && styles.stepLabelActive,
                 ]}
               >
-                {step.label}
+                {tr(step.fr, step.en)}
               </Text>
               {isActive && !isCompleted && (
                 <View
@@ -477,18 +443,91 @@ export const StreamingOverlay: React.FC<StreamingOverlayProps> = ({
         })}
       </View>
 
-      {/* Cancel button */}
       {!isCompleted && (
-        <Pressable
-          onPress={onCancel}
-          style={[styles.cancelButton, { borderColor: colors.border }]}
-          accessibilityLabel="Annuler l'analyse"
-          accessibilityRole="button"
-        >
-          <Text style={[styles.cancelText, { color: colors.textTertiary }]}>
-            Annuler
-          </Text>
-        </Pressable>
+        <>
+          {/* L'analyse continue sans l'utilisateur */}
+          <View
+            style={[
+              styles.backgroundNote,
+              {
+                backgroundColor: colors.bgElevated,
+                borderColor: colors.border,
+              },
+            ]}
+            testID="streaming-overlay-background-note"
+          >
+            <Ionicons name="time-outline" size={18} color={palette.gold} />
+            <Text
+              style={[
+                styles.backgroundNoteText,
+                { color: colors.textSecondary },
+              ]}
+            >
+              {push.state === "granted"
+                ? tr(
+                    "Tu peux quitter cet écran ou fermer l'app : l'analyse continue et on te prévient dès qu'elle est prête.",
+                    "You can leave this screen or close the app: the analysis keeps going and we'll notify you when it's ready.",
+                  )
+                : tr(
+                    "Tu peux quitter cet écran : l'analyse continue et t'attendra dans ta bibliothèque.",
+                    "You can leave this screen: the analysis keeps going and will wait for you in your library.",
+                  )}
+            </Text>
+          </View>
+
+          {push.state === "askable" || push.state === "blocked" ? (
+            <Pressable
+              onPress={push.enable}
+              style={styles.linkButton}
+              accessibilityRole="button"
+              testID="streaming-overlay-enable-push"
+            >
+              <Ionicons
+                name="notifications-outline"
+                size={16}
+                color={palette.gold}
+              />
+              <Text style={[styles.linkButtonText, { color: palette.gold }]}>
+                {push.state === "blocked"
+                  ? tr(
+                      "Activer les notifications dans les Réglages",
+                      "Turn on notifications in Settings",
+                    )
+                  : tr(
+                      "Me prévenir quand c'est prêt",
+                      "Notify me when it's ready",
+                    )}
+              </Text>
+            </Pressable>
+          ) : null}
+
+          <Pressable
+            onPress={onBackground}
+            style={[
+              styles.primaryButton,
+              { backgroundColor: colors.accentPrimary },
+            ]}
+            accessibilityRole="button"
+            testID="streaming-overlay-background"
+          >
+            <Text style={styles.primaryButtonText}>
+              {tr("Continuer en arrière-plan", "Continue in the background")}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={confirmCancel}
+            style={styles.linkButton}
+            accessibilityRole="button"
+            testID="streaming-overlay-cancel"
+          >
+            <Text
+              style={[styles.linkButtonText, { color: colors.textTertiary }]}
+            >
+              {tr("Annuler l'analyse", "Cancel the analysis")}
+            </Text>
+          </Pressable>
+        </>
       )}
     </Animated.View>
   );
@@ -500,7 +539,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     zIndex: 10,
-    paddingHorizontal: sp["3xl"],
+    paddingHorizontal: sp["2xl"],
   },
   spinnerWrapper: {
     width: RING_SIZE,
@@ -543,13 +582,13 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.body,
     fontSize: fontSize.sm,
     marginTop: sp.md,
-    marginBottom: sp["3xl"],
+    marginBottom: sp.xl,
     textAlign: "center",
     minHeight: 20,
   },
   stepsContainer: {
     width: "100%",
-    gap: sp.lg,
+    gap: sp.md,
   },
   stepRow: {
     flexDirection: "row",
@@ -558,7 +597,7 @@ const styles = StyleSheet.create({
   },
   stepLabel: {
     fontFamily: fontFamily.body,
-    fontSize: fontSize.base,
+    fontSize: fontSize.sm,
     flex: 1,
   },
   stepLabelActive: {
@@ -569,14 +608,43 @@ const styles = StyleSheet.create({
     height: 6,
     borderRadius: 3,
   },
-  cancelButton: {
-    marginTop: sp["4xl"],
-    paddingVertical: sp.md,
-    paddingHorizontal: sp["2xl"],
+  backgroundNote: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: sp.sm,
+    marginTop: sp.xl,
+    padding: sp.md,
     borderRadius: borderRadius.lg,
     borderWidth: 1,
+    width: "100%",
   },
-  cancelText: {
+  backgroundNoteText: {
+    flex: 1,
+    fontFamily: fontFamily.body,
+    fontSize: fontSize.sm,
+    lineHeight: fontSize.sm * 1.45,
+  },
+  primaryButton: {
+    marginTop: sp.lg,
+    paddingVertical: sp.md,
+    paddingHorizontal: sp["2xl"],
+    borderRadius: borderRadius.full,
+    alignSelf: "stretch",
+    alignItems: "center",
+  },
+  primaryButtonText: {
+    fontFamily: fontFamily.bodySemiBold,
+    fontSize: fontSize.base,
+    color: "#ffffff",
+  },
+  linkButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: sp.xs,
+    marginTop: sp.sm,
+    paddingVertical: sp.sm,
+  },
+  linkButtonText: {
     fontFamily: fontFamily.bodyMedium,
     fontSize: fontSize.sm,
   },

@@ -190,6 +190,14 @@ async def extract_external_pages(
     de décider quoi faire du None (skip persistence) ou du dict (persist sur
     Summary.external_pages).
     """
+    from core.config import is_public_data_only
+
+    if is_public_data_only():
+        # 🔒 PUBLIC_DATA_ONLY : récupérer le HTML de sites tiers (avec repli par
+        # proxy en cas de blocage) = scraping.
+        logger.info("[EXTERNAL_PAGES] PUBLIC_DATA_ONLY: external page scraping disabled")
+        return None
+
     try:
         # ── Plan gating
         plan = _normalize_plan(user_plan)

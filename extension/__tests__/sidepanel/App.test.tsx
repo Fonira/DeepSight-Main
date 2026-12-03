@@ -8,133 +8,24 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { resetChromeMocks } from "../setup/chrome-api-mock";
 import { App } from "../../src/sidepanel/App";
+import { FEATURES } from "../../src/utils/features";
 
 // Mock useTranslation to avoid chrome.storage.sync dependency in tests
 jest.mock("../../src/i18n/useTranslation", () => ({
+  // Vraies traductions FR : un dictionnaire partiel cassait le rendu dès
+  // qu'un composant lisait une clé absente.
   useTranslation: () => ({
-    t: {
-      common: {
-        login: "Se connecter",
-        logout: "Déconnexion",
-        retry: "Réessayer",
-        createAccount: "Créer un compte",
-        viewPlans: "Voir les plans",
-        unlock: "Débloquer",
-        analyses: "analyses",
-        credits: "crédits",
-      },
-      login: {
-        tagline: "Ne subissez plus vos vidéos — interrogez-les.",
-        badgeFr: "IA Française",
-        badgeEu: "Données en Europe",
-        googleLoading: "Connexion Google...",
-        googleButton: "Continuer avec Google",
-        divider: "ou",
-        emailPlaceholder: "Adresse e-mail",
-        passwordPlaceholder: "Mot de passe",
-        loginLoading: "Connexion...",
-        guestButton: "Essayer sans compte (1 analyse gratuite)",
-        privacy: "Confidentialité",
-        terms: "CGU",
-      },
-      plans: {
-        free: "Gratuit",
-        pro: "Pro",
-        starter: "Standard",
-        student: "Starter",
-      },
-      upsell: {
-        free: {
-          label: "Starter",
-          feature: "Flashcards + Cartes mentales",
-          price: "2,99€",
-        },
-        etudiant: {
-          label: "Standard",
-          feature: "Recherche web IA + 50 analyses",
-          price: "5,99€",
-        },
-        student: {
-          label: "Standard",
-          feature: "Recherche web IA + 50 analyses",
-          price: "5,99€",
-        },
-        starter: {
-          label: "Pro",
-          feature: "Playlists + Exports + Chat illimité",
-          price: "12,99€",
-        },
-      },
-      promos: {
-        free: [
-          { text: "Révisez avec des Flashcards IA", cta: "Débloquer Starter" },
-          { text: "Cartes mentales IA", cta: "Voir les plans" },
-          { text: "Seulement 5 analyses/mois ?", cta: "Upgrade" },
-        ],
-        starter: [
-          { text: "Recherche web IA", cta: "Débloquer" },
-          { text: "50 analyses/mois", cta: "Voir les plans" },
-        ],
-        standard: [
-          { text: "Analysez des playlists", cta: "Débloquer Pro" },
-          { text: "Exportez en PDF/DOCX", cta: "Voir les plans" },
-        ],
-        pro: [
-          { text: "DeepSight sur mobile", cta: "Télécharger" },
-          { text: "Gérez vos playlists", cta: "Ouvrir" },
-        ],
-      },
-      analysis: {
-        noVideo: "Ouvre une vidéo YouTube ou TikTok",
-        analyzeButton: "Analyser cette vidéo",
-        starting: "Démarrage...",
-        processing: "Traitement...",
-        failed: "Analyse échouée",
-        startFailed: "Impossible de démarrer",
-        recent: "Analyses récentes",
-        quotaExceeded: "Quota atteint",
-        quotaExceededText: "Passez au plan supérieur",
-        mode: "Mode",
-        language: "Langue",
-        modes: {
-          standard: "Standard",
-          accessible: "Accessible",
-          expert: "Expert",
-        },
-        languages: {
-          fr: "Français",
-          en: "English",
-          es: "Español",
-          de: "Deutsch",
-        },
-      },
-      guest: {
-        banner: "Mode découverte",
-        exhaustedText: "Créez un compte gratuit",
-      },
-      credits: {
-        critical: "Plus que {count} crédits",
-        recharge: "Recharger",
-        remaining: "{count} crédits",
-        low: "cr.",
-      },
-      mistral: { badge: "Propulsé par Mistral AI" },
-      voiceCall: {
-        buttonLabel: "Appel rapide",
-        buttonAriaLabel: "Voice call",
-        buttonLabelFloating: "🎙️",
-        trialBadge: "1 essai gratuit",
-        trialUsed: "Essai utilisé",
-        trialUsedTitle: "Essai utilisé — passer en Expert",
-        minutesRemaining: "{count} min restantes",
-        upgradeBadge: "Passer en Expert",
-        callActive: { settingsAriaLabel: "Réglages voix" },
-      },
-    },
+    t: jest.requireActual("../../src/i18n/fr.json"),
     language: "fr",
     setLanguage: jest.fn(),
   }),
 }));
+
+const fr = jest.requireActual("../../src/i18n/fr.json") as {
+  login: { guestButton: string };
+  guest: { banner: string };
+  errors: { privateMode: string };
+};
 
 beforeEach(() => {
   resetChromeMocks();
@@ -201,7 +92,7 @@ describe("App — unauthenticated state", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText("Essayer sans compte (1 analyse gratuite)"),
+        screen.getByText(fr.login.guestButton),
       ).toBeInTheDocument();
     });
   });
@@ -218,16 +109,21 @@ describe("App — unauthenticated state", () => {
 });
 
 // ── Login flow ──
+/** Réponses du SW par action (l'ordre des appels varie selon les vues). */
+function mockSwByAction(responses: Record<string, unknown>): void {
+  (chrome.runtime.sendMessage as jest.Mock).mockImplementation(
+    (msg: { action?: string }) =>
+      Promise.resolve(responses[msg?.action ?? ""] ?? {}),
+  );
+}
+
 describe("App — login flow", () => {
   it("transitions to main view on successful login", async () => {
     const user = userEvent.setup();
 
-    // First call: CHECK_AUTH → not authenticated
-    // Second call: LOGIN → success
-    // Third call: GET_PLAN → plan info
-    (chrome.runtime.sendMessage as jest.Mock)
-      .mockResolvedValueOnce({ authenticated: false })
-      .mockResolvedValueOnce({
+    mockSwByAction({
+      CHECK_AUTH: { authenticated: false },
+      LOGIN: {
         success: true,
         user: {
           id: 1,
@@ -237,8 +133,8 @@ describe("App — login flow", () => {
           credits: 100,
           credits_monthly: 150,
         },
-      })
-      .mockResolvedValueOnce({
+      },
+      GET_PLAN: {
         success: true,
         plan: {
           plan_name: "Gratuit",
@@ -249,7 +145,8 @@ describe("App — login flow", () => {
           credits_monthly: 150,
           features: {},
         },
-      });
+      },
+    });
 
     render(<App />);
 
@@ -281,9 +178,10 @@ describe("App — login flow", () => {
   it("shows error on failed login", async () => {
     const user = userEvent.setup();
 
-    (chrome.runtime.sendMessage as jest.Mock)
-      .mockResolvedValueOnce({ authenticated: false }) // CHECK_AUTH
-      .mockResolvedValueOnce({ success: false, error: "Invalid credentials" }); // LOGIN
+    mockSwByAction({
+      CHECK_AUTH: { authenticated: false },
+      LOGIN: { success: false, error: "Invalid credentials" },
+    });
 
     render(<App />);
 
@@ -362,6 +260,210 @@ describe("App — authenticated state", () => {
   });
 });
 
+describe("App — private mode", () => {
+  it("shows the private-mode message instead of [object Object]", async () => {
+    const user = userEvent.setup();
+    mockSwByAction({
+      CHECK_AUTH: { authenticated: false },
+      LOGIN: {
+        success: false,
+        error: "DeepSight est temporairement en accès privé (maintenance).",
+        errorCode: "private_mode",
+        httpStatus: 403,
+      },
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText("Adresse e-mail")).toBeInTheDocument();
+    });
+    await user.type(screen.getByPlaceholderText("Adresse e-mail"), "a@b.c");
+    await user.type(screen.getByPlaceholderText("Mot de passe"), "secret");
+    await user.click(screen.getByText("Se connecter"));
+
+    await waitFor(() => {
+      expect(screen.getByText(fr.errors.privateMode)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/object Object/)).not.toBeInTheDocument();
+  });
+});
+
+describe("App — two-factor authentication", () => {
+  const mfaRequired = {
+    success: false,
+    error: "Saisissez le code à 6 chiffres de votre application d'authentification.",
+    errorCode: "mfa_required",
+    httpStatus: 403,
+    errorDetail: { code: "mfa_required", mfa_token: "mfa-token-1" },
+  };
+
+  async function signInWithPassword(
+    user: ReturnType<typeof userEvent.setup>,
+  ): Promise<void> {
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText("Adresse e-mail")).toBeInTheDocument();
+    });
+    await user.type(screen.getByPlaceholderText("Adresse e-mail"), "a@b.c");
+    await user.type(screen.getByPlaceholderText("Mot de passe"), "secret");
+    await user.click(screen.getByText("Se connecter"));
+  }
+
+  it("asks for the code, then sends VERIFY_2FA with the mfa_token", async () => {
+    const user = userEvent.setup();
+    mockSwByAction({
+      CHECK_AUTH: { authenticated: false },
+      LOGIN: mfaRequired,
+      VERIFY_2FA: {
+        success: true,
+        user: { id: 1, username: "boss", email: "a@b.c", plan: "expert", credits: 1 },
+      },
+    });
+
+    await signInWithPassword(user);
+    const codeInput = await screen.findByLabelText("Code de vérification");
+    // Une étape, pas une erreur
+    expect(document.querySelector(".login-error")).toBeNull();
+
+    await user.type(codeInput, "123456");
+    await user.click(screen.getByText("Vérifier"));
+
+    await waitFor(() => {
+      expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({
+        action: "VERIFY_2FA",
+        data: { mfaToken: "mfa-token-1", code: "123456" },
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByLabelText("Code de vérification")).not.toBeInTheDocument();
+    });
+  });
+
+  it("shows the wrong-code message and lets the user retry", async () => {
+    const user = userEvent.setup();
+    mockSwByAction({
+      CHECK_AUTH: { authenticated: false },
+      LOGIN: mfaRequired,
+      VERIFY_2FA: {
+        success: false,
+        error: "Code incorrect.",
+        errorCode: "2fa_invalid_code",
+        httpStatus: 400,
+      },
+    });
+
+    await signInWithPassword(user);
+    await user.type(await screen.findByLabelText("Code de vérification"), "000000");
+    await user.click(screen.getByText("Vérifier"));
+
+    expect(
+      await screen.findByText(
+        "Code incorrect. Vérifiez l'heure de votre téléphone et réessayez.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Code de vérification")).toHaveValue("");
+  });
+
+  it("goes back to the sign-in form", async () => {
+    const user = userEvent.setup();
+    mockSwByAction({ CHECK_AUTH: { authenticated: false }, LOGIN: mfaRequired });
+
+    await signInWithPassword(user);
+    await screen.findByLabelText("Code de vérification");
+    await user.click(screen.getByText("Retour"));
+
+    expect(await screen.findByPlaceholderText("Adresse e-mail")).toBeInTheDocument();
+  });
+});
+
+// ── voice_available relu sur l'API à l'ouverture ──
+describe("App — voix suivant l'API", () => {
+  it("re-reads the user on open, so the call button follows voice_available", async () => {
+    const storedUser = {
+      id: 1,
+      username: "alice",
+      email: "alice@test.com",
+      plan: "pro",
+      credits: 12000,
+      credits_monthly: 15000,
+    };
+    mockSwByAction({
+      CHECK_AUTH: { authenticated: true, user: storedUser },
+      GET_PLAN: {
+        success: true,
+        plan: {
+          plan_name: "Pro",
+          plan_id: "pro",
+          monthly_analyses: 25,
+          analyses_this_month: 0,
+          credits: 12000,
+          credits_monthly: 15000,
+          features: {},
+        },
+      },
+      // L'API a ElevenLabs branché depuis le dernier login.
+      GET_USER: { success: true, user: { ...storedUser, voice_available: true } },
+    });
+    (chrome.tabs.query as jest.Mock).mockImplementation(
+      (_q: unknown, cb?: (tabs: unknown[]) => void) => {
+        const tabs = [
+          {
+            id: 1,
+            url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            title: "Test Video",
+          },
+        ];
+        if (typeof cb === "function") cb(tabs);
+        return Promise.resolve(tabs);
+      },
+    );
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(document.querySelector("button.voice-call-btn")).not.toBeNull();
+    });
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "GET_USER" }),
+    );
+  });
+});
+
+// ── Build sans voix ──
+describe("App — build sans voix", () => {
+  beforeEach(() => {
+    FEATURES.voice = false;
+  });
+
+  afterEach(() => {
+    FEATURES.voice = true;
+    delete (chrome.storage as unknown as { session?: unknown }).session;
+  });
+
+  it("ignores a pending voice call left in session storage and purges it", async () => {
+    const get = jest.fn().mockResolvedValue({
+      pendingVoiceCall: { videoId: "abc123", videoTitle: "Vidéo" },
+      voicePanelContext: { summaryId: null, videoId: null },
+    });
+    const remove = jest.fn().mockResolvedValue(undefined);
+    (chrome.storage as unknown as { session: unknown }).session = {
+      get,
+      remove,
+    };
+    mockSwByAction({ CHECK_AUTH: { authenticated: false } });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText("Adresse e-mail")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("conversation-view")).not.toBeInTheDocument();
+    expect(get).not.toHaveBeenCalledWith("pendingVoiceCall");
+    expect(remove).toHaveBeenCalledWith("pendingVoiceCall");
+    expect(remove).toHaveBeenCalledWith("voicePanelContext");
+  });
+});
+
 // ── Guest mode ──
 describe("App — guest mode", () => {
   it("enters guest mode when clicking guest button", async () => {
@@ -391,17 +493,17 @@ describe("App — guest mode", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText("Essayer sans compte (1 analyse gratuite)"),
+        screen.getByText(fr.login.guestButton),
       ).toBeInTheDocument();
     });
 
     await user.click(
-      screen.getByText("Essayer sans compte (1 analyse gratuite)"),
+      screen.getByText(fr.login.guestButton),
     );
 
     await waitFor(() => {
       // Should show guest banner and main view
-      expect(screen.getByText("Mode découverte")).toBeInTheDocument();
+      expect(screen.getByText(fr.guest.banner)).toBeInTheDocument();
     });
   });
 });

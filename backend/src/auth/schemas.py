@@ -24,8 +24,8 @@ class UserRegister(BaseModel):
 
     SSOT vocabulary `signup_source` aligné avec `utmCapture.ts` frontend
     et `acquisition_channel` Stripe (sub-agent Q parallel PR) :
-        product_hunt | twitter | reddit | linkedin | indiehackers |
-        hackernews | karim_inmail | mobile_deeplink | direct.
+        product_hunt | twitter | linkedin | indiehackers | hackernews |
+        karim_inmail | mobile_deeplink | direct.
     """
 
     username: str = Field(..., min_length=3, max_length=50)
@@ -222,7 +222,16 @@ class GoogleNotRegisteredResponse(BaseModel):
 class DeleteAccountRequest(BaseModel):
     """Schéma pour supprimer le compte"""
 
-    password: Optional[str] = None  # Optionnel pour les comptes Google
+    password: Optional[str] = None  # Optionnel pour les comptes Google / Apple / Facebook
+    # Comptes reliés à Google, Apple ou Facebook : « SUPPRIMER » (ou « DELETE »).
+    confirmation: Optional[str] = Field(default=None, max_length=32)
+
+
+class OAuthExchangeRequest(BaseModel):
+    """App mobile : code reçu sur deepsight://oauth-callback + secret PKCE de l'app."""
+
+    login_code: str = Field(..., min_length=20, max_length=2048)
+    code_verifier: str = Field(..., min_length=43, max_length=128)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -324,6 +333,18 @@ class UserResponse(BaseModel):
         description="User preferences JSON (ambient_lighting_enabled, future feature flags)",
     )
 
+    # Connexions sociales reliées (google, apple, facebook) : l'app demande alors
+    # le mot SUPPRIMER plutôt qu'un mot de passe pour supprimer le compte.
+    auth_providers: list[str] = Field(default_factory=list)
+
+    @field_validator("auth_providers", mode="before")
+    @classmethod
+    def _coerce_auth_providers(cls, v):
+        # Tolère les MagicMock des fixtures de tests (comme `preferences`).
+        if not isinstance(v, (list, tuple)):
+            return []
+        return [str(item) for item in v if isinstance(item, str)]
+
     @field_validator("preferences", mode="before")
     @classmethod
     def _coerce_preferences(cls, v):
@@ -340,6 +361,30 @@ class UserResponse(BaseModel):
     def credits_remaining(self) -> int:
         """Alias pour compatibilité frontend"""
         return self.credits
+
+    @computed_field
+    @property
+    def visual_analysis_available(self) -> bool:
+        """Couche visuelle activée sur le serveur (VISUAL_ANALYSIS_ENABLED).
+
+        Sans elle, une ré-analyse « avec le visuel » coûte un crédit et
+        produit un doublon sans visuel : le frontend masque alors le bouton.
+        """
+        from core.config import is_visual_analysis_enabled
+
+        return is_visual_analysis_enabled()
+
+    @computed_field
+    @property
+    def voice_available(self) -> bool:
+        """Appels vocaux ElevenLabs utilisables : clé configurée, kill switch coupé.
+
+        Ne dit rien du plan, que /voice/session vérifie toujours. L'extension
+        masque ses boutons d'appel quand c'est faux.
+        """
+        from core.config import is_voice_call_available
+
+        return is_voice_call_available(is_admin=bool(self.is_admin), email=self.email)
 
     class Config:
         from_attributes = True

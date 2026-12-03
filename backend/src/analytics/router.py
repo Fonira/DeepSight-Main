@@ -69,6 +69,7 @@ class EventPayload(BaseModel):
             "upgrade_plan_selected",
             "upgrade_checkout_started",
             "analysis_deleted",
+            "payment_cancel_reason",
         }
         if v not in allowed:
             raise ValueError(f"Unknown event: {v}")
@@ -102,9 +103,13 @@ async def ingest_events(
     📊 Reçoit un batch d'événements analytics.
     Pas d'auth requise (les événements pré-login sont aussi importants).
     Le user_id est extrait des properties si présent.
+
+    RGPD : l'IP n'est plus enregistrée, et les événements de l'app mobile sont
+    ignorés (l'app n'envoie plus de statistiques ; les anciennes versions le
+    faisaient sans consentement). Conservation : 13 mois (privacy/retention.py).
     """
-    # Rate limit basique par IP
-    client_ip = request.client.host if request.client else "unknown"
+    if batch.platform == "mobile":
+        return {"status": "ok", "inserted": 0}
 
     inserted = 0
     for event in batch.events:
@@ -122,7 +127,6 @@ async def ingest_events(
                 session_id=event.session_id,
                 platform=batch.platform,
                 properties=json.dumps(event.properties) if event.properties else None,
-                client_ip=client_ip,
                 event_timestamp=datetime.fromisoformat(event.timestamp.replace("Z", "+00:00")),
             )
             session.add(db_event)

@@ -47,13 +47,13 @@ const FAQ_ITEMS: FaqItem[] = [
   {
     question: "Quels sont les différents plans disponibles ?",
     answer:
-      "Nous proposons un plan Gratuit (5 analyses/mois), Pro (8,99€, 25 analyses + voice chat + fact-checking) et Expert (19,99€, 100 analyses + playlists + deep research). Essai 7 jours sans CB sur Pro et Expert. Réduction -17% sur les abonnements annuels.",
+      "Nous proposons un plan Gratuit (5 analyses/mois), Pro (8,99€, 25 analyses + Tuteur IA + fact-checking) et Expert (19,99€, 100 analyses + playlists + deep research). Essai 7 jours sans CB sur Pro et Expert. Réduction -17% sur les abonnements annuels.",
     icon: CreditCard,
   },
   {
     question: "Mes données sont-elles protégées ?",
     answer:
-      "Oui, DeepSight est conforme au RGPD. Vos données sont chiffrées, stockées sur des serveurs sécurisés en Europe (Hetzner + Vercel), et ne sont jamais partagées avec des tiers. Vous pouvez supprimer votre compte et toutes vos données à tout moment.",
+      "Oui, DeepSight est conforme au RGPD. Vos données sont chiffrées, stockées sur des serveurs sécurisés en Allemagne (netcup, UE), et ne sont jamais partagées avec des tiers. Vous pouvez supprimer votre compte et toutes vos données à tout moment.",
     icon: Shield,
   },
   {

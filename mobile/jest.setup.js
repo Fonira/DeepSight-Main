@@ -35,6 +35,22 @@ jest.mock("@react-native-async-storage/async-storage", () =>
   require("@react-native-async-storage/async-storage/jest/async-storage-mock"),
 );
 
+// expo-audio : module natif absent sous Jest. La dictée (hooks/useDictation)
+// l'importe ; les tests qui la vérifient remplacent ce mock par le leur.
+jest.mock("expo-audio", () => ({
+  useAudioRecorder: () => ({
+    prepareToRecordAsync: jest.fn(() => Promise.resolve()),
+    record: jest.fn(),
+    stop: jest.fn(() => Promise.resolve()),
+    uri: null,
+  }),
+  RecordingPresets: { HIGH_QUALITY: {} },
+  requestRecordingPermissionsAsync: jest.fn(() =>
+    Promise.resolve({ granted: true }),
+  ),
+  setAudioModeAsync: jest.fn(() => Promise.resolve()),
+}));
+
 jest.mock("expo-clipboard", () => ({
   setStringAsync: jest.fn(),
   getStringAsync: jest.fn(),

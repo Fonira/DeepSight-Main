@@ -60,9 +60,14 @@ from core.config import (
     get_elevenlabs_key,
     get_mistral_key,
     get_youtube_proxy,
+    is_public_data_only,
     TRANSCRIPT_CONFIG,
 )
 from core.http_client import shared_http_client, get_proxied_client, record_proxied_response, smart_request
+from core.logging import logger
+from transcripts.supadata_metadata import supadata_media_duration, supadata_thumbnail_url
+from transcripts.supadata_transcript import supadata_segments_to_texts as _supadata_segments_to_texts
+from transcripts.voxtral_stt import DEFAULT_VOXTRAL_STT_MODEL, transcribe_without_captions, voxtral_stt_enabled
 
 # 💾 Cache pour les transcripts (TTL 24h)
 try:
@@ -498,7 +503,8 @@ async def get_video_info(video_id: str) -> Optional[Dict[str, Any]]:
                 )
                 if resp.status_code == 200:
                     data = resp.json()
-                    duration = data.get("duration", 0) or 0
+                    # Format unifié Supadata : durée sous media.duration.
+                    duration = int(supadata_media_duration(data) or 0)
                     if duration > 0:
                         print(f"  ✅ [SUPADATA] Metadata OK - Duration: {duration}s", flush=True)
                         # 📊 Support both new unified format (author/stats objects)
@@ -522,9 +528,8 @@ async def get_video_info(video_id: str) -> Optional[Dict[str, Any]]:
                             "video_id": video_id,
                             "title": data.get("title", "Unknown"),
                             "channel": channel_name,
-                            "thumbnail_url": data.get(
-                                "thumbnail", f"https://img.youtube.com/vi/{video_id}/maxresdefault.jpg"
-                            ),
+                            "thumbnail_url": supadata_thumbnail_url(data)
+                            or f"https://img.youtube.com/vi/{video_id}/maxresdefault.jpg",
                             "duration": duration,
                             "upload_date": data.get("uploadDate") or data.get("createdAt"),
                             "description": (data.get("description", "") or "")[:2000],
@@ -556,7 +561,9 @@ async def get_video_info(video_id: str) -> Optional[Dict[str, Any]]:
 
     # ─── Invidious (fallback) ─────────────────────────────────────────────
     # Essayer plusieurs instances Invidious
-    for instance in INVIDIOUS_INSTANCES[:5]:  # Essayer 5 instances
+    # 🔒 PUBLIC_DATA_ONLY : Invidious relaie YouTube sans API officielle = scraping.
+    invidious_instances = [] if is_public_data_only() else INVIDIOUS_INSTANCES[:5]
+    for instance in invidious_instances:  # Essayer 5 instances
         try:
             # 🔄 Revert post-PR #472 — Invidious instances ont leur propre infra
             # YouTube ; le proxy Decodo n'aide pas et ajoute latence + coût.
@@ -660,6 +667,9 @@ async def get_video_info_ytdlp(video_id: str) -> Optional[Dict[str, Any]]:
     Récupère les infos vidéo via yt-dlp avec TOUTES les métadonnées importantes.
     🆕 v4.1: Extraction de tags, catégorie YouTube, description complète
     """
+    if is_public_data_only():
+        logger.info(f"[PUBLIC_DATA_ONLY] {video_id}: yt-dlp metadata disabled")
+        return None
     try:
         loop = asyncio.get_event_loop()
 
@@ -833,9 +843,19 @@ def _parse_subtitle_files(tmpdir: str, video_id: str) -> Tuple[Optional[str], Op
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+# `_supadata_segments_to_texts` vit dans transcripts.supadata_transcript (partagé
+# avec TikTok) ; importé plus haut sous son ancien nom.
+
+
 async def get_transcript_supadata(
-    video_id: str, api_key: str = None
+    video_id: str, api_key: str = None, mode: str = "auto"
 ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """Sous-titres Supadata d'une vidéo YouTube.
+
+    `mode` (endpoint unifié) : "auto" = sous-titres existants, sinon génération IA
+    par Supadata ; "native" = sous-titres existants seulement (HTTP 206 sinon),
+    utilisé quand Voxtral prend en charge les vidéos sans sous-titres.
+    """
     api_key = api_key or get_supadata_key()
     if not api_key:
         print("  ⏭️ [SUPADATA] Skipped: No API key", flush=True)
@@ -868,7 +888,9 @@ async def get_transcript_supadata(
                         if isinstance(data, list):
                             segments = data
                         elif isinstance(data, dict):
-                            segments = data.get("segments", data.get("transcript", []))
+                            # L'API actuelle renvoie les segments dans `content` (offset en
+                            # ms) ; `segments` / `transcript` restent lus pour l'ancien format.
+                            segments = data.get("segments") or data.get("content") or data.get("transcript") or []
                             if isinstance(segments, str):
                                 # 🔧 Option A (2026-05-12, follow-up PR #481) — Quand
                                 # l'endpoint YT-specific de Supadata retourne `segments`
@@ -891,28 +913,10 @@ async def get_transcript_supadata(
                                 return segments, None, lang or "fr"
 
                         if segments:
-                            simple_parts = []
-                            timestamped_parts = []
-                            last_ts = -30
-
-                            for seg in segments:
-                                text = seg.get("text", "").strip()
-                                start = seg.get("start", seg.get("offset", 0))
-                                if not text:
-                                    continue
-                                simple_parts.append(text)
-                                if start - last_ts >= 30:
-                                    ts = format_seconds_to_timestamp(start)
-                                    timestamped_parts.append(f"\n[{ts}] {text}")
-                                    last_ts = start
-                                else:
-                                    timestamped_parts.append(f" {text}")
-
-                            simple = " ".join(simple_parts)
-                            timestamped = "".join(timestamped_parts).strip()
-
+                            simple, timestamped = _supadata_segments_to_texts(segments)
                             if simple:
                                 print(f"  ✅ [SUPADATA] YT-specific success: {len(simple)} chars", flush=True)
+                                # Segments sans horodatage → None (pattern Option A).
                                 return simple, timestamped, lang or "fr"
 
                     elif response.status_code == 404:
@@ -926,12 +930,12 @@ async def get_transcript_supadata(
                     break
 
             # ─── Méthode 2 : Endpoint unifié (fallback — supporte STT côté Supadata) ───
-            print("  🔄 [SUPADATA] Trying unified endpoint (with AI fallback)...", flush=True)
+            print(f"  🔄 [SUPADATA] Trying unified endpoint (mode={mode})...", flush=True)
             try:
                 url = f"https://www.youtube.com/watch?v={video_id}"
                 response = await client.get(
                     "https://api.supadata.ai/v1/transcript",
-                    params={"url": url},
+                    params={"url": url, "mode": mode},
                     headers={"x-api-key": api_key},
                     timeout=60,
                 )
@@ -942,13 +946,16 @@ async def get_transcript_supadata(
                     detected_lang = data.get("lang", "fr")
                     # ⚡ v7.1: Supadata peut retourner une liste au lieu d'un string
                     if isinstance(content, list):
-                        # Liste de segments [{text: "...", start: ...}, ...]
-                        if content and isinstance(content[0], dict):
-                            content = " ".join(seg.get("text", "") for seg in content if seg.get("text"))
-                        elif content and isinstance(content[0], str):
-                            content = " ".join(content)
-                        else:
-                            content = ""
+                        # Segments horodatés (offset en ms) : vrais timestamps, pas
+                        # besoin de retomber sur Phase 1 pour les obtenir.
+                        seg_simple, seg_timestamped = _supadata_segments_to_texts(content)
+                        if seg_timestamped and len(seg_simple.strip()) >= 20:
+                            print(
+                                f"  ✅ [SUPADATA] Unified timestamped success: {len(seg_simple)} chars",
+                                flush=True,
+                            )
+                            return seg_simple.strip(), seg_timestamped, detected_lang
+                        content = seg_simple
                     if content and isinstance(content, str) and len(content.strip()) >= 20:
                         # 🔧 Option A (2026-05-12) — Endpoint unifié Supadata ne fournit
                         # PAS de timestamps. Retourner `None` pour le canal timestamped
@@ -984,12 +991,14 @@ async def get_transcript_supadata(
                                 detected_lang = pd.get("lang", "fr")
                                 # ⚡ v7.1: Même protection list → string
                                 if isinstance(content, list):
-                                    if content and isinstance(content[0], dict):
-                                        content = " ".join(seg.get("text", "") for seg in content if seg.get("text"))
-                                    elif content and isinstance(content[0], str):
-                                        content = " ".join(content)
-                                    else:
-                                        content = ""
+                                    seg_simple, seg_timestamped = _supadata_segments_to_texts(content)
+                                    if seg_timestamped and len(seg_simple.strip()) >= 20:
+                                        print(
+                                            f"  ✅ [SUPADATA] Async timestamped success: {len(seg_simple)} chars",
+                                            flush=True,
+                                        )
+                                        return seg_simple.strip(), seg_timestamped, detected_lang
+                                    content = seg_simple
                                 if content and isinstance(content, str) and len(content.strip()) >= 20:
                                     # 🔧 Option A (2026-05-12) — voir commentaire identique
                                     # sur l'endpoint unifié plus haut. L'endpoint async
@@ -1004,6 +1013,8 @@ async def get_transcript_supadata(
                                 continue
                             else:
                                 break
+                elif response.status_code == 206:
+                    print(f"  ⏭️ [SUPADATA] No transcript available (mode={mode})", flush=True)
                 else:
                     print(f"  ⚠️ [SUPADATA] Unified error {response.status_code}", flush=True)
 
@@ -1631,9 +1642,9 @@ async def get_transcript_whisper(video_id: str) -> Tuple[Optional[str], Optional
 # ═══════════════════════════════════════════════════════════════════════════════
 
 VOXTRAL_STT_URL = "https://api.mistral.ai/v1/audio/transcriptions"
-# v7.3 — Switch to transcribe-only model (faster + cheaper than chat-tuned voxtral-mini-latest)
-# Official doc: https://docs.mistral.ai/models/voxtral-mini-transcribe-26-02
-VOXTRAL_STT_MODEL = "voxtral-mini-2602"
+# voxtral-mini-2602 est déprécié depuis le 31/10/2026 : même modèle que transcripts.voxtral_stt
+# (Voxtral Mini Transcribe 3, https://docs.mistral.ai/models/voxtral-mini-transcribe-3-0).
+VOXTRAL_STT_MODEL = DEFAULT_VOXTRAL_STT_MODEL
 VOXTRAL_MAX_FILE_SIZE = 500 * 1024 * 1024  # 500MB (Mistral est très généreux)
 
 
@@ -2504,6 +2515,17 @@ async def _get_transcript_with_timestamps_inner(
     print("🥇 PHASE 0: Supadata API (PRIORITY)", flush=True)
     print("─" * 50, flush=True)
 
+    # Texte Supadata sans horodatage : gardé en réserve pendant que Phase 1 cherche
+    # des timestamps. Sans cette réserve, un serveur bloqué par YouTube (Phase 1-3
+    # en échec) jetait une transcription complète et l'analyse échouait.
+    supadata_plain: tuple[str, str] | None = None
+
+    # 🎙️ PUBLIC_DATA_ONLY + Voxtral : Supadata ne cherche que les sous-titres
+    # existants (1 crédit) ; sans sous-titres, Voxtral transcrit l'audio
+    # (transcripts.voxtral_stt) au lieu de la génération IA Supadata (2 crédits/min).
+    no_caption_stt = is_public_data_only() and voxtral_stt_enabled()
+    supadata_mode = "native" if no_caption_stt else "auto"
+
     supadata_cb = get_circuit_breaker("supadata")
     if supadata_cb.can_execute():
         # ⚡ v7.3: 1 attempt only (was 2) — fallback Phase 1 plus rapide en cas de lenteur Supadata
@@ -2511,7 +2533,7 @@ async def _get_transcript_with_timestamps_inner(
             try:
                 if transcript_metrics:
                     await transcript_metrics.increment("supadata_calls")
-                simple, timestamped, lang = await get_transcript_supadata(video_id, supadata_key)
+                simple, timestamped, lang = await get_transcript_supadata(video_id, supadata_key, mode=supadata_mode)
                 if simple and timestamped:
                     supadata_cb.record_success()
                     if transcript_metrics:
@@ -2520,12 +2542,45 @@ async def _get_transcript_with_timestamps_inner(
                     print(f"{'=' * 70}", flush=True)
                     await _cache_success(video_id, simple, timestamped, lang, "Supadata API")
                     return simple, timestamped, lang
+                if simple:
+                    supadata_plain = (simple, lang or "fr")
             except Exception as e:
                 print(f"  ⚠️ [Supadata] Attempt {attempt + 1} failed ({type(e).__name__}): {str(e)[:200]}", flush=True)
-        supadata_cb.record_failure()
-        print("  ❌ [Supadata] Failed — falling back to Phase 1", flush=True)
+        if supadata_plain is not None:
+            supadata_cb.record_success()
+            print("  ⏳ [Supadata] Text without timestamps — trying Phase 1 for timestamps", flush=True)
+        elif no_caption_stt:
+            # En mode native, « rien » veut surtout dire « pas de sous-titres » :
+            # ce n'est pas une panne, le circuit ne doit pas s'ouvrir.
+            print("  ⏭️ [Supadata] No captions found (native mode)", flush=True)
+        else:
+            supadata_cb.record_failure()
+            print("  ❌ [Supadata] Failed — falling back to Phase 1", flush=True)
     else:
         print("  ⏭️ [Supadata] Skipped (circuit OPEN)", flush=True)
+
+    # ═══════════════════════════════════════════════════════════════════════════════
+    # 🔒 PUBLIC_DATA_ONLY : arrêt net après Supadata. Les phases suivantes
+    # (youtube-transcript-api, Invidious, Piped, yt-dlp, audio téléchargé pour STT)
+    # sont du scraping. Seul le texte de Supadata, s'il existe, est renvoyé.
+    # Exception (01/12/2026) : sans sous-titres, l'audio seul est transcrit par
+    # Voxtral, puis par l'IA Supadata en dernier recours (transcripts.voxtral_stt).
+    # ═══════════════════════════════════════════════════════════════════════════════
+    if is_public_data_only():
+        if supadata_plain is not None:
+            sp_simple, sp_lang = supadata_plain
+            logger.info(f"[PUBLIC_DATA_ONLY] {video_id}: Supadata plain text only, no scraping fallback")
+            await _cache_success(video_id, sp_simple, sp_simple, sp_lang, "Supadata API (plain)")
+            return sp_simple, sp_simple, sp_lang
+        if no_caption_stt:
+            stt = await transcribe_without_captions(
+                platform="youtube", video_id=video_id, duration=duration, user_plan=user_plan
+            )
+            if stt is not None:
+                await _cache_success(video_id, stt.simple, stt.timestamped, stt.lang, stt.method)
+                return stt.simple, stt.timestamped, stt.lang
+        logger.info(f"[PUBLIC_DATA_ONLY] {video_id}: no transcript (no captions and no audio transcription)")
+        return None, None, None
 
     # ═══════════════════════════════════════════════════════════════════════════════
     # PHASE 1: Méthodes texte EN PARALLÈLE (sans Supadata)
@@ -2621,6 +2676,19 @@ async def _get_transcript_with_timestamps_inner(
             print(f"{'=' * 70}", flush=True)
             await _cache_success(video_id, simple, timestamped, lang, name)
             return simple, timestamped, lang
+
+    # Phase 1 n'a pas trouvé de timestamps mais Supadata a fourni le texte complet :
+    # on l'utilise plutôt que de lancer yt-dlp / la transcription audio (lents,
+    # payants, et inutiles puisque les sous-titres existent). Même convention que
+    # Phase 3 : à défaut d'horodatage, le texte simple sert aussi de version
+    # horodatée (visual analysis retombe alors sur duration_hint).
+    if supadata_plain is not None:
+        sp_simple, sp_lang = supadata_plain
+        print(flush=True)
+        print("✅ SUCCESS with Supadata API (plain text, no timestamps available)", flush=True)
+        print(f"{'=' * 70}", flush=True)
+        await _cache_success(video_id, sp_simple, sp_simple, sp_lang, "Supadata API (plain)")
+        return sp_simple, sp_simple, sp_lang
 
     # ═══════════════════════════════════════════════════════════════════════════════
     # PHASE 1.5: VOXTRAL SHORT-CIRCUIT (Mistral-First Phase 1, Task 1.3)
@@ -2788,10 +2856,149 @@ async def _get_transcript_with_timestamps_inner(
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-async def get_playlist_videos(playlist_id: str, max_videos: int = 50) -> List[Dict[str, Any]]:
-    """Récupère les vidéos d'une playlist via yt-dlp ou Invidious"""
+# ─── Supadata (prioritaire) ──────────────────────────────────────────────────
+# L'IP du serveur est bloquée par YouTube : Invidious, Piped et yt-dlp y échouent.
+# Supadata interroge YouTube avec sa propre infra (pas de proxy Decodo, comme
+# les autres appels Supadata). Endpoints documentés sur docs.supadata.ai :
+#   GET /v1/youtube/playlist/videos?id=&limit=  → {videoIds, shortIds, liveIds}
+#   GET /v1/youtube/playlist?id=                → {id, title, videoCount, channel{name}, …}
+# Chaque appel coûte 1 crédit (plan gratuit : 100/mois) : le résultat est mis en
+# cache (Redis si disponible) sous l'ID de playlist pour ne pas repayer.
 
-    # Essayer Invidious d'abord
+SUPADATA_PLAYLIST_CACHE_TTL = int(os.environ.get("SUPADATA_PLAYLIST_CACHE_TTL", str(12 * 3600)))
+# Une seule requête facturée quel que soit `limit` : on prend large (le max
+# accepté par /api/playlists/analyze est 100) et on tronque côté appelant.
+SUPADATA_PLAYLIST_FETCH_LIMIT = 100
+_YOUTUBE_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+async def _playlist_cache_get(key: str) -> Any | None:
+    if not CACHE_AVAILABLE:
+        return None
+    return await cache_service.get(key)
+
+
+async def _playlist_cache_set(key: str, value: Any) -> None:
+    if CACHE_AVAILABLE:
+        await cache_service.set(key, value, ttl=SUPADATA_PLAYLIST_CACHE_TTL)
+
+
+async def get_playlist_videos_supadata(playlist_id: str) -> list[dict[str, Any]] | None:
+    """Liste les vidéos d'une playlist via Supadata (1 crédit, résultat mis en cache).
+
+    Supadata ne renvoie que des IDs : titre, durée et chaîne sont récupérés
+    ensuite vidéo par vidéo par le pipeline. Renvoie None si Supadata n'est
+    pas configuré ou échoue, pour que l'appelant bascule sur l'ancien chemin.
+    """
+    cache_key = f"playlist_videos:supadata:{playlist_id}"
+    cached = await _playlist_cache_get(cache_key)
+    if cached:
+        logger.info("Supadata playlist videos cache hit", playlist_id=playlist_id, count=len(cached))
+        return cached
+
+    api_key = get_supadata_key()
+    if not api_key:
+        return None
+
+    try:
+        async with shared_http_client() as client:
+            response = await client.get(
+                "https://api.supadata.ai/v1/youtube/playlist/videos",
+                params={"id": playlist_id, "limit": SUPADATA_PLAYLIST_FETCH_LIMIT},
+                headers={"x-api-key": api_key},
+                timeout=_t("supadata"),
+            )
+        if response.status_code != 200:
+            logger.warning(
+                "Supadata playlist videos failed",
+                playlist_id=playlist_id,
+                status=response.status_code,
+                body=response.text[:200],
+            )
+            return None
+        data = response.json()
+    except (httpx.HTTPError, ValueError) as e:
+        logger.warning("Supadata playlist videos error", playlist_id=playlist_id, error=str(e)[:200])
+        return None
+
+    video_ids: list[str] = []
+    if isinstance(data, dict):
+        # Vidéos classiques d'abord (ordre de la playlist), puis Shorts et lives.
+        for field in ("videoIds", "shortIds", "liveIds"):
+            for video_id in data.get(field) or []:
+                if isinstance(video_id, str) and _YOUTUBE_VIDEO_ID_RE.match(video_id) and video_id not in video_ids:
+                    video_ids.append(video_id)
+
+    if not video_ids:
+        logger.warning("Supadata playlist videos empty", playlist_id=playlist_id)
+        return None
+
+    videos = [{"video_id": vid, "title": "", "duration": 0, "channel": ""} for vid in video_ids]
+    await _playlist_cache_set(cache_key, videos)
+    logger.info("Supadata playlist videos fetched", playlist_id=playlist_id, count=len(videos))
+    return videos
+
+
+async def get_playlist_info_supadata(playlist_id: str) -> dict[str, Any] | None:
+    """Métadonnées d'une playlist via Supadata (1 crédit, résultat mis en cache)."""
+    cache_key = f"playlist_info:supadata:{playlist_id}"
+    cached = await _playlist_cache_get(cache_key)
+    if cached:
+        return cached
+
+    api_key = get_supadata_key()
+    if not api_key:
+        return None
+
+    try:
+        async with shared_http_client() as client:
+            response = await client.get(
+                "https://api.supadata.ai/v1/youtube/playlist",
+                params={"id": playlist_id},
+                headers={"x-api-key": api_key},
+                timeout=_t("supadata"),
+            )
+        if response.status_code != 200:
+            logger.warning(
+                "Supadata playlist info failed",
+                playlist_id=playlist_id,
+                status=response.status_code,
+                body=response.text[:200],
+            )
+            return None
+        data = response.json()
+    except (httpx.HTTPError, ValueError) as e:
+        logger.warning("Supadata playlist info error", playlist_id=playlist_id, error=str(e)[:200])
+        return None
+
+    if not isinstance(data, dict) or not data.get("title"):
+        return None
+
+    channel = data.get("channel") if isinstance(data.get("channel"), dict) else {}
+    info = {
+        "playlist_id": data.get("id") or playlist_id,
+        "title": data["title"],
+        "channel": channel.get("name") or "Unknown",
+        "video_count": int(data.get("videoCount") or 0),
+        "description": (data.get("description") or "")[:500],
+    }
+    await _playlist_cache_set(cache_key, info)
+    return info
+
+
+async def get_playlist_videos(playlist_id: str, max_videos: int = 50) -> List[Dict[str, Any]]:
+    """Récupère les vidéos d'une playlist : Supadata, puis Invidious, puis yt-dlp."""
+
+    supadata_videos = await get_playlist_videos_supadata(playlist_id)
+    if supadata_videos:
+        return supadata_videos[:max_videos]
+
+    # 🔒 PUBLIC_DATA_ONLY : Invidious et yt-dlp = scraping ; Supadata seul.
+    if is_public_data_only():
+        print(f"🔒 [PUBLIC_DATA_ONLY] Playlist {playlist_id}: no scraping fallback", flush=True)
+        return []
+
+    # Repli : Invidious puis yt-dlp (bloqués depuis l'IP du serveur, utiles en local)
     for instance in INVIDIOUS_INSTANCES[:2]:
         try:
             # 🔄 Revert post-PR #472 — Invidious instances ont leur propre infra
@@ -2869,9 +3076,23 @@ async def get_playlist_videos(playlist_id: str, max_videos: int = 50) -> List[Di
 
 
 async def get_playlist_info(playlist_id: str) -> Optional[Dict[str, Any]]:
-    """Récupère les infos d'une playlist"""
+    """Récupère les infos d'une playlist : Supadata, puis Invidious, puis yt-dlp."""
 
-    # Essayer Invidious d'abord
+    supadata_info = await get_playlist_info_supadata(playlist_id)
+    if supadata_info:
+        return supadata_info
+
+    # 🔒 PUBLIC_DATA_ONLY : Invidious et yt-dlp = scraping ; même retour qu'un échec.
+    if is_public_data_only():
+        return {
+            "playlist_id": playlist_id,
+            "title": "Unknown Playlist",
+            "channel": "Unknown",
+            "video_count": 0,
+            "description": "",
+        }
+
+    # Repli : Invidious puis yt-dlp (bloqués depuis l'IP du serveur, utiles en local)
     for instance in INVIDIOUS_INSTANCES[:2]:
         try:
             # 🔄 Revert post-PR #472 — Invidious instances ont leur propre infra
@@ -2975,6 +3196,8 @@ __all__ = [
     # Playlists
     "get_playlist_videos",
     "get_playlist_info",
+    "get_playlist_videos_supadata",
+    "get_playlist_info_supadata",
     # Utilities
     "format_seconds_to_timestamp",
     "TranscriptSource",

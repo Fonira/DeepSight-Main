@@ -11,6 +11,8 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useRouter } from "expo-router";
+import * as Sharing from "expo-sharing";
+import { File, Paths } from "expo-file-system";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { userApi, authApi, ApiError } from "@/services/api";
@@ -22,6 +24,17 @@ import {
 } from "@/components/ui/SimpleBottomSheet";
 import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize } from "@/theme/typography";
+import { blobToBase64 } from "@/utils/blobToBase64";
+import { LEGAL_LINKS, PRIVACY_CONTACT_EMAIL } from "@/constants/legal";
+
+/** Mot à taper pour supprimer un compte Google / Apple / Facebook (sans mot de passe choisi). */
+const DELETE_CONFIRMATION_WORD = "SUPPRIMER";
+
+const PROVIDER_LABELS: Record<string, string> = {
+  google: "Google",
+  apple: "Apple",
+  facebook: "Facebook",
+};
 
 export const AccountSection: React.FC = () => {
   const { colors } = useTheme();
@@ -47,9 +60,20 @@ export const AccountSection: React.FC = () => {
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [passwordError, setPasswordError] = useState("");
 
+  // Export des données (RGPD : accès et portabilité)
+  const [exportLoading, setExportLoading] = useState(false);
+
   // Delete account
   const [deletePassword, setDeletePassword] = useState("");
+  const [deleteConfirmation, setDeleteConfirmation] = useState("");
   const [deleteLoading, setDeleteLoading] = useState(false);
+
+  // Compte relié à Google / Apple / Facebook : pas de mot de passe choisi,
+  // la suppression se confirme en tapant SUPPRIMER.
+  const linkedProviders = (user?.auth_providers ?? []).filter(
+    (provider) => provider in PROVIDER_LABELS,
+  );
+  const isSocialAccount = linkedProviders.length > 0;
 
   const openSheet = (type: "profile" | "password" | "delete") => {
     setActiveSheet(type);
@@ -65,6 +89,9 @@ export const AccountSection: React.FC = () => {
       setPasswordError("");
     } else {
       setDeletePassword("");
+      setDeleteConfirmation("");
+      // Rafraîchit `auth_providers` (comptes connectés avant cette version).
+      refreshUser(true).catch(() => undefined);
     }
     sheetRef.current?.snapToIndex(0);
   };
@@ -135,13 +162,26 @@ export const AccountSection: React.FC = () => {
   };
 
   const handleConfirmDelete = async () => {
-    if (!deletePassword) {
+    const confirmedByWord =
+      deleteConfirmation.trim().toUpperCase() === DELETE_CONFIRMATION_WORD;
+    if (isSocialAccount && !confirmedByWord) {
+      Alert.alert(
+        "Erreur",
+        `Tape ${DELETE_CONFIRMATION_WORD} pour confirmer la suppression.`,
+      );
+      return;
+    }
+    if (!isSocialAccount && !deletePassword) {
       Alert.alert("Erreur", "Le mot de passe est requis pour confirmer.");
       return;
     }
     setDeleteLoading(true);
     try {
-      await authApi.deleteAccount(deletePassword);
+      if (isSocialAccount) {
+        await authApi.deleteAccount(undefined, DELETE_CONFIRMATION_WORD);
+      } else {
+        await authApi.deleteAccount(deletePassword);
+      }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       sheetRef.current?.close();
       await logout();
@@ -154,6 +194,39 @@ export const AccountSection: React.FC = () => {
       setDeleteLoading(false);
     }
   };
+
+  const handleExportData = useCallback(async () => {
+    if (exportLoading) return;
+    setExportLoading(true);
+    try {
+      if (!(await Sharing.isAvailableAsync())) {
+        Alert.alert(
+          "Télécharger mes données",
+          "Le partage n'est pas disponible sur cet appareil.",
+        );
+        return;
+      }
+      const blob = await authApi.exportMyData();
+      const base64 = await blobToBase64(blob);
+      const day = new Date().toISOString().slice(0, 10);
+      const file = new File(Paths.cache, `deepsight-mes-donnees-${day}.zip`);
+      if (file.exists) file.delete();
+      file.create();
+      file.write(base64, { encoding: "base64" });
+      await Sharing.shareAsync(file.uri, {
+        mimeType: "application/zip",
+        dialogTitle: "Mes données DeepSight",
+        UTI: "public.zip-archive",
+      });
+    } catch {
+      Alert.alert(
+        "Télécharger mes données",
+        `L'export n'a pas abouti. Réessaie, ou écris à ${PRIVACY_CONTACT_EMAIL}.`,
+      );
+    } finally {
+      setExportLoading(false);
+    }
+  }, [exportLoading]);
 
   const renderRow = (
     label: string,
@@ -206,13 +279,30 @@ export const AccountSection: React.FC = () => {
           icon: "phone-portrait-outline",
         })}
         {renderRow(
+          exportLoading
+            ? "Préparation de l'export…"
+            : "Télécharger mes données",
+          handleExportData,
+          { icon: "download-outline" },
+        )}
+        {renderRow(
+          "Confidentialité",
+          () => Linking.openURL(LEGAL_LINKS.privacy),
+          { icon: "shield-checkmark-outline" },
+        )}
+        {renderRow(
           "Conditions d'utilisation",
-          () => Linking.openURL("https://www.deepsightsynthesis.com/legal"),
+          () => Linking.openURL(LEGAL_LINKS.terms),
           { icon: "document-text-outline" },
         )}
         {renderRow(
+          "Mentions légales",
+          () => Linking.openURL(LEGAL_LINKS.legal),
+          { icon: "information-circle-outline" },
+        )}
+        {renderRow(
           "Nous contacter",
-          () => Linking.openURL("mailto:contact@deepsightsynthesis.com"),
+          () => Linking.openURL(`mailto:${PRIVACY_CONTACT_EMAIL}`),
           { icon: "mail-outline" },
         )}
 
@@ -345,20 +435,53 @@ export const AccountSection: React.FC = () => {
               <Text style={[styles.sheetTitle, { color: colors.accentError }]}>
                 Supprimer le compte
               </Text>
-              <Text
-                style={[styles.deleteWarning, { color: colors.textSecondary }]}
-              >
-                Confirme en saisissant ton mot de passe. Cette action est
-                irréversible.
-              </Text>
-              <TextInput
-                style={inputStyle}
-                value={deletePassword}
-                onChangeText={setDeletePassword}
-                placeholder="Ton mot de passe"
-                placeholderTextColor={colors.textMuted}
-                secureTextEntry
-              />
+              {isSocialAccount ? (
+                <>
+                  <Text
+                    style={[
+                      styles.deleteWarning,
+                      { color: colors.textSecondary },
+                    ]}
+                  >
+                    Ton compte est relié à{" "}
+                    {linkedProviders
+                      .map((provider) => PROVIDER_LABELS[provider])
+                      .join(" / ")}
+                    . Tape {DELETE_CONFIRMATION_WORD} pour confirmer. Cette
+                    action est irréversible.
+                  </Text>
+                  <TextInput
+                    style={inputStyle}
+                    value={deleteConfirmation}
+                    onChangeText={setDeleteConfirmation}
+                    placeholder={DELETE_CONFIRMATION_WORD}
+                    placeholderTextColor={colors.textMuted}
+                    autoCapitalize="characters"
+                    autoCorrect={false}
+                    accessibilityLabel={`Tape ${DELETE_CONFIRMATION_WORD} pour confirmer`}
+                  />
+                </>
+              ) : (
+                <>
+                  <Text
+                    style={[
+                      styles.deleteWarning,
+                      { color: colors.textSecondary },
+                    ]}
+                  >
+                    Confirme en saisissant ton mot de passe. Cette action est
+                    irréversible.
+                  </Text>
+                  <TextInput
+                    style={inputStyle}
+                    value={deletePassword}
+                    onChangeText={setDeletePassword}
+                    placeholder="Ton mot de passe"
+                    placeholderTextColor={colors.textMuted}
+                    secureTextEntry
+                  />
+                </>
+              )}
               <Button
                 title="Supprimer définitivement"
                 variant="danger"

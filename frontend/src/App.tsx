@@ -64,9 +64,7 @@ import {
 // embarquer ~30 KB gzipped dans le bundle initial. N'est chargé que pour les
 // users dont `has_completed_onboarding !== true` ET qui ont fermé le modal
 // `OnboardingFlow` (cf. ProtectedLayout).
-const ShepherdTour = lazy(
-  () => import("./components/onboarding/ShepherdTour"),
-);
+const ShepherdTour = lazy(() => import("./components/onboarding/ShepherdTour"));
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // 🔧 QUERY CLIENT CONFIGURATION
@@ -267,8 +265,7 @@ function lazyWithRetry(importFn: () => Promise<any>) {
   return lazy(() =>
     importFn().catch((error: unknown) => {
       // Chunk loading failure after deployment — reload page once
-      const message =
-        (error as { message?: string } | null)?.message ?? "";
+      const message = (error as { message?: string } | null)?.message ?? "";
       const name = (error as { name?: string } | null)?.name ?? "";
       const isChunkError =
         message.includes("Failed to fetch dynamically imported module") ||
@@ -455,7 +452,10 @@ const RoutePrefetcher = () => {
  *   - localStorage : `ds_hub_legacy_home=1`
  */
 const DashboardRoute: React.FC = () => {
-  const params = new URLSearchParams(window.location.search);
+  // useLocation : re-évalué quand on passe de /dashboard à /dashboard?legacy=1
+  // depuis le dashboard minimal (même route, seule la query change).
+  const { search } = useLocation();
+  const params = new URLSearchParams(search);
   const useLegacy =
     params.get("legacy") === "1" ||
     (typeof window !== "undefined" &&
@@ -667,6 +667,16 @@ const AppRoutes = () => {
                         }
                       />
 
+                      {/* Adresses déclarées à Apple (app.json, fiche App Store) */}
+                      <Route
+                        path="/privacy"
+                        element={<Navigate to="/legal/privacy" replace />}
+                      />
+                      <Route
+                        path="/terms"
+                        element={<Navigate to="/legal/cgu" replace />}
+                      />
+
                       <Route
                         path="/legal/privacy"
                         element={
@@ -827,6 +837,17 @@ const AppRoutes = () => {
                         }
                       />
 
+                      {/* Alias utilisés par des CTA (démo, upgrade) qui
+                          menaient à la page 404. */}
+                      <Route
+                        path="/pricing"
+                        element={<Navigate to="/upgrade" replace />}
+                      />
+                      <Route
+                        path="/register"
+                        element={<Navigate to="/login?tab=register" replace />}
+                      />
+
                       {/* /upgrade — public pricing page (indexable) */}
                       <Route
                         path="/upgrade"
@@ -904,7 +925,13 @@ const AppRoutes = () => {
 
                         <Route
                           path="/playlists"
-                          element={<Navigate to="/debate" replace />}
+                          element={
+                            <Suspense
+                              fallback={<PageSkeleton variant="dashboard" />}
+                            >
+                              <PlaylistPage />
+                            </Suspense>
+                          }
                         />
 
                         <Route
@@ -1094,10 +1121,7 @@ const AppRoutes = () => {
                           }
                         />
 
-                        <Route
-                          path="/chat"
-                          element={<ChatLegacyRedirect />}
-                        />
+                        <Route path="/chat" element={<ChatLegacyRedirect />} />
 
                         <Route
                           path="/voice-call"

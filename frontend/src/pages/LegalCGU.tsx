@@ -1,7 +1,7 @@
 /**
  * CONDITIONS GENERALES D'UTILISATION — Deep Sight
  * Page dediee CGU conforme a la legislation francaise
- * Derniere mise a jour : Fevrier 2026
+ * Derniere mise a jour : 3 decembre 2026
  */
 
 import React from "react";
@@ -34,7 +34,7 @@ const LEGAL_INFO = {
   vat: {
     status: "TVA non applicable, article 293 B du CGI",
   },
-  lastUpdate: "13 fevrier 2026",
+  lastUpdate: "3 decembre 2026",
 };
 
 const LegalCGU: React.FC = () => {
@@ -168,16 +168,16 @@ const LegalCGU: React.FC = () => {
                 Markdown)
               </li>
               <li>
-                La lecture audio des analyses (synthese vocale, selon
-                l'abonnement)
+                La dictee au micro : votre voix est transcrite en texte par
+                Mistral AI, puis effacee
               </li>
             </ul>
             <p>
-              Le Service utilise exclusivement les sous-titres publiquement
-              accessibles des videos YouTube. Aucun telechargement de contenu
-              audiovisuel n'est effectue. Les analyses sont generees par des
-              modeles d'intelligence artificielle et sont fournies a titre
-              informatif uniquement.
+              Le Service s'appuie sur les sous-titres publics des videos. Quand
+              une video n'en a pas, sa piste audio est recuperee le temps d'etre
+              transcrite par Mistral AI, puis effacee. Les analyses sont
+              generees par des modeles d'intelligence artificielle et sont
+              fournies a titre informatif uniquement.
             </p>
           </div>
         </section>
@@ -451,13 +451,13 @@ const LegalCGU: React.FC = () => {
             <p>
               L'Utilisateur dispose de droits d'acces, de rectification,
               d'effacement, de limitation, de portabilite et d'opposition sur
-              ses donnees, qu'il peut exercer en contactant l'Editeur a
-              l'adresse{" "}
+              ses donnees, qu'il peut exercer depuis son compte (export,
+              suppression) ou en contactant l'Editeur a l'adresse{" "}
               <a
-                href={`mailto:${LEGAL_INFO.contact.email}`}
+                href="mailto:maximeleparc3@proton.me"
                 className="text-amber-400 hover:underline"
               >
-                {LEGAL_INFO.contact.email}
+                maximeleparc3@proton.me
               </a>
               .
             </p>

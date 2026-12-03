@@ -7,6 +7,13 @@
 ╚════════════════════════════════════════════════════════════════════════════════════╝
 """
 
+# RGPD : neutralise les clés des sous-traitants non déclarés AVANT tout autre
+# import (core.logging branche Axiom à l'import, certains modules lisent
+# os.environ directement). Voir core/subprocessors.py.
+from core.subprocessors import enforce_on_environ
+
+enforce_on_environ()
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -95,10 +102,10 @@ except ImportError:
 
 # Import des routers principaux
 from auth.router import router as auth_router
+from auth.two_factor_router import router as two_factor_router
 from videos.router import router as videos_router
 from chat.router import router as chat_router
 from billing.router import router as billing_router
-from billing.voice_packs_router import router as voice_packs_router
 from admin.router import router as admin_router
 from admin.finetuning_router import router as finetuning_router
 from admin.email_dlq_router import router as email_dlq_router
@@ -552,6 +559,14 @@ async def initialize_database_background():
         _app_state["db_initialized"] = True
         logger.info("Database connection established")
 
+        # Secours 2FA : ADMIN_2FA_RESET=true désactive la 2FA des comptes admin
+        try:
+            from auth.two_factor import reset_admin_two_factor_if_requested
+
+            await reset_admin_two_factor_if_requested()
+        except Exception as exc:  # noqa: BLE001 — ne bloque jamais le démarrage
+            logger.error(f"ADMIN_2FA_RESET failed: {exc}")
+
         # Étape 2: Exécuter les migrations
         logger.info("Running auto-migrations in background...")
         await run_auto_migrations()
@@ -706,16 +721,19 @@ async def lifespan(app: FastAPI):
                 logger.error(f"Scheduled backup failed: {e}")
 
         scheduler = AsyncIOScheduler()
-        scheduler.add_job(
-            _scheduled_backup,
-            CronTrigger(
-                hour=BACKUP_CONFIG["CRON_HOUR"],
-                minute=BACKUP_CONFIG["CRON_MINUTE"],
-            ),
-            id="daily_backup",
-            name="Daily database backup",
-            replace_existing=True,
-        )
+        if BACKUP_CONFIG.get("ENABLED", True):
+            scheduler.add_job(
+                _scheduled_backup,
+                CronTrigger(
+                    hour=BACKUP_CONFIG["CRON_HOUR"],
+                    minute=BACKUP_CONFIG["CRON_MINUTE"],
+                ),
+                id="daily_backup",
+                name="Daily database backup",
+                replace_existing=True,
+            )
+        else:
+            logger.info("App daily backup disabled (APP_BACKUP_ENABLED=false) — host backups in charge")
         # 🩺 Health monitoring job (every 5 minutes)
         if MONITORING_AVAILABLE:
             from apscheduler.triggers.interval import IntervalTrigger
@@ -884,6 +902,75 @@ async def lifespan(app: FastAPI):
 
         # Warm the cache immediately on startup
         asyncio.create_task(_scheduled_trending_refresh())
+
+        # 🏷️ Titres des analyses d'avant (TikTok, Instagram, Facebook : une
+        # légende, pas un titre) — 25 par passage, chaque analyse une seule fois.
+        async def _scheduled_title_backfill():
+            try:
+                from db.database import async_session_maker
+                from videos.title_generation import backfill_generated_titles
+
+                renamed = await backfill_generated_titles(async_session_maker)
+                if renamed:
+                    logger.info(f"Title backfill: {renamed} analyses renamed")
+            except Exception as e:
+                logger.error(f"Title backfill failed: {e}")
+
+        scheduler.add_job(
+            _scheduled_title_backfill,
+            _IT(minutes=30),
+            id="title_backfill",
+            name="Generated titles for older analyses",
+            replace_existing=True,
+        )
+        logger.info("Title backfill scheduler registered (every 30 minutes)")
+
+        # 🔒 RGPD : effacement unique des données restées chez ElevenLabs (ancien
+        # sous-traitant). Verrou Redis entre workers, drapeau « fait » ensuite.
+        async def _scheduled_elevenlabs_purge():
+            try:
+                from core.cache import cache_service
+                from db.database import async_session_maker
+                from privacy.elevenlabs_purge import run_purge_once
+
+                backend = getattr(cache_service, "backend", None) if cache_service else None
+                await run_purge_once(async_session_maker, getattr(backend, "redis", None))
+            except Exception as e:
+                logger.error(f"ElevenLabs purge failed: {e}")
+
+        from datetime import datetime as _purge_dt, timedelta as _purge_td
+
+        scheduler.add_job(
+            _scheduled_elevenlabs_purge,
+            _IT(hours=6),
+            next_run_time=_purge_dt.now() + _purge_td(minutes=2),
+            id="elevenlabs_purge",
+            name="GDPR: one-time purge of ElevenLabs data",
+            replace_existing=True,
+        )
+        logger.info("ElevenLabs purge scheduler registered (first run in 2 minutes)")
+
+        # 🔒 RGPD : durées de conservation (statistiques 13 mois, audit 12 mois,
+        # comptes inactifs 3 ans + préavis 30 jours). Un seul worker par jour.
+        async def _scheduled_privacy_retention():
+            try:
+                from core.cache import cache_service
+                from db.database import async_session_maker
+                from privacy.retention import run_retention_once_a_day
+
+                backend = getattr(cache_service, "backend", None) if cache_service else None
+                await run_retention_once_a_day(async_session_maker, getattr(backend, "redis", None))
+            except Exception as e:
+                logger.error(f"Privacy retention failed: {e}")
+
+        scheduler.add_job(
+            _scheduled_privacy_retention,
+            CronTrigger(hour=3, minute=40),
+            id="privacy_retention",
+            name="GDPR: retention periods",
+            replace_existing=True,
+        )
+        logger.info("Privacy retention scheduler registered (daily 03:40)")
 
         # 📊 DeepSight trending pre-cache job (every hour)
         async def _scheduled_deepsight_trending_refresh():
@@ -1060,24 +1147,18 @@ async def health_ready():
     )
 
 
-# Configuration CORS - CRITIQUE pour éviter les erreurs 502
-# allow_origin_regex : autorise les chrome-extension://<id> (SW de l'extension
-# DeepSight) qui ne peuvent pas être listées en dur (l'ID change selon le mode
-# d'installation : Web Store, unpacked dev, packed). Sans ça, Starlette
-# CORSMiddleware rejette le préflight avec 400 "Disallowed CORS origin" sur
-# /api/voice/catalog et /api/voice/preferences (cassait l'appel rapide voice).
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=ALLOWED_ORIGINS,
-    allow_origin_regex=r"chrome-extension://[a-z0-9]+",
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
-    allow_headers=["Authorization", "Content-Type", "X-Platform", "X-Requested-With"],
-    expose_headers=["Content-Disposition", "X-Session-Invalid"],
-    max_age=3600,
-)
+# Ordre des middlewares : le dernier ajouté est le plus externe. CORS est
+# ajouté en dernier (plus bas) pour que toutes les réponses, y compris les
+# 429 du rate limiter, portent les en-têtes CORS.
 
-# 🔒 Security Headers Middleware (après CORS, avant logging)
+# 🔒 Verrou du mode privé (le plus interne) : en mode privé, toute requête sans
+# session autorisée est refusée, sauf la courte liste de middleware/private_mode.py.
+# Placé sous CORS et le rate limiter : ses 403 portent les en-têtes CORS.
+from middleware.private_mode import PrivateModeGateMiddleware
+
+app.add_middleware(PrivateModeGateMiddleware)
+
+# 🔒 Security Headers Middleware
 if SECURITY_HEADERS_AVAILABLE:
     app.add_middleware(SecurityHeadersMiddleware)
     logger.info("Security headers middleware enabled")
@@ -1105,23 +1186,50 @@ if RATE_LIMITER_AVAILABLE:
             "/openapi.json",
             "/redoc",
             "/",
+            # Webhooks signés (Stripe, ElevenLabs, Telegram) : envoyés depuis
+            # les IP des fournisseurs, partagées par tous les utilisateurs.
+            "/api/billing/webhook",
+            "/api/stripe/webhook",
+            "/api/voice/webhook",
+            "/api/bots/telegram/webhook",
         ],
     )
     logger.info("Rate limiting middleware enabled")
+
+# Configuration CORS - CRITIQUE pour éviter les erreurs 502
+# Ajouté en dernier = middleware le plus externe : les préflights sont
+# répondus avant le rate limiter, et les 429 restent lisibles par le
+# navigateur (sans Access-Control-Allow-Origin, le front ne voyait qu'une
+# « erreur réseau »).
+# allow_origin_regex : autorise les chrome-extension://<id> (SW de l'extension
+# DeepSight) qui ne peuvent pas être listées en dur (l'ID change selon le mode
+# d'installation : Web Store, unpacked dev, packed). Sans ça, Starlette
+# CORSMiddleware rejette le préflight avec 400 "Disallowed CORS origin" sur
+# /api/voice/catalog et /api/voice/preferences (cassait l'appel rapide voice).
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,
+    allow_origin_regex=r"chrome-extension://[a-z0-9]+",
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
+    allow_headers=["Authorization", "Content-Type", "X-Platform", "X-Requested-With"],
+    expose_headers=["Content-Disposition", "X-Session-Invalid", "Retry-After"],
+    max_age=3600,
+)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # INCLUSION DES ROUTERS
 # ═══════════════════════════════════════════════════════════════════════════════
 
 app.include_router(auth_router, prefix="/api/auth", tags=["Authentication"])
+app.include_router(two_factor_router, prefix="/api/auth/2fa", tags=["Authentication"])
 app.include_router(demo_router, prefix="/api/demo", tags=["Demo"])
 app.include_router(videos_router, prefix="/api/videos", tags=["Videos"])
 app.include_router(chat_router, prefix="/api/chat", tags=["Chat"])
 app.include_router(billing_router, prefix="/api/billing", tags=["Billing"])
 app.include_router(billing_router, prefix="/api/stripe", tags=["Stripe"], include_in_schema=False)
-app.include_router(voice_packs_router, tags=["Voice Packs"])
 logger.info("Billing router loaded (available at /api/billing and /api/stripe)")
-logger.info("Voice packs router loaded (available at /api/billing/voice-packs)")
+# Packs de minutes vocales : plus vendus depuis la fin des appels ElevenLabs (RGPD).
 app.include_router(admin_router, prefix="/api/admin", tags=["Admin"])
 app.include_router(finetuning_router, prefix="/api/admin/finetune", tags=["Fine-tuning"])
 app.include_router(email_dlq_router, prefix="/api/admin", tags=["Admin — Email DLQ"])
@@ -1258,6 +1366,12 @@ if VOICE_ROUTER_AVAILABLE:
 if TUTOR_ROUTER_AVAILABLE:
     app.include_router(tutor_router, prefix="/api/tutor", tags=["Tutor"])
     logger.info("🎓 Tutor router loaded (POST /api/tutor/session/start)")
+
+# 🎙️ Dictée au micro (Voxtral, Mistral UE) — remplace les appels vocaux ElevenLabs
+from dictation.router import router as dictation_router
+
+app.include_router(dictation_router, prefix="/api/dictation", tags=["Dictation"])
+logger.info("🎙️ Dictation router loaded (POST /api/dictation/transcribe)")
 
 # 🎨 Tutor concepts router (carrousel doodles — sprint 2026-05-18)
 try:

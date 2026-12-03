@@ -4,6 +4,8 @@ import { tokenStorage } from "../utils/storage";
 import NetInfo from "@react-native-community/netinfo";
 import { withRetryPreset } from "./RetryService";
 import { tokenManager } from "./TokenManager";
+import { ApiError, apiErrorFromResponse } from "./apiErrors";
+import { resolveThumbnailUrl } from "../utils/thumbnails";
 import type {
   User,
   AnalysisSummary,
@@ -21,6 +23,7 @@ import type {
   PlaylistDetailsResponse,
   CorpusChatMessage,
   CorpusChatResponse,
+  VideoPlatform,
 } from "../types";
 import type {
   ReauthAudience,
@@ -28,6 +31,14 @@ import type {
   UserSession,
   MessageResponse,
 } from "../types/auth";
+
+/** GET /api/auth/providers — connexions sociales activées côté serveur. */
+export interface AuthProviders {
+  google: boolean;
+  facebook: boolean;
+  /** Sign in with Apple natif (iPhone). */
+  apple: boolean;
+}
 
 // Request configuration
 interface RequestConfig {
@@ -48,61 +59,92 @@ const checkConnectivity = async (): Promise<boolean> => {
 // Retry helper with exponential backoff
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// API Error class
-export class ApiError extends Error {
-  constructor(
-    message: string,
-    public status: number,
-    public code?: string,
-    public detail?: string,
-  ) {
-    super(message);
-    this.name = "ApiError";
-  }
-
-  // Helper to check if this is an email verification required error
-  get isEmailNotVerified(): boolean {
-    return (
-      this.status === 403 &&
-      (this.code === "EMAIL_NOT_VERIFIED" ||
-        this.detail === "EMAIL_NOT_VERIFIED")
-    );
-  }
-}
+// API Error class — définie dans ./apiErrors (lecture de `detail` objet/tableau/chaîne)
+export { ApiError };
 
 // Token refresh lock — shared promise prevents race conditions when multiple
 // requests get 401 simultaneously: all await the same refresh attempt.
-let refreshPromise: Promise<string | null> | null = null;
+// Résultat d'un refresh. Seul un refus explicite du serveur purge les jetons :
+// un 429 ou un 5xx (redéploiement, limite de requêtes) ne doit pas déconnecter.
+type RefreshResult =
+  | { kind: "refreshed"; accessToken: string }
+  | { kind: "rejected" }
+  | { kind: "unavailable"; error: ApiError };
+
+const REFRESH_REJECTED_STATUSES: ReadonlyArray<number> = [400, 401, 403, 422];
+
+let refreshPromise: Promise<RefreshResult> | null = null;
 
 // Refresh token function
-const refreshAccessToken = async (): Promise<string | null> => {
+const refreshAccessToken = async (): Promise<RefreshResult> => {
   const refreshToken = await tokenStorage.getRefreshToken();
-  if (!refreshToken) return null;
+  if (!refreshToken) return { kind: "rejected" };
 
+  let response: Response;
   try {
-    const response = await fetch(`${API_BASE_URL}/api/auth/refresh`, {
+    response = await fetch(`${API_BASE_URL}/api/auth/refresh`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ refresh_token: refreshToken }),
     });
-
-    if (!response.ok) {
-      // Server explicitly rejected the refresh token - clear tokens
-      await tokenStorage.clearTokens();
-      return null;
-    }
-
-    const data = await response.json();
-    await tokenStorage.setTokens(data.access_token, data.refresh_token);
-    return data.access_token;
   } catch (error) {
     // Network error during refresh - do NOT clear tokens
     // The tokens may still be valid, just a temporary connectivity issue
     if (__DEV__) {
       console.warn("[Auth] Network error during token refresh:", error);
     }
-    return null;
+    return {
+      kind: "unavailable",
+      error: new ApiError(
+        error instanceof Error ? error.message : "Network request failed",
+        0,
+        "NETWORK_ERROR",
+      ),
+    };
   }
+
+  if (!response.ok) {
+    if (REFRESH_REJECTED_STATUSES.includes(response.status)) {
+      // Server explicitly rejected the refresh token - clear tokens
+      await tokenStorage.clearTokens();
+      return { kind: "rejected" };
+    }
+    // 429 / 5xx : la session reste valide, on remonte l'erreur passagère
+    return { kind: "unavailable", error: await apiErrorFromResponse(response) };
+  }
+
+  try {
+    const data = await response.json();
+    await tokenStorage.setTokens(data.access_token, data.refresh_token);
+    return { kind: "refreshed", accessToken: data.access_token };
+  } catch (error) {
+    if (__DEV__) {
+      console.warn("[Auth] Invalid token refresh response:", error);
+    }
+    return {
+      kind: "unavailable",
+      error: new ApiError("Invalid refresh response", 0, "NETWORK_ERROR"),
+    };
+  }
+};
+
+/**
+ * Jeton rafraîchi (un seul refresh partagé par toutes les requêtes en 401).
+ * Lève SESSION_EXPIRED (401) si le serveur refuse le refresh token, sinon
+ * l'erreur passagère (429, 5xx, réseau) — qui ne doit pas déconnecter.
+ */
+const getRefreshedAccessToken = async (): Promise<string> => {
+  if (!refreshPromise) {
+    refreshPromise = refreshAccessToken().finally(() => {
+      refreshPromise = null;
+    });
+  }
+  const result = await refreshPromise;
+  if (result.kind === "refreshed") return result.accessToken;
+  if (result.kind === "rejected") {
+    throw new ApiError("Session expired", 401, "SESSION_EXPIRED");
+  }
+  throw result.error;
 };
 
 // Base request function with offline detection and token refresh (no retry — see requestWithRetry)
@@ -161,58 +203,28 @@ const _requestRaw = async <T>(
     clearTimeout(timeoutId);
 
     // Handle 401 - token expired
-    // All concurrent requests share the same refreshPromise to avoid parallel refresh calls.
+    // All concurrent requests share the same refresh to avoid parallel refresh calls.
     if (response.status === 401 && requiresAuth) {
-      if (!refreshPromise) {
-        refreshPromise = refreshAccessToken().finally(() => {
-          refreshPromise = null;
-        });
+      const newToken = await getRefreshedAccessToken();
+
+      // Retry the original request with new token
+      requestHeaders["Authorization"] = `Bearer ${newToken}`;
+      const retryResponse = await fetch(`${API_BASE_URL}${endpoint}`, {
+        ...requestOptions,
+        headers: requestHeaders,
+      });
+
+      if (!retryResponse.ok) {
+        throw await apiErrorFromResponse(retryResponse);
       }
-      const newToken = await refreshPromise;
 
-      if (newToken) {
-        // Retry the original request with new token
-        requestHeaders["Authorization"] = `Bearer ${newToken}`;
-        const retryResponse = await fetch(`${API_BASE_URL}${endpoint}`, {
-          ...requestOptions,
-          headers: requestHeaders,
-        });
-
-        if (!retryResponse.ok) {
-          const errorData = await retryResponse.json().catch(() => ({}));
-          throw new ApiError(
-            errorData.message || "Request failed",
-            retryResponse.status,
-            errorData.code,
-          );
-        }
-
-        return await retryResponse.json();
-      } else {
-        throw new ApiError("Session expired", 401, "SESSION_EXPIRED");
-      }
+      return await retryResponse.json();
     }
 
-    // Handle other errors
+    // Handle other errors — `detail` peut être une chaîne, un objet
+    // {code, message} ou un tableau de validation : voir ./apiErrors
     if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}));
-      // Handle Pydantic validation errors where detail is an array of objects
-      const detail = errorData.detail;
-      const errorMessage =
-        errorData.message ||
-        (Array.isArray(detail)
-          ? detail.map((d: any) => d.msg || String(d)).join(", ")
-          : detail) ||
-        errorData.error ||
-        "Request failed";
-      const errorCode =
-        errorData.code || (Array.isArray(detail) ? "VALIDATION_ERROR" : detail);
-      throw new ApiError(
-        errorMessage,
-        response.status,
-        errorCode,
-        errorData.detail,
-      );
+      throw await apiErrorFromResponse(response);
     }
 
     // Parse response
@@ -239,6 +251,13 @@ const _requestRaw = async <T>(
   }
 };
 
+// POST/PATCH ne sont jamais rejoués automatiquement (sauf 429 avec Retry-After court) :
+// un timeout ou un 5xx ne prouve pas que le serveur n'a pas déjà traité la requête.
+const IDEMPOTENT_METHODS: ReadonlyArray<NonNullable<RequestConfig["method"]>> =
+  ["GET", "PUT", "DELETE"];
+const isIdempotent = (method: RequestConfig["method"] = "GET"): boolean =>
+  IDEMPOTENT_METHODS.includes(method);
+
 // Public request with RetryService (exponential backoff + jitter + circuit breaker)
 const request = async <T>(
   endpoint: string,
@@ -250,6 +269,7 @@ const request = async <T>(
     () => _requestRaw<T>(endpoint, cleanConfig),
     "standard",
     endpoint,
+    { idempotent: isIdempotent(cleanConfig.method) },
   );
 };
 
@@ -264,6 +284,7 @@ const requestPatient = async <T>(
     () => _requestRaw<T>(endpoint, cleanConfig),
     "patient",
     endpoint,
+    { idempotent: isIdempotent(cleanConfig.method) },
   );
 };
 
@@ -330,6 +351,24 @@ export const authApi = {
     return response;
   },
 
+  /** 2e étape de connexion : mfa_token (reçu à la 1re étape) + code 2FA. */
+  async verifyTwoFactor(
+    mfaToken: string,
+    code: string,
+  ): Promise<{ access_token: string; refresh_token: string; user: User }> {
+    const response = await request<{
+      access_token: string;
+      refresh_token: string;
+      user: User;
+    }>("/api/auth/2fa/verify", {
+      method: "POST",
+      body: { mfa_token: mfaToken, code },
+      requiresAuth: false,
+    });
+    await tokenStorage.setTokens(response.access_token, response.refresh_token);
+    return response;
+  },
+
   // Google OAuth mobile: exchange Google id_token (JWT) for session tokens
   async googleTokenLogin(
     googleIdToken: string,
@@ -350,9 +389,35 @@ export const authApi = {
     return response;
   },
 
+  // Connexions sociales que le serveur sait traiter (boutons à afficher).
+  async getAuthProviders(): Promise<AuthProviders> {
+    return request<AuthProviders>("/api/auth/providers", {
+      requiresAuth: false,
+    });
+  },
+
+  // Google / Facebook : échange du login code reçu sur deepsight://oauth-callback
+  // + verifier PKCE contre nos jetons (services/oauth.ts).
+  async oauthExchange(
+    loginCode: string,
+    codeVerifier: string,
+  ): Promise<{ access_token: string; refresh_token: string; user: User }> {
+    const response = await request<{
+      access_token: string;
+      refresh_token: string;
+      user: User;
+    }>("/api/auth/oauth/exchange", {
+      method: "POST",
+      body: { login_code: loginCode, code_verifier: codeVerifier },
+      requiresAuth: false,
+    });
+    await tokenStorage.setTokens(response.access_token, response.refresh_token);
+    return response;
+  },
+
   // Sign in with Apple (iOS only via expo-apple-authentication).
-  // Apple ne renvoie email/fullName QU'AU PREMIER sign-in — le caller doit
-  // nous les passer sur first login, sinon le backend genere un placeholder.
+  // Apple ne renvoie fullName QU'AU PREMIER sign-in ; l'adresse e-mail, elle,
+  // est lue par le serveur dans l'id_token signé (celle envoyée ici est ignorée).
   async appleTokenLogin(payload: {
     identityToken: string;
     email?: string | null;
@@ -420,13 +485,32 @@ export const authApi = {
     });
   },
 
+  // Comptes Google / Apple / Facebook : `confirmation` = « SUPPRIMER » au lieu
+  // d'un mot de passe (ils n'en ont pas choisi).
   async deleteAccount(
     password?: string,
+    confirmation?: string,
   ): Promise<{ success: boolean; message: string }> {
+    const body: { password?: string; confirmation?: string } = {};
+    if (password) body.password = password;
+    if (confirmation) body.confirmation = confirmation;
     return request("/api/auth/account", {
       method: "DELETE",
-      body: password ? { password } : {},
+      body,
     });
+  },
+
+  /**
+   * Toutes les données du compte en ZIP (RGPD : accès et portabilité).
+   * Endpoint: GET /api/auth/me/export
+   */
+  async exportMyData(): Promise<Blob> {
+    const token = await tokenStorage.getAccessToken();
+    const response = await fetch(`${API_BASE_URL}/api/auth/me/export`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!response.ok) throw new ApiError("Export failed", response.status);
+    return response.blob();
   },
 
   /**
@@ -549,14 +633,7 @@ export const userApi = {
 
         if (response.status === 401) {
           // Token expired during upload — refresh and retry once
-          if (!refreshPromise) {
-            refreshPromise = refreshAccessToken().finally(() => {
-              refreshPromise = null;
-            });
-          }
-          const newToken = await refreshPromise;
-          if (!newToken)
-            throw new ApiError("Session expired", 401, "SESSION_EXPIRED");
+          const newToken = await getRefreshedAccessToken();
 
           const retryResponse = await fetch(
             `${API_BASE_URL}/api/profile/avatar`,
@@ -567,29 +644,23 @@ export const userApi = {
             },
           );
           if (!retryResponse.ok) {
-            const errorData = await retryResponse.json().catch(() => ({}));
-            throw new ApiError(
-              errorData.message || "Failed to upload avatar",
-              retryResponse.status,
-              errorData.code,
+            throw await apiErrorFromResponse(
+              retryResponse,
+              "Failed to upload avatar",
             );
           }
           return retryResponse.json();
         }
 
         if (!response.ok) {
-          const errorData = await response.json().catch(() => ({}));
-          throw new ApiError(
-            errorData.message || "Failed to upload avatar",
-            response.status,
-            errorData.code,
-          );
+          throw await apiErrorFromResponse(response, "Failed to upload avatar");
         }
 
         return response.json();
       },
       "quick",
       "upload-avatar",
+      { idempotent: false },
     );
   },
 };
@@ -599,9 +670,24 @@ export const userApi = {
 // ============================================
 export const videoApi = {
   async analyze(data: AnalysisRequest): Promise<{ task_id: string }> {
+    // Contrat HybridAnalyzeRequest (aligné sur analyzeHybrid du web) :
+    // - `lang`, pas `language` (ignoré → toutes les analyses sortaient en français) ;
+    // - pas de `model` : le backend prend le modèle du plan (une valeur inconnue
+    //   retombait sur mistral-small, même pour Expert/unlimited) ;
+    // - `category` seulement si imposée : "auto" était pris comme catégorie forcée.
+    const body: Record<string, unknown> = {
+      mode: data.mode,
+      lang: data.language,
+    };
+    if (data.url) body.url = data.url;
+    if (data.category && data.category !== "auto")
+      body.category = data.category;
+    if (data.deep_research !== undefined)
+      body.deep_research = data.deep_research;
+
     return request("/api/videos/analyze/hybrid", {
       method: "POST",
-      body: data,
+      body,
       timeout: TIMEOUTS.ANALYSIS,
     });
   },
@@ -715,9 +801,11 @@ export const videoApi = {
     word_count: number;
     message: string;
   }> {
+    // 120 s : vidéo non analysée → extraction Supadata (jusqu'à ~85 s en mode asynchrone)
     return request("/api/videos/quick-chat", {
       method: "POST",
       body: { url, lang },
+      timeout: TIMEOUTS.QUICK_CHAT,
     });
   },
 
@@ -781,7 +869,10 @@ export const videoApi = {
       createdAt: response.created_at,
       isFavorite: response.is_favorite || false,
       wordCount: response.word_count,
-      thumbnail: response.thumbnail_url,
+      thumbnail: resolveThumbnailUrl(response.thumbnail_url, {
+        videoId: response.video_id,
+        platform: response.platform,
+      }),
       channel: response.video_channel,
       duration: response.video_duration,
       videoInfo: {
@@ -789,10 +880,10 @@ export const videoApi = {
         title: response.video_title || "Sans titre",
         description: "",
         thumbnail:
-          response.thumbnail_url ||
-          (response.platform !== "tiktok"
-            ? `https://img.youtube.com/vi/${response.video_id}/mqdefault.jpg`
-            : ""),
+          resolveThumbnailUrl(response.thumbnail_url, {
+            videoId: response.video_id,
+            platform: response.platform,
+          }) ?? "",
         channel: response.video_channel || "Unknown",
         channelId: "",
         duration: response.video_duration || 0,
@@ -953,56 +1044,6 @@ export const videoApi = {
     return request(`/api/videos/summary/${summaryId}/tags`, {
       method: "PUT",
       body: { tags },
-    });
-  },
-
-  // Video discovery - returns sorted list of videos
-  async discoverSearch(
-    query: string,
-    options?: {
-      limit?: number;
-      language?: string;
-      sort_by?: "quality" | "views" | "date" | "academic";
-      platform?: "youtube" | "tiktok" | "reddit";
-    },
-  ): Promise<{
-    videos: Array<{
-      video_id: string;
-      title: string;
-      channel: string;
-      thumbnail_url: string;
-      duration: number;
-      view_count: number;
-      quality_score: number;
-      tournesol_score: number;
-      published_at: string | null;
-      is_tournesol_pick: boolean;
-      platform?: "youtube" | "tiktok" | "reddit";
-      video_url?: string;
-      like_count?: number;
-      comment_count?: number;
-      share_count?: number;
-    }>;
-    total: number;
-    query: string;
-    platform?: "youtube" | "tiktok" | "reddit";
-    timeout?: boolean;
-  }> {
-    const langs = options?.language || "fr,en";
-    const params = new URLSearchParams({
-      query,
-      languages: langs,
-      limit: String(options?.limit || 20),
-      sort_by: options?.sort_by || "quality",
-      platform: options?.platform || "youtube",
-    });
-    // Backend has a 25s backstop (returns 200 with timeout:true). We keep a 30s
-    // client timeout for headroom + network latency, then surface the timeout
-    // signal to the UI for a clear error message rather than the legacy
-    // 120s "loads forever" experience.
-    return request(`/api/videos/discover/search?${params.toString()}`, {
-      method: "POST",
-      timeout: 30000,
     });
   },
 
@@ -1193,14 +1234,17 @@ export const historyApi = {
       id: String(item.id),
       title: item.video_title || "Sans titre",
       videoId: item.video_id,
-      thumbnail: item.thumbnail_url,
+      thumbnail: resolveThumbnailUrl(item.thumbnail_url, {
+        videoId: item.video_id,
+        platform: item.platform,
+      }),
       isFavorite: item.is_favorite,
       mode: item.mode || "synthesis",
       category: item.category || "general",
       channel: item.video_channel,
       duration: item.video_duration,
       platform: item.platform
-        ? (item.platform as "youtube" | "tiktok" | "text")
+        ? (item.platform as VideoPlatform)
         : item.video_url?.startsWith("text://")
           ? "text"
           : item.video_url?.includes("tiktok")
@@ -1274,13 +1318,14 @@ export const historyApi = {
       per_page: String(limit),
     });
 
+    // Format backend : PlaylistSummaryItem (backend/src/history/history_router.py)
     const response = await request<{
       items: Array<{
-        id: number;
-        name: string;
-        video_count: number;
-        created_at: string;
-        thumbnail_urls: string[];
+        playlist_id: string;
+        playlist_title?: string | null;
+        num_videos?: number;
+        thumbnail_url?: string | null;
+        created_at?: string | null;
       }>;
       total: number;
       page: number;
@@ -1290,8 +1335,13 @@ export const historyApi = {
 
     return {
       items: response.items.map((item) => ({
-        ...item,
-        id: String(item.id),
+        id: item.playlist_id,
+        name: item.playlist_title || "Playlist",
+        video_count: item.num_videos ?? 0,
+        created_at: item.created_at ?? "",
+        thumbnail_urls: ((url) => (url ? [url] : []))(
+          resolveThumbnailUrl(item.thumbnail_url),
+        ),
       })),
       total: response.total,
       page: response.page,
@@ -2012,51 +2062,6 @@ export const usageApi = {
   },
 };
 
-// ============================================
-// Tournesol API
-// ============================================
-export const tournesolApi = {
-  async getVideoScore(videoId: string): Promise<{
-    tournesol_score: number | null;
-    criteria_scores: Record<string, number>;
-    n_comparisons: number;
-    n_contributors: number;
-    is_rated: boolean;
-  }> {
-    return request(`/api/tournesol/video/${videoId}`);
-  },
-
-  async searchRecommendations(
-    query: string,
-    limit: number = 10,
-  ): Promise<{
-    videos: Array<{
-      video_id: string;
-      title: string;
-      channel: string;
-      tournesol_score: number;
-      thumbnail_url: string;
-    }>;
-  }> {
-    return request("/api/tournesol/search", {
-      method: "POST",
-      body: { query, limit },
-    });
-  },
-
-  async getRecommendations(limit: number = 10): Promise<{
-    videos: Array<{
-      video_id: string;
-      title: string;
-      channel: string;
-      tournesol_score: number;
-      thumbnail_url: string;
-    }>;
-  }> {
-    return request(`/api/tournesol/recommendations?limit=${limit}`);
-  },
-};
-
 export const contactApi = {
   async submit(data: {
     name: string;
@@ -2108,245 +2113,6 @@ export const shareApi = {
 };
 
 // ============================================
-// Voice Chat API
-// ============================================
-export interface VoicePreferences {
-  voice_id: string | null;
-  voice_name: string | null;
-  speed: number;
-  stability: number;
-  similarity_boost: number;
-  style: number;
-  use_speaker_boost: boolean;
-  tts_model: string;
-  voice_chat_model: string;
-  language: string;
-  gender: string;
-  input_mode: "ptt" | "vad";
-  interruptions_enabled: boolean;
-  turn_eagerness: number;
-  voice_chat_speed_preset: string;
-  turn_timeout: number;
-  soft_timeout_seconds: number;
-}
-
-export interface VoiceCatalogEntry {
-  voice_id: string;
-  name: string;
-  description_fr: string;
-  description_en: string;
-  gender: string;
-  accent: string;
-  language: string;
-  use_case: string;
-  recommended: boolean;
-  preview_url: string;
-}
-
-export interface VoiceSpeedPreset {
-  id: string;
-  label_fr: string;
-  label_en: string;
-  value: number;
-  icon: string;
-}
-
-export interface VoiceChatSpeedPreset {
-  id: string;
-  label_fr: string;
-  label_en: string;
-  api_speed: number;
-  playback_rate: number;
-  concise: boolean;
-}
-
-export interface VoiceModel {
-  id: string;
-  name: string;
-  description_fr: string;
-  description_en: string;
-  latency: string;
-  recommended_for: string;
-}
-
-export interface VoiceCatalog {
-  voices: VoiceCatalogEntry[];
-  speed_presets: VoiceSpeedPreset[];
-  voice_chat_speed_presets: VoiceChatSpeedPreset[];
-  models: VoiceModel[];
-}
-
-export const voiceApi = {
-  async getQuota(): Promise<{
-    plan: string;
-    voice_enabled: boolean;
-    seconds_used: number;
-    seconds_limit: number;
-    minutes_remaining: number;
-    max_session_minutes: number;
-    sessions_this_month: number;
-    reset_date: string;
-  }> {
-    return request("/api/voice/quota");
-  },
-
-  /**
-   * Crée une session vocale ElevenLabs.
-   *
-   * Spec #3 — `summary_id` est optionnel pour le mode `companion` (chat libre,
-   * sans vidéo de référence). Le backend route alors vers l'agent companion qui
-   * utilise systématiquement web_search pour ancrer ses réponses.
-   *
-   * Surcharge legacy : `createSession(summaryId, language)` est conservée pour
-   * la rétro-compat avec les call-sites existants qui n'ont pas encore migré.
-   */
-  async createSession(
-    arg1:
-      | number
-      | {
-          summary_id?: number;
-          agent_type?:
-            | "explorer"
-            | "companion"
-            | "debate_moderator"
-            | "explorer_streaming";
-          language?: string;
-          debate_id?: number;
-          /** URL YouTube/TikTok pour mode `explorer_streaming` (Quick Voice Call mobile V3). */
-          video_url?: string;
-        },
-    legacyLanguage?: string,
-  ): Promise<{
-    session_id: string;
-    signed_url: string;
-    agent_id: string;
-    /** LiveKit JWT pour @elevenlabs/react-native (WebRTC). Peut être null si ElevenLabs n'a pas pu le générer — fallback sur agent_id côté client. */
-    conversation_token: string | null;
-    expires_at: string;
-    quota_remaining_minutes: number;
-    max_session_minutes: number;
-    /** ID du Summary placeholder créé quand `video_url` était fourni (mode explorer_streaming, mobile V3). Null sinon. */
-    summary_id?: number | null;
-  }> {
-    // Rétro-compat : appel positionnel `createSession(42, "fr")`.
-    if (typeof arg1 === "number") {
-      const body: Record<string, unknown> = {
-        summary_id: arg1,
-        agent_type: "explorer",
-        language: legacyLanguage ?? "fr",
-      };
-      return request("/api/voice/session", { method: "POST", body });
-    }
-
-    // Nouveau format objet.
-    const body: Record<string, unknown> = {
-      agent_type:
-        arg1.agent_type ??
-        (arg1.video_url
-          ? "explorer_streaming"
-          : arg1.summary_id
-            ? "explorer"
-            : "companion"),
-      language: arg1.language ?? "fr",
-    };
-    if (arg1.summary_id !== undefined && arg1.summary_id !== null) {
-      body.summary_id = arg1.summary_id;
-    }
-    if (arg1.debate_id !== undefined && arg1.debate_id !== null) {
-      body.debate_id = arg1.debate_id;
-    }
-    if (arg1.video_url !== undefined && arg1.video_url !== null) {
-      body.video_url = arg1.video_url;
-    }
-    return request("/api/voice/session", { method: "POST", body });
-  },
-
-  /**
-   * Persiste un transcript de conversation vocale dans `chat_messages`
-   * pour la timeline unifiée chat texte ↔ voix (Spec #1 backend).
-   *
-   * Best-effort : les call-sites doivent fire-and-forget (catch silencieux)
-   * pour ne pas bloquer la conversation en cours si le réseau hoquette.
-   */
-  async appendTranscript(payload: {
-    voice_session_id: string;
-    speaker: "user" | "agent";
-    content: string;
-    time_in_call_secs: number;
-  }): Promise<{ ok: boolean }> {
-    return request("/api/voice/transcripts/append", {
-      method: "POST",
-      body: payload,
-    });
-  },
-
-  async getHistory(summaryId: number): Promise<{
-    summary_id: number;
-    video_title: string;
-    sessions: Array<{
-      session_id: string;
-      started_at: string;
-      ended_at: string | null;
-      duration_seconds: number;
-      status: string;
-      has_transcript: boolean;
-    }>;
-    total_minutes: number;
-  }> {
-    return request(`/api/voice/history/${summaryId}`);
-  },
-
-  async getTranscript(
-    summaryId: number,
-    sessionId: string,
-  ): Promise<{
-    session_id: string;
-    summary_id: number;
-    started_at: string;
-    duration_seconds: number;
-    transcript: string;
-  }> {
-    return request(`/api/voice/history/${summaryId}/${sessionId}/transcript`);
-  },
-
-  async getCatalog(): Promise<VoiceCatalog> {
-    return request("/api/voice/catalog");
-  },
-
-  async getPreferences(): Promise<VoicePreferences> {
-    return request("/api/voice/preferences");
-  },
-
-  async updatePreferences(
-    updates: Partial<VoicePreferences>,
-  ): Promise<VoicePreferences> {
-    return request("/api/voice/preferences", {
-      method: "PUT",
-      body: updates,
-    });
-  },
-
-  async createAddonCheckout(packId: string): Promise<{ checkout_url: string }> {
-    return request("/api/voice/addon/checkout", {
-      method: "POST",
-      body: { pack_id: packId },
-    });
-  },
-
-  async getAddonPacks(): Promise<{
-    packs: Array<{
-      id: string;
-      name: string;
-      minutes: number;
-      price_cents: number;
-      description?: string;
-    }>;
-  }> {
-    return request("/api/voice/addon/packs");
-  },
-};
-
-// ============================================
 // Exports API
 // ============================================
 export const exportsApi = {
@@ -2374,42 +2140,6 @@ export const exportsApi = {
       `/api/exports/${summaryId}/txt`,
     );
     return data.content;
-  },
-};
-
-// ============================================
-// Trending API (public)
-// ============================================
-export interface TrendingVideo {
-  video_id: string;
-  title: string;
-  channel: string;
-  thumbnail_url: string | null;
-  category: string | null;
-  duration: number | null;
-  analysis_count: number;
-  unique_users: number;
-  avg_reliability_score: number | null;
-  latest_analyzed_at: string;
-  is_cached: boolean;
-}
-
-export interface TrendingResponse {
-  videos: TrendingVideo[];
-  period: string;
-  total_cached_videos: number;
-  generated_at: string;
-}
-
-export const trendingApi = {
-  async getTrending(
-    period: "7d" | "30d" | "all" = "30d",
-    category?: string,
-    limit: number = 20,
-  ): Promise<TrendingResponse> {
-    const params = new URLSearchParams({ period, limit: String(limit) });
-    if (category) params.set("category", category);
-    return request(`/api/trending?${params}`, { requiresAuth: false });
   },
 };
 
@@ -2593,7 +2323,8 @@ export const reliabilityApi = {
 
 // ============================================
 // 🎓 TUTOR API — Le Tuteur conversationnel (sessions Redis TTL 1h)
-// V2 mobile lite : text-only, pas de voice (pas de Voxtral/ElevenLabs côté mobile)
+// Mode text (dialogue écrit) et mode voice (révision orale : réponse transcrite
+// par Voxtral côté serveur, réplique lue avec la voix ElevenLabs)
 // ============================================
 import type {
   SessionStartRequest as TutorSessionStartRequest,
@@ -2603,17 +2334,83 @@ import type {
   SessionEndResponse as TutorSessionEndResponse,
 } from "../types/tutor";
 
+// Limites de SessionStartRequest (backend/src/tutor/schemas.py) : au-delà, 422 au
+// démarrage du Tuteur (les titres TikTok enregistrés peuvent faire 255 caractères).
+export const TUTOR_LIMITS = {
+  conceptTerm: 200,
+  conceptDef: 2000,
+  sourceVideoTitle: 300,
+} as const;
+
+/** Tronque par caractères (pas d'unité UTF-16 coupée en deux), avec « … ». */
+export function truncateForApi(text: string, max: number): string {
+  const chars = Array.from(text);
+  if (chars.length <= max) return text;
+  return `${chars
+    .slice(0, max - 1)
+    .join("")
+    .trimEnd()}…`;
+}
+
+// ============================================
+// Dictée (Voxtral, Mistral UE)
+// ============================================
+
+export interface DictationRequest {
+  /** Enregistrement encodé en base64 (2 min au plus). */
+  audio_b64: string;
+  mime: string;
+  duration_ms: number;
+}
+
+export interface DictationResponse {
+  text: string;
+  seconds_left_today: number;
+}
+
+export const dictationApi = {
+  /**
+   * Transcrit une dictée. Le serveur ne garde rien : l'audio est effacé dès
+   * la transcription et seul le texte revient.
+   * Endpoint: POST /api/dictation/transcribe
+   */
+  async transcribe(payload: DictationRequest): Promise<DictationResponse> {
+    return request<DictationResponse>("/api/dictation/transcribe", {
+      method: "POST",
+      body: payload as unknown as Record<string, unknown>,
+      timeout: 60000,
+    });
+  },
+};
+
 export const tutorApi = {
   /**
-   * Démarre une session Tutor : crée la session Redis + génère le 1er prompt Magistral.
+   * Démarre une session Tutor : crée la session Redis + génère le 1er prompt
+   * (Mistral, modèle choisi par le backend selon le plan).
    * Endpoint: POST /api/tutor/session/start
    */
   async sessionStart(
     payload: TutorSessionStartRequest,
   ): Promise<TutorSessionStartResponse> {
+    const body: TutorSessionStartRequest = {
+      ...payload,
+      concept_term: truncateForApi(
+        payload.concept_term,
+        TUTOR_LIMITS.conceptTerm,
+      ),
+      concept_def: truncateForApi(payload.concept_def, TUTOR_LIMITS.conceptDef),
+      ...(payload.source_video_title
+        ? {
+            source_video_title: truncateForApi(
+              payload.source_video_title,
+              TUTOR_LIMITS.sourceVideoTitle,
+            ),
+          }
+        : {}),
+    };
     return request<TutorSessionStartResponse>("/api/tutor/session/start", {
       method: "POST",
-      body: payload as unknown as Record<string, unknown>,
+      body: body as unknown as Record<string, unknown>,
       timeout: 60000,
     });
   },
@@ -2651,6 +2448,52 @@ export const tutorApi = {
   },
 };
 
+// ============================================
+// Tournesol — florilège de l'accueil
+// ============================================
+
+/** Vidéo recommandée par la communauté Tournesol (format brut de l'API). */
+export interface TournesolRecommendation {
+  entity: {
+    uid: string;
+    metadata: {
+      name: string;
+      video_id: string;
+      uploader?: string;
+      duration?: number;
+      publication_date?: string;
+      language?: string;
+    };
+  };
+  collective_rating: {
+    tournesol_score: number;
+    n_comparisons: number;
+    n_contributors: number;
+  };
+}
+
+export const tournesolApi = {
+  /**
+   * Vidéos recommandées par Tournesol, via le proxy du backend (pré-cache
+   * Redis par langue, sinon appel direct à api.tournesol.app). Requête
+   * authentifiée : le serveur refuse les appels anonymes.
+   */
+  async getRecommendations(options: {
+    limit: number;
+    offset: number;
+    language: "fr" | "en";
+  }): Promise<{ results?: TournesolRecommendation[] }> {
+    const params = new URLSearchParams({
+      limit: String(options.limit),
+      offset: String(options.offset),
+      // `language` : clé du pré-cache ; `metadata[language]` : filtre Tournesol.
+      language: options.language,
+      "metadata[language]": options.language,
+    });
+    return request(`/api/tournesol/recommendations/raw?${params.toString()}`);
+  },
+};
+
 export default {
   authApi,
   userApi,
@@ -2660,15 +2503,14 @@ export default {
   billingApi,
   studyApi,
   usageApi,
-  tournesolApi,
   contactApi,
   notificationsApi,
   shareApi,
-  voiceApi,
   exportsApi,
-  trendingApi,
+  dictationApi,
   searchApi,
   reliabilityApi,
   tutorApi,
+  tournesolApi,
   ApiError,
 };

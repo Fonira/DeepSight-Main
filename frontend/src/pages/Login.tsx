@@ -16,7 +16,8 @@ import { useAnalytics } from "../hooks/useAnalytics";
 import { useTranslation } from "../hooks/useTranslation";
 import { SEO } from "../components/SEO";
 import DoodleBackground from "../components/DoodleBackground";
-import { applyStaySignedIn } from "../services/api";
+import { applyStaySignedIn, authApi, getMfaToken } from "../services/api";
+import { TwoFactorChallenge } from "../components/auth/TwoFactorChallenge";
 
 import {
   Mail,
@@ -58,6 +59,16 @@ const AppleIcon: React.FC<{ className?: string }> = ({ className }) => (
   </svg>
 );
 
+// === Facebook Icon ===
+const FacebookIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
+    <path
+      fill="#1877F2"
+      d="M24 12.07C24 5.4 18.63 0 12 0S0 5.4 0 12.07C0 18.1 4.39 23.1 10.13 24v-8.44H7.08v-3.49h3.04V9.41c0-3.02 1.8-4.7 4.54-4.7 1.31 0 2.68.24 2.68.24v2.97h-1.5c-1.5 0-1.96.93-1.96 1.89v2.26h3.33l-.53 3.49h-2.8V24C19.61 23.1 24 18.1 24 12.07z"
+    />
+  </svg>
+);
+
 // === Logo ===
 const Logo: React.FC = () => {
   return (
@@ -86,6 +97,7 @@ export const Login: React.FC = () => {
     loginWithApple,
     register,
     verifyEmail,
+    refreshUser,
     isAuthenticated,
     isLoading: authLoading,
   } = useAuth();
@@ -103,11 +115,55 @@ export const Login: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  // Double authentification : jeton de la 1re étape (mot de passe, ou retour
+  // Google/Facebook via ?mfa_token=) en attente du code.
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
+  // Mode privé : inscription fermée (null = inconnu, formulaire laissé actif).
+  const [registrationOpen, setRegistrationOpen] = useState<boolean | null>(
+    null,
+  );
   // Auth V2 Step 3 — Toggle "Rester connecté" au login. Coché par défaut
   // (30j refresh sliding côté backend). Si décoché → hard cap 24h côté
   // client appliqué via applyStaySignedIn(false) → localStorage
   // `auth_session_expiry`. Le hook useAuth force logout dès la deadline.
   const [staySignedIn, setStaySignedIn] = useState(true);
+
+  // Boutons OAuth affichés seulement si le fournisseur est configuré au build
+  // (sinon un clic renvoie sur /login?error=oauth_disabled).
+  const googleOAuthEnabled = Boolean(import.meta.env.VITE_GOOGLE_CLIENT_ID);
+  const appleOAuthEnabled = Boolean(import.meta.env.VITE_APPLE_CLIENT_ID);
+  const facebookOAuthEnabled = Boolean(import.meta.env.VITE_FACEBOOK_APP_ID);
+  const oauthAvailable =
+    googleOAuthEnabled || appleOAuthEnabled || facebookOAuthEnabled;
+
+  // Retour Google/Facebook sur un compte avec 2FA : /login?mfa_token=…
+  // (paramètre retiré de l'URL et de l'historique dès sa lecture).
+  const [oauthTwoFactor, setOauthTwoFactor] = useState(false);
+  useEffect(() => {
+    const pending = searchParams.get("mfa_token");
+    if (pending) {
+      setMfaToken(pending);
+      setOauthTwoFactor(true);
+      navigate(location.pathname, { replace: true });
+    }
+  }, [searchParams, navigate, location.pathname]);
+
+  useEffect(() => {
+    let cancelled = false;
+    authApi
+      .getAccessMode()
+      .then((mode) => {
+        if (!cancelled) setRegistrationOpen(mode.registration_open);
+      })
+      .catch(() => {
+        /* inconnu : le serveur refusera l'inscription si elle est fermée */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const registrationClosed = isRegister && registrationOpen === false;
 
   // Support ?tab=register from landing page CTA
   useEffect(() => {
@@ -128,8 +184,24 @@ export const Login: React.FC = () => {
         access_denied: language === "fr" ? "Accès refusé." : "Access denied.",
         token_exchange_failed:
           language === "fr"
-            ? "Échec de l'authentification Google."
-            : "Google authentication failed.",
+            ? "Échec de l'authentification. Réessayez."
+            : "Authentication failed. Please try again.",
+        invalid_state:
+          language === "fr"
+            ? "La connexion a expiré ou a été lancée ailleurs. Réessayez depuis cette page."
+            : "The sign-in expired or was started elsewhere. Please try again from this page.",
+        account_exists:
+          language === "fr"
+            ? "Un compte DeepSight existe déjà avec cette adresse e-mail. Connectez-vous avec votre mot de passe ou avec Google."
+            : "A DeepSight account already uses this email. Sign in with your password or with Google.",
+        facebook_email_required:
+          language === "fr"
+            ? "Facebook n'a pas partagé votre adresse e-mail : autorisez l'accès à l'e-mail ou créez un compte avec votre adresse."
+            : "Facebook did not share your email: allow email access or sign up with your address.",
+        disposable_email:
+          language === "fr"
+            ? "Les adresses e-mail jetables ne sont pas acceptées."
+            : "Disposable email addresses are not accepted.",
         userinfo_failed:
           language === "fr"
             ? "Impossible de récupérer vos informations."
@@ -138,8 +210,21 @@ export const Login: React.FC = () => {
           language === "fr" ? "Échec de la connexion." : "Login failed.",
         no_code:
           language === "fr" ? "Paramètres manquants." : "Missing parameters.",
+        oauth_disabled:
+          language === "fr"
+            ? "Cette méthode de connexion n'est pas disponible pour le moment."
+            : "This sign-in method is not available right now.",
+        private_mode:
+          language === "fr"
+            ? "DeepSight est temporairement en accès privé (maintenance)."
+            : "DeepSight is temporarily private (maintenance).",
       };
-      setError(errorMessages[oauthError] || `Error: ${oauthError}`);
+      setError(
+        errorMessages[oauthError] ||
+          (language === "fr"
+            ? "La connexion a échoué. Réessayez."
+            : "Sign-in failed. Please try again."),
+      );
       navigate(location.pathname, { replace: true });
     }
   }, [searchParams, language, navigate, location.pathname]);
@@ -219,11 +304,25 @@ export const Login: React.FC = () => {
         }
       }
     } catch (err: unknown) {
+      const pending = getMfaToken(err);
+      if (pending) {
+        setMfaToken(pending);
+        return;
+      }
       const e = err as { message?: string; detail?: string } | null;
       setError(e?.message || e?.detail || t.errors.generic);
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleTwoFactorVerified = async () => {
+    // Même règle « Rester connecté » qu'une connexion par mot de passe ; pour
+    // Google/Facebook, le choix a été posé avant la redirection.
+    if (!oauthTwoFactor) applyStaySignedIn(staySignedIn);
+    setMfaToken(null);
+    setOauthTwoFactor(false);
+    await refreshUser(true);
   };
 
   const handleVerifyCode = async (e: React.FormEvent) => {
@@ -271,6 +370,14 @@ export const Login: React.FC = () => {
       setError(msg || t.errors.generic);
       setLoading(false);
     }
+  };
+
+  const handleFacebookLogin = () => {
+    setError(null);
+    setLoading(true);
+    // Redirection hors-page : même règle "Rester connecté" que Google.
+    applyStaySignedIn(staySignedIn);
+    authApi.loginWithFacebook();
   };
 
   const handleAppleLogin = async () => {
@@ -489,23 +596,38 @@ export const Login: React.FC = () => {
             </p>
           </div>
 
-          {/* Google + Apple OAuth */}
-          {!showVerification && (
+          {/* Google + Apple OAuth — masqués tant que leur client ID n'est pas
+              configuré (sinon clic → redirection « oauth_disabled »). */}
+          {!showVerification && !mfaToken && oauthAvailable && (
             <>
-              <motion.button
-                onClick={handleGoogleLogin}
-                disabled={loading}
-                className="w-full flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-md border border-border-default bg-bg-secondary text-text-primary text-sm font-medium hover:bg-bg-hover hover:border-border-strong transition-all disabled:opacity-40"
-                whileTap={{ scale: 0.98 }}
-              >
-                <GoogleIcon className="w-4.5 h-4.5" />
-                {t.auth.loginWithGoogle}
-              </motion.button>
+              {googleOAuthEnabled && (
+                <motion.button
+                  onClick={handleGoogleLogin}
+                  disabled={loading}
+                  className="w-full flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-md border border-border-default bg-bg-secondary text-text-primary text-sm font-medium hover:bg-bg-hover hover:border-border-strong transition-all disabled:opacity-40"
+                  whileTap={{ scale: 0.98 }}
+                >
+                  <GoogleIcon className="w-4.5 h-4.5" />
+                  {t.auth.loginWithGoogle}
+                </motion.button>
+              )}
+
+              {facebookOAuthEnabled && (
+                <motion.button
+                  onClick={handleFacebookLogin}
+                  disabled={loading}
+                  className={`${googleOAuthEnabled ? "mt-2.5 " : ""}w-full flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-md border border-border-default bg-bg-secondary text-text-primary text-sm font-medium hover:bg-bg-hover hover:border-border-strong transition-all disabled:opacity-40`}
+                  whileTap={{ scale: 0.98 }}
+                >
+                  <FacebookIcon className="w-4.5 h-4.5" />
+                  {t.auth.loginWithFacebook}
+                </motion.button>
+              )}
 
               {/* Bouton Apple masque tant que VITE_APPLE_CLIENT_ID n'est pas
                   configure cote Vercel — evite d'afficher un bouton casse en
                   prod le temps que la config Apple Developer Console soit faite. */}
-              {import.meta.env.VITE_APPLE_CLIENT_ID && (
+              {appleOAuthEnabled && (
                 <motion.button
                   onClick={handleAppleLogin}
                   disabled={loading}
@@ -562,7 +684,26 @@ export const Login: React.FC = () => {
 
           {/* Verification Form */}
           <AnimatePresence mode="wait">
-            {showVerification ? (
+            {mfaToken ? (
+              <motion.div
+                key="mfa"
+                initial={{ opacity: 0, x: 20 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -20 }}
+              >
+                <TwoFactorChallenge
+                  mfaToken={mfaToken}
+                  language={language}
+                  onVerified={handleTwoFactorVerified}
+                  onCancel={() => {
+                    setMfaToken(null);
+                    setOauthTwoFactor(false);
+                    setPassword("");
+                    setError(null);
+                  }}
+                />
+              </motion.div>
+            ) : showVerification ? (
               <motion.div
                 key="verify"
                 initial={{ opacity: 0, x: 20 }}
@@ -733,10 +874,25 @@ export const Login: React.FC = () => {
                     )}
                   </AnimatePresence>
 
+                  {/* Mode privé : inscriptions fermées avant le lancement */}
+                  {registrationClosed && (
+                    <div
+                      role="status"
+                      className="p-3 rounded-md bg-bg-secondary border border-border-subtle flex items-start gap-2.5"
+                    >
+                      <Info className="w-4 h-4 text-accent-primary flex-shrink-0 mt-0.5" />
+                      <p className="text-sm text-text-secondary">
+                        {language === "fr"
+                          ? "Les inscriptions ouvriront au lancement : DeepSight est pour l'instant en accès privé."
+                          : "Sign-ups open at launch: DeepSight is private for now."}
+                      </p>
+                    </div>
+                  )}
+
                   {/* Submit */}
                   <motion.button
                     type="submit"
-                    disabled={loading}
+                    disabled={loading || registrationClosed}
                     className="w-full btn btn-primary py-2.5 mt-1"
                     whileTap={{ scale: 0.98 }}
                   >

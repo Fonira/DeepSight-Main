@@ -298,6 +298,8 @@ async def smart_request(
         - Direct fail → proxy success: record_proxy_usage(provider), log INFO
         - Both fail: la dernière exception httpx est propagée au caller
     """
+    from core.config import is_public_data_only
+
     direct_error: Optional[str] = None
     try:
         async with shared_http_client() as client:
@@ -313,8 +315,15 @@ async def smart_request(
             logger.debug(f"[SMART_ROUTE] direct {provider} OK ({resp.status_code}, {len(resp.content)}B)")
             return resp
         direct_error = f"HTTP {resp.status_code}"
+        if is_public_data_only():
+            # 🔒 PUBLIC_DATA_ONLY : on ne contourne pas un blocage par proxy.
+            logger.info(f"[SMART_ROUTE] direct {provider} → {direct_error}, proxy fallback disabled")
+            return resp
     except httpx.TransportError as e:
         direct_error = type(e).__name__
+        if is_public_data_only():
+            logger.info(f"[SMART_ROUTE] direct {provider} → {direct_error}, proxy fallback disabled")
+            raise
 
     logger.info(f"[SMART_ROUTE] direct {provider} → {direct_error}, falling back to proxy")
     async with get_proxied_client(

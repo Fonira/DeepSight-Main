@@ -13,6 +13,9 @@ import type { VoicePanelContext, PendingVoiceCall } from "./types";
 import { DeepSightSpinner } from "./shared/DeepSightSpinner";
 import MicroDoodleBackground from "./shared/MicroDoodleBackground";
 import DoodleBackground from "./components/DoodleBackground";
+import { useTranslation } from "../i18n/useTranslation";
+import { localizeError } from "../i18n/errorMessages";
+import { FEATURES } from "../utils/features";
 
 type ViewName = "loading" | "login" | "main";
 
@@ -55,6 +58,7 @@ function getStorageOnChanged(): StorageOnChanged | null {
 }
 
 export const App: React.FC = () => {
+  const { t } = useTranslation();
   // Voice flow integration (Spec #4 + Quick Voice Call Task 16) :
   // - `voicePanelContext` (legacy)         → ouvre VoiceView avec context
   // - `pendingVoiceCall` (Quick Voice Call) → centralisé ici (B4) :
@@ -85,6 +89,8 @@ export const App: React.FC = () => {
   const [planInfo, setPlanInfo] = useState<PlanInfo | null>(null);
   const [isGuest, setIsGuest] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Double authentification : jeton de la 1re étape en attente du code.
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
   const [toast, setToast] = useState<{
     message: string;
     type: "error" | "success";
@@ -94,6 +100,18 @@ export const App: React.FC = () => {
   useEffect(() => {
     const session = getSessionStorage();
     if (!session) {
+      setVoiceChecked(true);
+      return;
+    }
+    if (!FEATURES.voice) {
+      // Voix absente de ce build (zip du Store, utils/features) : un
+      // contexte d'appel resté en session (ancien clic 🎙️, ouverture via
+      // l'icône) ouvrirait le side panel sur une conversation vocale. On le
+      // purge et on suit le flux normal (vérification de la connexion).
+      // Avec la voix compilée, le background ne pose un contexte d'appel
+      // qu'après avoir vérifié voice_available (OPEN_VOICE_CALL).
+      void session.remove?.("voicePanelContext").catch(() => {});
+      void session.remove?.("pendingVoiceCall").catch(() => {});
       setVoiceChecked(true);
       return;
     }
@@ -127,6 +145,7 @@ export const App: React.FC = () => {
 
   // Listener live (I6) — réagit si le SW set pendingVoiceCall après mount.
   useEffect(() => {
+    if (!FEATURES.voice) return;
     const onChanged = getStorageOnChanged();
     const session = getSessionStorage();
     if (!onChanged || !session) return;
@@ -209,11 +228,28 @@ export const App: React.FC = () => {
         setIsGuest(false);
         await loadPlanInfo();
         setView("main");
+        void refreshUser();
       } else {
         setView("login");
       }
     } catch {
       setView("login");
+    }
+  }
+
+  // Le user stocké date du dernier login ou refresh de token : on le relit
+  // sur l'API pour que ses champs calculés côté serveur (voice_available,
+  // visual_analysis_available) suivent la configuration actuelle.
+  async function refreshUser(): Promise<void> {
+    try {
+      const response = await swMessage<unknown, MessageResponse>({
+        action: "GET_USER",
+      });
+      if (response.success && response.user) {
+        setUser(response.user);
+      }
+    } catch {
+      // Hors ligne ou SW_TIMEOUT : on garde le user stocké.
     }
   }
 
@@ -229,6 +265,22 @@ export const App: React.FC = () => {
       // Plan info load failed — continue without it (incl. SW_TIMEOUT).
     }
   }
+
+  /**
+   * Compte avec double authentification : LOGIN / GOOGLE_LOGIN répondent
+   * errorCode "mfa_required" + mfa_token. On passe alors à l'étape « code ».
+   */
+  const startTwoFactorIfRequired = useCallback(
+    (response: MessageResponse): boolean => {
+      const token = response.errorDetail?.mfa_token;
+      if (response.errorCode === "mfa_required" && typeof token === "string") {
+        setMfaToken(token);
+        return true;
+      }
+      return false;
+    },
+    [],
+  );
 
   const handleLogin = useCallback(
     async (email: string, password: string): Promise<void> => {
@@ -246,11 +298,11 @@ export const App: React.FC = () => {
         setIsGuest(false);
         await loadPlanInfo();
         setView("main");
-      } else {
-        throw new Error(response.error || "Login failed");
+      } else if (!startTwoFactorIfRequired(response)) {
+        throw new Error(localizeError(t.errors, response));
       }
     },
-    [],
+    [t, startTwoFactorIfRequired],
   );
 
   const handleGoogleLogin = useCallback(async (): Promise<void> => {
@@ -267,9 +319,39 @@ export const App: React.FC = () => {
       setIsGuest(false);
       await loadPlanInfo();
       setView("main");
-    } else {
-      throw new Error(response.error || "Google login failed");
+    } else if (!startTwoFactorIfRequired(response)) {
+      throw new Error(localizeError(t.errors, response));
     }
+  }, [t, startTwoFactorIfRequired]);
+
+  const handleVerifyTwoFactor = useCallback(
+    async (code: string): Promise<void> => {
+      if (!mfaToken) return;
+      const response = await Browser.runtime.sendMessage<
+        unknown,
+        MessageResponse
+      >({
+        action: "VERIFY_2FA",
+        data: { mfaToken, code },
+      });
+
+      if (response.success && response.user) {
+        setMfaToken(null);
+        setUser(response.user);
+        setIsGuest(false);
+        await loadPlanInfo();
+        setView("main");
+        return;
+      }
+      // Étape expirée : retour au formulaire de connexion
+      if (response.errorCode === "mfa_expired") setMfaToken(null);
+      throw new Error(localizeError(t.errors, response));
+    },
+    [mfaToken, t],
+  );
+
+  const handleCancelTwoFactor = useCallback(() => {
+    setMfaToken(null);
   }, []);
 
   const handleGuestMode = useCallback(() => {
@@ -382,6 +464,9 @@ export const App: React.FC = () => {
           platform={ctxPlatform}
           initialMode="call"
           userPlan={planInfo?.plan_id || user?.plan || "free"}
+          // Ce contexte n'existe que si le background a validé la voix
+          // (OPEN_VOICE_CALL) ; le user, lui, n'est chargé qu'après.
+          voiceAvailable={FEATURES.voice}
           onClose={handleReturnFromVoice}
           onSessionExpired={handleLogout}
         />
@@ -422,6 +507,9 @@ export const App: React.FC = () => {
               onGoogleLogin={handleGoogleLogin}
               onGuestMode={handleGuestMode}
               error={error}
+              twoFactorPending={mfaToken !== null}
+              onVerifyTwoFactor={handleVerifyTwoFactor}
+              onCancelTwoFactor={handleCancelTwoFactor}
             />
           )}
 

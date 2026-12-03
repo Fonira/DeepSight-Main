@@ -200,19 +200,18 @@ async def get_current_user(
                 headers={"WWW-Authenticate": "Bearer", "X-Session-Invalid": "true"},
             )
     else:
-        # Flow legacy V1 : validation session_token classique.
+        # Flow legacy V1 : le jeton doit porter la session en cours du compte
+        # (un jeton sans session ne pourrait jamais être révoqué).
         session_token = payload.get("session")
-        if session_token:
-            is_valid_session = await validate_session_token(session, user_id, session_token)
-            if not is_valid_session:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail={
-                        "code": "session_expired",
-                        "message": "Your session has expired. You may have logged in from another device.",
-                    },
-                    headers={"WWW-Authenticate": "Bearer", "X-Session-Invalid": "true"},
-                )
+        if not session_token or not await validate_session_token(session, user_id, session_token):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={
+                    "code": "session_expired",
+                    "message": "Your session has expired. You may have logged in from another device.",
+                },
+                headers={"WWW-Authenticate": "Bearer", "X-Session-Invalid": "true"},
+            )
 
     # 🔒 Rate limiting (optionnel à ce niveau, plus strict dans les endpoints sensibles)
     # Admin exempt du rate limiting auth-level (protection DDoS reste au niveau Caddy)
@@ -288,10 +287,8 @@ async def get_current_user_optional(
     else:
         # Flow legacy V1.
         session_token = payload.get("session")
-        if session_token:
-            is_valid_session = await validate_session_token(session, user_id, session_token)
-            if not is_valid_session:
-                return None
+        if not session_token or not await validate_session_token(session, user_id, session_token):
+            return None
 
     return user
 

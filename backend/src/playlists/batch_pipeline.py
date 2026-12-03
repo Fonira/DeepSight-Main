@@ -112,9 +112,9 @@ async def prepare_videos_for_batch(
                 description = info.get("description", "")
 
                 # Get transcript
+                # Pas de `lang` ici : le 2e paramètre positionnel est la clé Supadata.
                 transcript_result = await get_transcript_with_timestamps(
                     video_id,
-                    lang,
                     duration=duration,
                 )
 

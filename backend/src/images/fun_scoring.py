@@ -56,7 +56,6 @@ GENERIC_TERMS = {
     "netflix",
     "spotify",
     "wikipedia",
-    "reddit",
     "linkedin",
     "snapchat",
 }

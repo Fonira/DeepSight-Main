@@ -20,6 +20,7 @@ import { fontFamily, fontSize, textStyles } from "@/theme/typography";
 import { palette } from "@/theme/colors";
 import { springs } from "@/theme/animations";
 import { DoodleBackground } from "@/components/ui/DoodleBackground";
+import { PlatformLogoRow, PoweredByRow } from "@/components/brand/BrandLogos";
 
 const NUM_SLIDES = 4;
 
@@ -34,9 +35,9 @@ const slides: SlideData[] = [
   {
     icon: "logo-deepsight" as any, // replaced by logo image in SlideItem
     iconColor: palette.blue,
-    title: "Colle un lien YouTube ou TikTok",
+    title: "Colle un lien ou partage une vidéo",
     description:
-      "Copie-colle simplement le lien de ta vidéo et laisse DeepSight faire le reste.",
+      "YouTube, TikTok, Instagram ou Facebook : colle le lien, ou passe par le bouton Partager de l'app. DeepSight fait le reste.",
   },
   {
     icon: "sparkles-outline",
@@ -145,7 +146,7 @@ function SlideItem({
 
 export default function WelcomeScreen() {
   const router = useRouter();
-  const { colors, isDark } = useTheme();
+  const { colors } = useTheme();
   const activeIndex = useSharedValue(0);
   const pagerRef = useRef<PagerView>(null);
 
@@ -179,50 +180,9 @@ export default function WelcomeScreen() {
         <Text style={[styles.tagline, { color: colors.textTertiary }]}>
           Analyse vidéo par IA
         </Text>
-        {/* Platform logos — YouTube & TikTok prominent */}
-        <View style={styles.platformRow}>
-          <View style={styles.platformBadge}>
-            <Image
-              source={require("@/assets/platforms/youtube-icon-red.png")}
-              style={styles.platformIconYt}
-              resizeMode="contain"
-            />
-            <Text style={styles.platformLabelYt}>YouTube</Text>
-          </View>
-          <View
-            style={[styles.platformSep, { backgroundColor: colors.border }]}
-          />
-          <View style={styles.platformBadge}>
-            <Image
-              source={require("@/assets/platforms/tiktok-note-color.png")}
-              style={styles.platformIconTk}
-              resizeMode="contain"
-            />
-            <Text style={styles.platformLabelTk}>TikTok</Text>
-          </View>
-        </View>
-        {/* Mistral + Tournesol — smaller, separate row */}
-        <View style={styles.poweredRow}>
-          <Text style={[styles.poweredText, { color: colors.textMuted }]}>
-            Propulsé par
-          </Text>
-          <Image
-            source={require("@/assets/platforms/mistral-logo-white.png")}
-            style={[styles.mistralLogo, !isDark && { tintColor: "#1a1a2e" }]}
-            resizeMode="contain"
-          />
-          <View
-            style={[styles.poweredSep, { backgroundColor: colors.border }]}
-          />
-          <Image
-            source={require("@/assets/platforms/tournesol-logo.png")}
-            style={styles.tournesolLogo}
-            resizeMode="contain"
-          />
-          <Text style={[styles.tournesolLabel, { color: colors.textMuted }]}>
-            Tournesol
-          </Text>
-        </View>
+        {/* Plateformes analysées, puis « Propulsé par » Mistral · Tournesol */}
+        <PlatformLogoRow style={styles.platformRow} />
+        <PoweredByRow style={styles.poweredRow} />
       </View>
 
       {/* Pager */}
@@ -287,70 +247,11 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
   platformRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: sp["2xl"],
     marginTop: sp.xl,
   },
-  platformBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: sp.sm,
-  },
-  platformIconYt: {
-    width: 30,
-    height: 30,
-  },
-  platformLabelYt: {
-    fontFamily: fontFamily.bodySemiBold,
-    fontSize: fontSize.lg,
-    color: "#FF0000",
-  },
-  platformIconTk: {
-    width: 26,
-    height: 26,
-  },
-  platformLabelTk: {
-    fontFamily: fontFamily.bodySemiBold,
-    fontSize: fontSize.lg,
-    color: "#69C9D0",
-  },
-  platformSep: {
-    width: 1,
-    height: 24,
-    opacity: 0.3,
-  },
   poweredRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: sp.sm,
     marginTop: sp.md,
-    opacity: 0.5,
-  },
-  poweredText: {
-    fontFamily: fontFamily.body,
-    fontSize: fontSize.xs,
-    textTransform: "uppercase",
-    letterSpacing: 1,
-  },
-  mistralLogo: {
-    height: 18,
-    width: 70,
-  },
-  poweredSep: {
-    width: 1,
-    height: 14,
-    opacity: 0.3,
-  },
-  tournesolLogo: {
-    width: 18,
-    height: 18,
-  },
-  tournesolLabel: {
-    fontFamily: fontFamily.body,
-    fontSize: fontSize.xs,
+    opacity: 0.6,
   },
   pager: {
     flex: 1,

@@ -7,11 +7,31 @@ export interface User {
   username: string;
   email: string;
   avatar_url?: string;
-  plan: "free" | "starter" | "pro" | "expert" | "student" | "team";
+  /** "unlimited" = compte admin (seul autorisé en mode privé). */
+  plan:
+    | "free"
+    | "starter"
+    | "pro"
+    | "expert"
+    | "student"
+    | "team"
+    | "unlimited";
   credits: number;
   credits_monthly: number;
   default_lang?: string;
   default_mode?: string;
+  /**
+   * Couche visuelle (frames + Mistral Vision) activée sur le serveur
+   * (`VISUAL_ANALYSIS_ENABLED`). Champ calculé de `UserResponse`, renvoyé
+   * par login, refresh et /auth/me.
+   */
+  visual_analysis_available?: boolean;
+  /**
+   * Appels vocaux ElevenLabs utilisables sur le serveur : clé configurée et
+   * kill switch `VOICE_CALL_DISABLED` coupé (l'admin garde l'accès). Champ
+   * calculé de `UserResponse`. Ne dit rien du plan, vérifié à /voice/session.
+   */
+  voice_available?: boolean;
 }
 
 export interface AuthTokens {
@@ -193,6 +213,11 @@ export interface ChatMessage {
   content: string;
   /** ISO 8601 timestamp from backend ChatHistoryItem.timestamp. */
   timestamp?: string;
+  /**
+   * Date de création renvoyée par GET /chat/{id}/history (`ChatMessage`
+   * backend) : ISO 8601 en UTC, sans suffixe de fuseau.
+   */
+  created_at?: string;
   web_search_used?: boolean;
   /** Source du message — "text" pour un chat clavier, "voice" pour un
    *  transcript ElevenLabs persisté côté backend. Défaut "text" si omis
@@ -214,6 +239,22 @@ export interface ChatOptions {
 export interface ChatResponse {
   response: string;
   web_search_used: boolean;
+}
+
+// ── Guest (mode découverte) ──
+
+/** Réponse de POST /api/videos/analyze/guest (éphémère, non sauvegardée). */
+export interface GuestAnalyzeResponse {
+  video_title: string;
+  video_channel: string;
+  video_duration: number;
+  thumbnail_url: string;
+  summary_content: string;
+  category: string;
+  word_count: number;
+  mode: string;
+  lang: string;
+  remaining_analyses: number;
 }
 
 // ── Quick Chat ──
@@ -247,7 +288,8 @@ export interface VoiceQuotaInfo {
 
 export interface PlanInfo {
   plan_name: string;
-  plan_id: "free" | "starter" | "pro" | "expert" | "student" | "team";
+  plan_id: User["plan"];
+  /** -1 = illimité. */
   monthly_analyses: number;
   analyses_this_month: number;
   credits: number;
@@ -278,6 +320,8 @@ export type MessageAction =
   | "GET_USER"
   | "LOGIN"
   | "GOOGLE_LOGIN"
+  | "VERIFY_2FA"
+  | "GET_AUTH_PROVIDERS"
   | "LOGOUT"
   | "START_ANALYSIS"
   | "ANALYZE_VIDEO"
@@ -313,10 +357,15 @@ export interface ExtensionMessage {
   data?: Record<string, unknown>;
 }
 
+/** État renvoyé au content script YouTube par GET_VOICE_BUTTON_STATE. */
 export interface VoiceButtonState {
   plan: "free" | "pro" | "expert";
   trialUsed: boolean;
   monthlyMinutesUsed: number;
+  /** Couche visuelle activée côté API (`user.visual_analysis_available`). */
+  visualAnalysisAvailable: boolean;
+  /** Voix compilée dans ce build et branchée côté API (`isVoiceEnabled`). */
+  voiceAvailable: boolean;
 }
 
 export interface MessageResponse {
@@ -328,6 +377,14 @@ export interface MessageResponse {
   plan?: PlanInfo;
   result?: unknown;
   error?: string;
+  /** Code machine de l'erreur (`private_mode`, `rate_limited`…), cf. apiError.ts. */
+  errorCode?: string;
+  /** Statut HTTP de l'erreur API (0 = erreur réseau). */
+  httpStatus?: number;
+  /** Secondes à attendre avant de réessayer (429). */
+  retryAfter?: number;
+  /** `detail` objet renvoyé par l'API (ex. quota voice 402). */
+  errorDetail?: Record<string, unknown>;
   share_url?: string;
   state?: VoiceButtonState;
   // Phase 4 — Semantic Search V1

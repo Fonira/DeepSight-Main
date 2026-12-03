@@ -4,7 +4,8 @@ LLM Provider — Centralized AI API calls with automatic fallback chain.
 Fallback order:
   1. Requested Mistral model
   2. Other Mistral models (ascending tier)
-  3. DeepSeek (last resort, non-EU)
+
+100 % Mistral (RGPD : aucun repli hors UE, voir core/subprocessors.py).
 
 Usage:
     from core.llm_provider import llm_complete, llm_complete_stream
@@ -38,8 +39,6 @@ import httpx
 
 from core.config import (
     get_mistral_key,
-    get_deepseek_key,
-    is_deepseek_available,
     resolve_mistral_model,
 )
 
@@ -49,7 +48,6 @@ from core.config import (
 # =============================================================================
 
 MISTRAL_API_URL = "https://api.mistral.ai/v1/chat/completions"
-DEEPSEEK_API_URL = "https://api.deepseek.com/v1/chat/completions"
 
 # Mistral models ordered by tier (ascending) for fallback
 MISTRAL_FALLBACK_ORDER = [
@@ -79,7 +77,7 @@ class LLMResult:
 
     content: str
     model_used: str
-    provider: str  # "mistral" or "deepseek"
+    provider: str  # always "mistral"
     tokens_input: int = 0
     tokens_output: int = 0
     tokens_total: int = 0
@@ -194,6 +192,41 @@ async def _call_api_stream(
 
 
 # =============================================================================
+# RESPONSE CONTENT
+# =============================================================================
+
+# Erreurs 4xx propres au modèle demandé (modèle retiré, invalide, paramètre non
+# supporté) : le modèle suivant de la chaîne a ses chances. Les autres 4xx
+# (401/402/403 : clé, facturation, droits) valent pour tout le compte : inutile
+# de réessayer ailleurs.
+MODEL_SPECIFIC_4XX = frozenset({400, 404, 422})
+
+
+def _content_to_text(content: Any) -> str:
+    """Texte d'un champ `content` Mistral/OpenAI, chaîne ou liste de blocs.
+
+    Les modèles de raisonnement (Magistral) renvoient une liste de blocs
+    `{"type": "thinking", ...}` puis `{"type": "text", "text": "..."}` : on ne
+    garde que les blocs texte, le raisonnement n'est pas destiné à l'utilisateur.
+    """
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and block.get("type", "text") == "text":
+                text = block.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "".join(parts)
+    return str(content)
+
+
+# =============================================================================
 # BUILD FALLBACK CHAIN
 # =============================================================================
 
@@ -207,7 +240,6 @@ def _build_fallback_chain(
 
     1. Requested Mistral model
     2. Other Mistral models from MISTRAL_FALLBACK_ORDER (if allowed)
-    3. DeepSeek deepseek-chat (if key available)
     """
     chain = []
     seen = set()
@@ -228,10 +260,6 @@ def _build_fallback_chain(
             continue
         chain.append({"provider": "mistral", "model": model, "url": MISTRAL_API_URL})
         seen.add(model)
-
-    # 3. DeepSeek as last resort
-    if is_deepseek_available():
-        chain.append({"provider": "deepseek", "model": "deepseek-chat", "url": DEEPSEEK_API_URL})
 
     return chain
 
@@ -268,7 +296,6 @@ async def llm_complete(
         LLMResult with content and metadata, or None on total failure
     """
     mistral_key = get_mistral_key()
-    deepseek_key = get_deepseek_key()
 
     if not mistral_key:
         print("❌ [LLM] No MISTRAL_API_KEY configured", flush=True)
@@ -284,7 +311,7 @@ async def llm_complete(
         provider = entry["provider"]
         current_model = entry["model"]
         url = entry["url"]
-        api_key = mistral_key if provider == "mistral" else deepseek_key
+        api_key = mistral_key
         is_fallback = i > 0
 
         if not api_key:
@@ -315,7 +342,7 @@ async def llm_complete(
 
                 if response.status_code == 200:
                     data = response.json()
-                    content = data["choices"][0]["message"]["content"].strip()
+                    content = _content_to_text(data["choices"][0]["message"].get("content")).strip()
                     usage = data.get("usage", {})
 
                     cb.record_success()
@@ -359,8 +386,17 @@ async def llm_complete(
                     )
                     break  # Skip retries on 5xx, go to next model
 
+                elif response.status_code in MODEL_SPECIFIC_4XX:
+                    # Erreur propre à ce modèle (retiré, invalide…) : modèle suivant
+                    print(
+                        f"❌ [LLM] {provider}:{current_model} error {response.status_code}: "
+                        f"{response.text[:200]} — trying next model",
+                        flush=True,
+                    )
+                    break
+
                 else:
-                    # 4xx other than 429 — don't retry, don't fallback
+                    # 401/402/403… : problème de compte, aucun autre modèle n'aidera
                     print(
                         f"❌ [LLM] {provider}:{current_model} error {response.status_code}: {response.text[:200]}",
                         flush=True,
@@ -408,7 +444,6 @@ async def llm_complete_stream(
         Content chunks as strings
     """
     mistral_key = get_mistral_key()
-    deepseek_key = get_deepseek_key()
 
     if not mistral_key:
         yield "Error: No MISTRAL_API_KEY configured"
@@ -422,7 +457,7 @@ async def llm_complete_stream(
         provider = entry["provider"]
         current_model = entry["model"]
         url = entry["url"]
-        api_key = mistral_key if provider == "mistral" else deepseek_key
+        api_key = mistral_key
         is_fallback = i > 0
 
         if not api_key:
@@ -491,7 +526,7 @@ async def llm_complete_stream(
                                 return
                             try:
                                 chunk = json.loads(data)
-                                content = chunk["choices"][0]["delta"].get("content", "")
+                                content = _content_to_text(chunk["choices"][0]["delta"].get("content"))
                                 if content:
                                     yield content
                             except (json.JSONDecodeError, KeyError, IndexError):

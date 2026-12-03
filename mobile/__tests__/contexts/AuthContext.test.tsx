@@ -86,14 +86,6 @@ jest.mock("../../src/services/notifications", () => ({
   getPushToken: jest.fn().mockResolvedValue(null),
 }));
 
-jest.mock("../../src/services/analytics", () => ({
-  analytics: {
-    identify: jest.fn(),
-    track: jest.fn(),
-    reset: jest.fn(),
-  },
-}));
-
 // Import after mocks
 import { AuthProvider, useAuth } from "../../src/contexts/AuthContext";
 

@@ -19,6 +19,7 @@
 """
 
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -90,19 +91,22 @@ async def create_user_session(session: AsyncSession, user_id: int) -> str:
 
 
 async def validate_session_token(session: AsyncSession, user_id: int, session_token: str) -> bool:
-    """Vérifie si le session_token est valide.
+    """Vérifie que le JWT porte la session en cours du compte.
 
-    Multi-device: on n'exige plus l'égalité stricte avec le token DB. Tant
-    que le DB token n'a PAS été explicitement révoqué (NULL via /logout ou
-    invalidate_user_session), le JWT signé est suffisant.
+    Multi-device : tous les appareils partagent le session_token du compte
+    (create_user_session réutilise celui en base), l'égalité stricte ne
+    déconnecte donc pas les autres appareils. Elle rend en revanche la
+    révocation définitive : après /logout (NULL), une réinitialisation du mot
+    de passe ou l'activation de la 2FA (nouveau token), les jetons émis avant
+    restent refusés, même quand une nouvelle connexion recrée une session.
     """
     result = await session.execute(select(User.session_token).where(User.id == user_id))
     stored_token = result.scalar_one_or_none()
 
     # NULL en DB = logout/révocation volontaire → on rejette.
-    if stored_token is None:
+    if stored_token is None or not session_token:
         return False
-    return True
+    return hmac.compare_digest(str(stored_token), str(session_token))
 
 
 async def invalidate_user_session(session: AsyncSession, user_id: int) -> None:
@@ -265,6 +269,29 @@ async def create_user(
     if existing:
         return False, None, "❌ Email déjà utilisé"
 
+    # 🛡️ Anti-abus (inscription par mot de passe) : pas d'adresse jetable, et
+    # un seul compte par boîte e-mail (nom+1@…, points Gmail). Sans cela, une
+    # boîte suffit pour enchaîner essais gratuits et quotas.
+    if google_id is None and not email_verified:
+        from auth.email_policy import (
+            DISPOSABLE_EMAIL_MESSAGE,
+            INBOX_ALREADY_USED_MESSAGE,
+            find_accounts_sharing_inbox,
+            is_disposable_email,
+        )
+
+        if is_disposable_email(email):
+            return False, None, DISPOSABLE_EMAIL_MESSAGE
+        try:
+            inbox_taken = bool(await find_accounts_sharing_inbox(session, email))
+        except Exception as exc:  # noqa: BLE001 — contrôle anti-abus : ne bloque pas l'inscription
+            import logging
+
+            logging.getLogger(__name__).warning("Inbox alias check failed for registration: %s", exc)
+            inbox_taken = False
+        if inbox_taken:
+            return False, None, INBOX_ALREADY_USED_MESSAGE
+
     # Vérifier si le username existe
     existing = await get_user_by_username(session, username)
     if existing:
@@ -356,7 +383,7 @@ async def authenticate_user(
     if not user.email_verified and not email_service_configured:
         user.email_verified = True
         await session.commit()
-        print(f"⚠️ Auto-verified user {user.email} on login (Resend not configured)", flush=True)
+        print(f"⚠️ Auto-verified user {user.id} on login (Resend not configured)", flush=True)
 
     # 🆕 Créer une nouvelle session unique (invalide les anciennes)
     session_token = await create_user_session(session, user.id)
@@ -371,10 +398,13 @@ async def verify_email(session: AsyncSession, email: str, code: str) -> Tuple[bo
     if not user:
         return False, "❌ Email non trouvé"
 
+    # 🔒 Un compte déjà vérifié n'a plus de code valide : répondre « succès » ici
+    # faisait délivrer des jetons par /verify-email à quiconque connaissait
+    # l'adresse (prise de contrôle de n'importe quel compte, admin compris).
     if user.email_verified:
-        return True, "✅ Email déjà vérifié"
+        return False, "Email déjà vérifié : connectez-vous avec votre mot de passe."
 
-    if user.verification_code != code:
+    if not user.verification_code or not code or not hmac.compare_digest(str(user.verification_code), str(code)):
         return False, "❌ Code incorrect"
 
     # Vérifier expiration
@@ -449,6 +479,8 @@ async def reset_password(session: AsyncSession, email: str, code: str, new_passw
     user.password_hash = hash_password(new_password)
     user.reset_code = None
     user.reset_expires = None
+    # Toutes les sessions ouvertes avant la réinitialisation sont fermées.
+    user.session_token = None
     await session.commit()
 
     return True, "✅ Mot de passe réinitialisé"

@@ -444,7 +444,7 @@ if __name__ == "__main__":
     test_text = """
     La vidéo de [[More Perfect Union]] examine les promesses de [[Sam Altman]], 
     cofondateur d'[[OpenAI]], concernant l'[[intelligence artificielle]]. 
-    Elle mentionne aussi [[Loopt]] et [[Reddit]] comme exemples de ses précédents projets.
+    Elle mentionne aussi [[Loopt]] et [[Y Combinator]] comme exemples de ses précédents projets.
     Les outils comme [[Zod]] et [[React PDF]] sont utilisés pour la validation.
     """
 

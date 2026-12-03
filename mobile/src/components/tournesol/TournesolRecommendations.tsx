@@ -1,65 +1,60 @@
 /**
- * TournesolRecommendations — Section de vidéos recommandées par Tournesol
- * Équivalent mobile de TournesolTrendingSection (Web)
- * Affiche un carousel horizontal de vidéos recommandées par la communauté
- * Click → lance l'analyse DeepSight de la vidéo
+ * Florilège Tournesol — vidéos recommandées par la communauté Tournesol
+ * (tournesol.app), affichées sur l'accueil. Un tap lance l'analyse DeepSight
+ * de la vidéo, suivie en arrière-plan comme une analyse collée à la main.
+ *
+ * Données : proxy du backend (`tournesolApi`, requête authentifiée), tirage
+ * aléatoire dans les 200 premières recommandations à chaque chargement.
+ * Hors ligne : dernier florilège en cache.
  */
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   View,
   Text,
   StyleSheet,
   Pressable,
+  ScrollView,
   ActivityIndicator,
+  Alert,
   Linking,
 } from "react-native";
-import { FlashList } from "@shopify/flash-list";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
-import Animated, { FadeInDown } from "react-native-reanimated";
-import * as Haptics from "expo-haptics";
+import { haptics } from "@/utils/haptics";
 import { useTheme } from "@/contexts/ThemeContext";
+import { tournesolApi, type TournesolRecommendation } from "@/services/api";
+import { useLaunchAnalysis } from "@/hooks/useLaunchAnalysis";
+import { useLaunchOptionsSheet } from "@/components/analysis/LaunchOptionsSheet";
 import { OfflineCache, CachePriority } from "@/services/OfflineCache";
 import { useIsOffline } from "@/hooks/useNetworkStatus";
 import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize } from "@/theme/typography";
 import { palette } from "@/theme/colors";
 
-// Types Tournesol API
-interface TournesolResult {
-  entity: {
-    uid: string;
-    metadata: {
-      name: string;
-      video_id: string;
-      uploader?: string;
-      duration?: number;
-      publication_date?: string;
-      language?: string;
-    };
-  };
-  collective_rating: {
-    tournesol_score: number;
-    n_comparisons: number;
-    n_contributors: number;
-    criteria_scores: { criteria: string; score: number }[];
-  };
-}
-
-// API config — utilise le proxy backend (CORS)
-const API_BASE = "https://api.deepsightsynthesis.com";
+const TOURNESOL_LOGO = require("@/assets/platforms/tournesol-logo.png");
 
 interface Props {
   language?: "fr" | "en";
   limit?: number;
-  /** Changer cette valeur force un re-fetch avec de nouvelles suggestions */
+  /** Changer cette valeur tire un nouveau florilège. */
   refreshTrigger?: number;
 }
 
-// Pool total dans lequel on pioche aléatoirement
+// Pool dans lequel on tire un florilège au hasard.
 const POOL_SIZE = 200;
+
+function shuffle<T>(items: T[]): T[] {
+  return [...items].sort(() => Math.random() - 0.5);
+}
+
+function formatDuration(seconds?: number): string {
+  if (!seconds) return "";
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${m}:${s.toString().padStart(2, "0")}`;
+}
 
 export function TournesolRecommendations({
   language = "fr",
@@ -69,61 +64,56 @@ export function TournesolRecommendations({
   const { colors } = useTheme();
   const router = useRouter();
   const isOffline = useIsOffline();
-  const [results, setResults] = useState<TournesolResult[]>([]);
+  const launchAnalysis = useLaunchAnalysis();
+  const { ask: askLaunchOptions, sheet: launchOptionsSheet } =
+    useLaunchOptionsSheet();
+  const [results, setResults] = useState<TournesolRecommendation[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
+  const [launchingVideoId, setLaunchingVideoId] = useState<string | null>(null);
+  const fr = language === "fr";
 
   const fetchRecommendations = useCallback(async () => {
     setLoading(true);
-    setError(false);
-
     const cacheKey = `tournesol_recos_${language}`;
-
-    // Offline: serve cached pool, shuffle locally for variety
-    if (isOffline) {
-      const cached = await OfflineCache.get<TournesolResult[]>(cacheKey);
-      if (cached && cached.length > 0) {
-        const shuffled = [...cached].sort(() => Math.random() - 0.5);
-        setResults(shuffled.slice(0, limit));
-      } else {
-        setError(true);
-      }
-      setLoading(false);
-      return;
-    }
+    const fromCache = async () => {
+      const cached =
+        await OfflineCache.get<TournesolRecommendation[]>(cacheKey);
+      setResults(
+        cached && cached.length > 0 ? shuffle(cached).slice(0, limit) : [],
+      );
+    };
 
     try {
-      // Offset aléatoire pour varier les suggestions à chaque chargement / pull-to-refresh
-      const randomOffset = Math.floor(Math.random() * (POOL_SIZE - limit));
-      const langParam = language === "fr" ? "&metadata[language]=fr" : "";
-      const url = `${API_BASE}/api/tournesol/recommendations/raw?limit=${limit}&offset=${randomOffset}${langParam}`;
-      const res = await fetch(url);
-      if (!res.ok) throw new Error("API error");
-      const data = await res.json();
-      const fresh: TournesolResult[] = data.results || [];
-      // Mélanger les résultats pour encore plus de variété
-      const shuffled = [...fresh].sort(() => Math.random() - 0.5);
-      setResults(shuffled);
-      // Persist unshuffled pool for offline fallback (LOW priority — discovery feature)
-      if (fresh.length > 0) {
-        await OfflineCache.set(cacheKey, fresh, {
-          priority: CachePriority.LOW,
-          ttlMinutes: 3 * 24 * 60,
-          tags: ["tournesol"],
-        });
+      if (isOffline) {
+        await fromCache();
+        return;
       }
+      const offset = Math.floor(Math.random() * (POOL_SIZE - limit));
+      const data = await tournesolApi.getRecommendations({
+        limit,
+        offset,
+        language,
+      });
+      const fresh = (data.results ?? []).filter(
+        (item) => item?.entity?.metadata?.video_id,
+      );
+      if (fresh.length === 0) {
+        await fromCache();
+        return;
+      }
+      setResults(shuffle(fresh));
+      await OfflineCache.set(cacheKey, fresh, {
+        priority: CachePriority.LOW,
+        ttlMinutes: 3 * 24 * 60,
+        tags: ["tournesol"],
+      });
     } catch {
-      // Fetch failed → fallback to cache
-      const cached = await OfflineCache.get<TournesolResult[]>(cacheKey);
-      if (cached && cached.length > 0) {
-        const shuffled = [...cached].sort(() => Math.random() - 0.5);
-        setResults(shuffled.slice(0, limit));
-      } else {
-        setError(true);
-      }
+      await fromCache();
     } finally {
       setLoading(false);
     }
+    // refreshTrigger : un nouveau tirage à chaque rafraîchissement de l'accueil.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [language, limit, refreshTrigger, isOffline]);
 
   useEffect(() => {
@@ -131,216 +121,234 @@ export function TournesolRecommendations({
   }, [fetchRecommendations]);
 
   const handleVideoPress = useCallback(
-    (videoId: string) => {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      router.push({
-        pathname: "/(tabs)/analysis/[id]",
-        params: {
-          id: `yt:${videoId}`,
-          videoUrl: `https://www.youtube.com/watch?v=${videoId}`,
-        },
-      } as any);
+    async (item: TournesolRecommendation) => {
+      if (launchingVideoId) return;
+      const videoId = item.entity.metadata.video_id;
+      void haptics.light();
+      const video = {
+        url: `https://www.youtube.com/watch?v=${videoId}`,
+        platform: "youtube",
+        title: item.entity.metadata.name,
+        thumbnail: `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
+      };
+      // Options de l'analyse d'abord (mode, langue, options supplémentaires).
+      const options = await askLaunchOptions(video);
+      if (!options) return;
+      setLaunchingVideoId(videoId);
+      try {
+        const taskId = await launchAnalysis({ ...video, options });
+        router.push({
+          pathname: "/(tabs)/analysis/[id]",
+          params: { id: taskId },
+        });
+      } catch (err: unknown) {
+        Alert.alert(
+          fr ? "Analyse impossible" : "Analysis unavailable",
+          err instanceof Error && err.message
+            ? err.message
+            : fr
+              ? "Réessaie dans un instant."
+              : "Please try again in a moment.",
+        );
+      } finally {
+        setLaunchingVideoId(null);
+      }
     },
-    [router],
+    [launchingVideoId, launchAnalysis, router, fr, askLaunchOptions],
   );
 
-  const handleTournesolPress = useCallback(() => {
-    Linking.openURL("https://tournesol.app");
+  const openTournesol = useCallback(() => {
+    Linking.openURL("https://tournesol.app").catch(() => {});
   }, []);
 
-  const formatDuration = (seconds?: number) => {
-    if (!seconds) return "";
-    const m = Math.floor(seconds / 60);
-    const s = seconds % 60;
-    return `${m}:${s.toString().padStart(2, "0")}`;
-  };
-
-  const getScoreColor = (score: number) => {
+  const scoreColor = (score: number) => {
     if (score >= 50) return "#22c55e";
     if (score >= 20) return "#eab308";
     return colors.textTertiary;
   };
 
-  const renderCard = useCallback(
-    ({ item }: { item: TournesolResult }) => {
-      const videoId = item.entity.metadata.video_id;
-      const score = item.collective_rating.tournesol_score;
-      const thumbnail = `https://img.youtube.com/vi/${videoId}/mqdefault.jpg`;
-
-      return (
-        <Pressable
-          style={[
-            styles.card,
-            { backgroundColor: colors.bgElevated, borderColor: colors.border },
-          ]}
-          onPress={() => handleVideoPress(videoId)}
-          accessibilityLabel={`Analyser: ${item.entity.metadata.name}`}
-        >
-          {/* Thumbnail */}
-          <View style={styles.thumbnailContainer}>
-            <Image
-              source={{ uri: thumbnail }}
-              style={styles.thumbnail}
-              contentFit="cover"
-            />
-            {/* Score badge */}
-            <View
-              style={[
-                styles.scoreBadge,
-                {
-                  backgroundColor: getScoreColor(score) + "20",
-                  borderColor: getScoreColor(score) + "40",
-                },
-              ]}
-            >
-              <Text style={styles.sunflower}>{"\uD83C\uDF3B"}</Text>
-              <Text style={[styles.scoreText, { color: getScoreColor(score) }]}>
-                {score > 0 ? "+" : ""}
-                {Math.round(score)}
-              </Text>
-            </View>
-            {/* Duration */}
-            {item.entity.metadata.duration && (
-              <View style={styles.durationBadge}>
-                <Text style={styles.durationText}>
-                  {formatDuration(item.entity.metadata.duration)}
-                </Text>
-              </View>
-            )}
-          </View>
-
-          {/* Info */}
-          <View style={styles.cardInfo}>
-            <Text
-              style={[styles.cardTitle, { color: colors.textPrimary }]}
-              numberOfLines={2}
-            >
-              {item.entity.metadata.name}
-            </Text>
-            <Text
-              style={[styles.cardChannel, { color: colors.textTertiary }]}
-              numberOfLines={1}
-            >
-              {item.entity.metadata.uploader || "YouTube"}
-            </Text>
-            <View style={styles.cardStats}>
-              <Text style={[styles.cardStat, { color: colors.textMuted }]}>
-                {item.collective_rating.n_contributors}{" "}
-                {language === "fr" ? "votes" : "votes"}
-              </Text>
-            </View>
-          </View>
-
-          {/* Analyze CTA */}
-          <View
-            style={[
-              styles.analyzeCta,
-              { backgroundColor: palette.indigo + "15" },
-            ]}
-          >
-            <Ionicons name="sparkles" size={12} color={palette.indigo} />
-            <Text style={[styles.analyzeText, { color: palette.indigo }]}>
-              {language === "fr" ? "Analyser" : "Analyze"}
-            </Text>
-          </View>
-        </Pressable>
-      );
-    },
-    [
-      colors.bgElevated,
-      colors.border,
-      colors.textPrimary,
-      colors.textTertiary,
-      colors.textMuted,
-      handleVideoPress,
-      language,
-    ],
-  );
-
-  const keyExtractor = useCallback(
-    (item: TournesolResult) => item.entity.uid,
-    [],
-  );
-
-  // Early returns APRÈS tous les hooks — Rules of Hooks
-  if (loading) {
-    return (
-      <View style={styles.loadingContainer}>
-        <ActivityIndicator size="small" color={palette.amber} />
-      </View>
-    );
-  }
-
-  if (error || results.length === 0) {
-    return null; // Silently hide if no data
+  if (!loading && results.length === 0) {
+    return null; // Rien à proposer (API muette et pas de cache)
   }
 
   return (
-    <Animated.View
-      entering={FadeInDown.delay(400).duration(400)}
-      style={styles.container}
+    <View
+      style={[
+        styles.container,
+        {
+          backgroundColor: palette.amber + "0F",
+          borderColor: palette.amber + "40",
+        },
+      ]}
+      testID="tournesol-florilege"
     >
-      {/* Header */}
-      <Pressable style={styles.header} onPress={handleTournesolPress}>
-        <View style={styles.headerLeft}>
-          <Image
-            source={require("@/assets/platforms/tournesol-logo.png")}
-            style={styles.tournesolIcon}
-            contentFit="contain"
-          />
+      <Pressable
+        style={styles.header}
+        onPress={openTournesol}
+        accessibilityRole="link"
+        accessibilityLabel={
+          fr
+            ? "Florilège Tournesol — ouvrir tournesol.app"
+            : "Tournesol picks — open tournesol.app"
+        }
+      >
+        <Image
+          source={TOURNESOL_LOGO}
+          style={styles.tournesolIcon}
+          contentFit="contain"
+          accessible={false}
+        />
+        <View style={styles.headerText}>
           <Text style={[styles.sectionTitle, { color: colors.textPrimary }]}>
-            {language === "fr"
-              ? "Recommandations Tournesol"
-              : "Tournesol Picks"}
+            {fr ? "Florilège Tournesol" : "Tournesol picks"}
+          </Text>
+          <Text style={[styles.subtitle, { color: colors.textTertiary }]}>
+            {fr
+              ? "Des vidéos de qualité choisies par la communauté Tournesol. Touche une vidéo pour l'analyser."
+              : "Quality videos picked by the Tournesol community. Tap a video to analyse it."}
           </Text>
         </View>
         <Ionicons name="open-outline" size={16} color={colors.textTertiary} />
       </Pressable>
-      <Text style={[styles.subtitle, { color: colors.textTertiary }]}>
-        {language === "fr"
-          ? "Vidéos de qualité sélectionnées par la communauté"
-          : "Quality videos curated by the community"}
-      </Text>
 
-      {/* Horizontal carousel */}
-      <View style={styles.listWrapper}>
-        <FlashList
-          data={results}
-          renderItem={renderCard}
-          keyExtractor={keyExtractor}
+      {loading ? (
+        <View style={styles.loadingContainer}>
+          <ActivityIndicator size="small" color={palette.amber} />
+        </View>
+      ) : (
+        <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.list}
-          snapToInterval={220}
           decelerationRate="fast"
-        />
-      </View>
-    </Animated.View>
+          snapToInterval={CARD_WIDTH + sp.md}
+        >
+          {results.map((item) => {
+            const videoId = item.entity.metadata.video_id;
+            const score = item.collective_rating?.tournesol_score ?? 0;
+            const color = scoreColor(score);
+            const launching = launchingVideoId === videoId;
+            return (
+              <Pressable
+                key={item.entity.uid || videoId}
+                style={[
+                  styles.card,
+                  {
+                    backgroundColor: colors.bgElevated,
+                    borderColor: colors.border,
+                  },
+                ]}
+                onPress={() => handleVideoPress(item)}
+                disabled={launchingVideoId !== null}
+                accessibilityRole="button"
+                accessibilityLabel={`${fr ? "Analyser" : "Analyse"}: ${item.entity.metadata.name}`}
+              >
+                <View>
+                  <Image
+                    source={{
+                      uri: `https://img.youtube.com/vi/${videoId}/mqdefault.jpg`,
+                    }}
+                    style={styles.thumbnail}
+                    contentFit="cover"
+                    recyclingKey={videoId}
+                    accessible={false}
+                  />
+                  <View
+                    style={[
+                      styles.scoreBadge,
+                      {
+                        backgroundColor: "rgba(0,0,0,0.65)",
+                        borderColor: color + "80",
+                      },
+                    ]}
+                  >
+                    <Image
+                      source={TOURNESOL_LOGO}
+                      style={styles.scoreIcon}
+                      contentFit="contain"
+                      accessible={false}
+                    />
+                    <Text style={[styles.scoreText, { color }]}>
+                      {score > 0 ? "+" : ""}
+                      {Math.round(score)}
+                    </Text>
+                  </View>
+                  {item.entity.metadata.duration ? (
+                    <View style={styles.durationBadge}>
+                      <Text style={styles.durationText}>
+                        {formatDuration(item.entity.metadata.duration)}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+
+                <View style={styles.cardInfo}>
+                  <Text
+                    style={[styles.cardTitle, { color: colors.textPrimary }]}
+                    numberOfLines={2}
+                  >
+                    {item.entity.metadata.name}
+                  </Text>
+                  <Text
+                    style={[styles.cardChannel, { color: colors.textTertiary }]}
+                    numberOfLines={1}
+                  >
+                    {item.entity.metadata.uploader || "YouTube"}
+                  </Text>
+                </View>
+
+                <View
+                  style={[
+                    styles.analyzeCta,
+                    { backgroundColor: palette.indigo + "18" },
+                  ]}
+                >
+                  {launching ? (
+                    <ActivityIndicator size="small" color={palette.indigo} />
+                  ) : (
+                    <Ionicons
+                      name="sparkles"
+                      size={12}
+                      color={palette.indigo}
+                    />
+                  )}
+                  <Text style={[styles.analyzeText, { color: palette.indigo }]}>
+                    {fr ? "Analyser" : "Analyse"}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      )}
+      {launchOptionsSheet}
+    </View>
   );
 }
+
+const CARD_WIDTH = 200;
 
 const styles = StyleSheet.create({
   container: {
     marginTop: sp.xl,
-  },
-  loadingContainer: {
-    paddingVertical: sp["2xl"],
-    alignItems: "center",
+    paddingVertical: sp.md,
+    borderRadius: borderRadius.lg,
+    borderWidth: 1,
   },
   header: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: 4,
-  },
-  headerLeft: {
-    flexDirection: "row",
-    alignItems: "center",
     gap: sp.sm,
+    paddingHorizontal: sp.md,
+    marginBottom: sp.md,
+  },
+  headerText: {
+    flex: 1,
+    gap: 2,
   },
   tournesolIcon: {
-    width: 22,
-    height: 22,
+    width: 30,
+    height: 30,
   },
   sectionTitle: {
     fontFamily: fontFamily.bodySemiBold,
@@ -349,26 +357,24 @@ const styles = StyleSheet.create({
   subtitle: {
     fontFamily: fontFamily.body,
     fontSize: fontSize.xs,
-    marginBottom: sp.md,
   },
-  listWrapper: {
-    height: 240,
+  loadingContainer: {
+    height: 200,
+    alignItems: "center",
+    justifyContent: "center",
   },
   list: {
-    paddingRight: sp.lg,
+    paddingHorizontal: sp.md,
+    gap: sp.md,
   },
   card: {
-    width: 200,
-    marginRight: sp.md,
+    width: CARD_WIDTH,
     borderRadius: borderRadius.lg,
     borderWidth: 1,
     overflow: "hidden",
   },
-  thumbnailContainer: {
-    position: "relative",
-  },
   thumbnail: {
-    width: 200,
+    width: CARD_WIDTH,
     height: 112,
   },
   scoreBadge: {
@@ -383,8 +389,9 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     borderWidth: 1,
   },
-  sunflower: {
-    fontSize: 10,
+  scoreIcon: {
+    width: 12,
+    height: 12,
   },
   scoreText: {
     fontFamily: fontFamily.bodySemiBold,
@@ -407,6 +414,7 @@ const styles = StyleSheet.create({
   cardInfo: {
     padding: sp.sm,
     gap: 2,
+    minHeight: 58,
   },
   cardTitle: {
     fontFamily: fontFamily.bodyMedium,
@@ -414,15 +422,6 @@ const styles = StyleSheet.create({
     lineHeight: fontSize.xs * 1.3,
   },
   cardChannel: {
-    fontFamily: fontFamily.body,
-    fontSize: 10,
-  },
-  cardStats: {
-    flexDirection: "row",
-    gap: sp.sm,
-    marginTop: 2,
-  },
-  cardStat: {
     fontFamily: fontFamily.body,
     fontSize: 10,
   },
@@ -441,3 +440,5 @@ const styles = StyleSheet.create({
     fontSize: 11,
   },
 });
+
+export default TournesolRecommendations;

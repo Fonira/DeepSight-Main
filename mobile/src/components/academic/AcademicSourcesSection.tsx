@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useEffect, useRef } from "react";
 import {
   View,
   Text,
@@ -34,12 +34,15 @@ interface AcademicSourcesSectionProps {
   summaryId: string;
   userPlan?: string;
   onUpgrade?: () => void;
+  /** Option choisie au lancement : chercher sans attendre le bouton. */
+  autoSearch?: boolean;
 }
 
 export const AcademicSourcesSection: React.FC<AcademicSourcesSectionProps> = ({
   summaryId,
   userPlan = "free",
   onUpgrade,
+  autoSearch = false,
 }) => {
   const { colors } = useTheme();
   const { t, tr } = useLanguage();
@@ -103,6 +106,36 @@ export const AcademicSourcesSection: React.FC<AcademicSourcesSectionProps> = ({
       setLoading(false);
     }
   }, [summaryId, canSearch, canDeepSearch, deepSearch, onUpgrade, tr]);
+
+  // Articles déjà trouvés (option choisie au lancement, recherche
+  // précédente) : affichés tout de suite. Rien en cache et option choisie :
+  // la recherche part seule.
+  const autoSearched = useRef(false);
+  useEffect(() => {
+    let cancelled = false;
+    const searchIfAsked = () => {
+      if (cancelled || !autoSearch || !canSearch || autoSearched.current) return;
+      autoSearched.current = true;
+      void handleSearch();
+    };
+    Promise.resolve(academicApi.getPapers(summaryId))
+      .then((response) => {
+        if (cancelled) return;
+        if (response?.papers?.length) {
+          setPapers(response.papers);
+          setTotalFound(response.total_found ?? response.papers.length);
+          setSearched(true);
+        } else {
+          searchIfAsked();
+        }
+      })
+      .catch(searchIfAsked);
+    return () => {
+      cancelled = true;
+    };
+    // Une fois par analyse : handleSearch change avec les réglages de recherche.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [summaryId]);
 
   const handleSelectPaper = (paper: AcademicPaper) => {
     setSelectedPapers((prev) => {

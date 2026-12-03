@@ -10,12 +10,17 @@ import React, {
 import { Platform } from "react-native";
 import Constants from "expo-constants";
 import { authApi, notificationsApi, ApiError } from "../services/api";
+import { mfaTokenFromError } from "../services/apiErrors";
 import { tokenStorage, userStorage } from "../utils/storage";
 import {
   initializeNotifications,
   getPushToken,
 } from "../services/notifications";
-import { analytics } from "../services/analytics";
+import {
+  OAUTH_PROVIDER_LABELS,
+  runOAuthSession,
+  type OAuthProvider,
+} from "../services/oauth";
 import {
   GOOGLE_CLIENT_ID,
   GOOGLE_IOS_CLIENT_ID,
@@ -56,6 +61,13 @@ interface AuthContextType {
   isLoading: boolean;
   error: string | null;
   pendingVerificationEmail: string | null; // Email awaiting verification
+  /**
+   * Double authentification : jeton de la 1re étape en attente du code.
+   * Non null → l'écran de connexion affiche la saisie du code.
+   */
+  pendingMfaToken: string | null;
+  completeTwoFactor: (code: string) => Promise<void>;
+  cancelTwoFactor: () => void;
   login: (email: string, password: string) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
   loginWithGoogleToken: (accessToken: string) => Promise<void>;
@@ -64,6 +76,11 @@ interface AuthContextType {
     email?: string | null;
     fullName?: string | null;
   }) => Promise<void>;
+  /**
+   * Google / Facebook via le flux OAuth du serveur (navigateur sécurisé + PKCE).
+   * Retourne false si l'utilisateur ferme la fenêtre, lève une erreur sinon.
+   */
+  loginWithOAuth: (provider: OAuthProvider) => Promise<boolean>;
   register: (
     username: string,
     email: string,
@@ -96,6 +113,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState<
     string | null
   >(null);
+  const [pendingMfaToken, setPendingMfaToken] = useState<string | null>(null);
   const pushTokenRef = useRef<string | null>(null);
 
   const isAuthenticated = user !== null;
@@ -133,12 +151,14 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
         const response = await authApi.googleTokenLogin(googleAccessToken);
         setUser(response.user);
         await userStorage.setUser(response.user);
-        // Analytics: identify user + track google login
-        analytics.identify(String(response.user.id), response.user.plan);
-        analytics.track("login", { method: "google" });
         // Register push token (non-blocking)
         registerPushToken();
       } catch (err) {
+        const mfaToken = mfaTokenFromError(err);
+        if (mfaToken) {
+          setPendingMfaToken(mfaToken);
+          return;
+        }
         if (__DEV__) {
           console.error("Google token exchange failed:", err);
         }
@@ -176,17 +196,69 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
         const response = await authApi.appleTokenLogin(payload);
         setUser(response.user);
         await userStorage.setUser(response.user);
-        analytics.identify(String(response.user.id), response.user.plan);
-        analytics.track("login", { method: "apple" });
         registerPushToken();
       } catch (err) {
+        const mfaToken = mfaTokenFromError(err);
+        if (mfaToken) {
+          setPendingMfaToken(mfaToken);
+          return;
+        }
         if (__DEV__) {
           console.error("Apple token exchange failed:", err);
         }
         setError(
+          err instanceof ApiError ? err.message : "Échec de la connexion Apple",
+        );
+        throw err;
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [registerPushToken],
+  );
+
+  // Google / Facebook — navigateur d'authentification puis échange du login
+  // code. Le chargement global ne démarre qu'au retour du navigateur.
+  const loginWithOAuth = useCallback(
+    async (provider: OAuthProvider): Promise<boolean> => {
+      setError(null);
+      let session: Awaited<ReturnType<typeof runOAuthSession>>;
+      try {
+        session = await runOAuthSession(provider);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : `Échec de la connexion ${OAUTH_PROVIDER_LABELS[provider]}`,
+        );
+        throw err;
+      }
+      if (!session) return false;
+
+      setIsLoading(true);
+      try {
+        const response = await authApi.oauthExchange(
+          session.loginCode,
+          session.codeVerifier,
+        );
+        setUser(response.user);
+        await userStorage.setUser(response.user);
+        registerPushToken();
+        return true;
+      } catch (err) {
+        // Compte avec double authentification : étape 2 (code) sur l'écran de connexion
+        const mfaToken = mfaTokenFromError(err);
+        if (mfaToken) {
+          setPendingMfaToken(mfaToken);
+          return true;
+        }
+        if (__DEV__) {
+          console.error(`${provider} login code exchange failed:`, err);
+        }
+        setError(
           err instanceof ApiError
             ? err.message
-            : "Échec de la connexion Apple",
+            : `Échec de la connexion ${OAUTH_PROVIDER_LABELS[provider]}`,
         );
         throw err;
       } finally {
@@ -217,8 +289,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
         if (!cancelled) {
           setUser(userData);
           await userStorage.setUser(userData).catch(() => {});
-          // Analytics: re-identify on session restore
-          analytics.identify(String(userData.id), userData.plan);
           // Register push token on session restore (non-blocking)
           registerPushToken();
         }
@@ -296,13 +366,15 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
         // Continue anyway - user is already in state
       }
 
-      // Analytics: identify user + track login
-      analytics.identify(String(response.user.id), response.user.plan);
-      analytics.track("login", { method: "email" });
-
       // Register push token (non-blocking)
       registerPushToken();
     } catch (err) {
+      // Compte avec double authentification : étape 2 (code), pas une erreur
+      const mfaToken = mfaTokenFromError(err);
+      if (mfaToken) {
+        setPendingMfaToken(mfaToken);
+        return;
+      }
       if (__DEV__) {
         console.error("[Auth] Login failed:", err);
       }
@@ -321,6 +393,43 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
     } finally {
       setIsLoading(false);
     }
+  }, []);
+
+  // 2e étape de connexion (double authentification). Lève l'ApiError en cas
+  // de code faux / expiré : l'écran l'affiche et laisse ressaisir.
+  const completeTwoFactor = useCallback(
+    async (code: string) => {
+      if (!pendingMfaToken) {
+        throw new Error("Aucune vérification en cours. Reconnectez-vous.");
+      }
+      try {
+        const response = await authApi.verifyTwoFactor(pendingMfaToken, code);
+        setPendingMfaToken(null);
+        setUser(response.user);
+        try {
+          await userStorage.setUser(response.user);
+        } catch (storageError) {
+          if (__DEV__) {
+            console.warn(
+              "[Auth] Failed to save user to storage:",
+              storageError,
+            );
+          }
+        }
+        registerPushToken();
+      } catch (err) {
+        // Vérification expirée : retour au formulaire de connexion
+        if (err instanceof ApiError && err.code === "mfa_expired") {
+          setPendingMfaToken(null);
+        }
+        throw err;
+      }
+    },
+    [pendingMfaToken, registerPushToken],
+  );
+
+  const cancelTwoFactor = useCallback(() => {
+    setPendingMfaToken(null);
   }, []);
 
   const loginWithGoogle = useCallback(async () => {
@@ -450,10 +559,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
       setUser(null);
       await tokenStorage.clearTokens();
       await userStorage.clearUser();
-
-      // Analytics: track logout + reset identity
-      analytics.track("logout");
-      analytics.reset();
     } catch (cleanupError) {
       if (__DEV__) {
         console.warn("[Auth] Logout cleanup error:", cleanupError);
@@ -475,8 +580,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
       setUser(null);
       await tokenStorage.clearTokens();
       await userStorage.clearUser();
-      analytics.track("logout");
-      analytics.reset();
     } catch (cleanupError) {
       if (__DEV__) {
         console.warn("[Auth] Force logout cleanup error:", cleanupError);
@@ -546,10 +649,14 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({
         isLoading,
         error,
         pendingVerificationEmail,
+        pendingMfaToken,
+        completeTwoFactor,
+        cancelTwoFactor,
         login,
         loginWithGoogle,
         loginWithGoogleToken,
         loginWithApple,
+        loginWithOAuth,
         register,
         verifyEmail,
         logout,

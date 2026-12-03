@@ -764,20 +764,6 @@
     "timeSaved": "Estimated time saved",
     "favoriteCategory": "Favorite category"
   },
-  "videoDiscovery": {
-    "title": "Video Discovery",
-    "subtitle": "Find videos to analyze",
-    "searchPlaceholder": "Search videos...",
-    "trending": "Trending",
-    "recommended": "Recommended",
-    "recent": "Recent",
-    "noResults": "No videos found",
-    "tryDifferent": "Try a different search",
-    "analyze": "Analyze",
-    "preview": "Preview",
-    "searchInProgress": "Searching...",
-    "resultsFor": "Results for"
-  },
   "concepts": {
     "title": "Concepts",
     "glossary": "Glossary",
@@ -839,40 +825,6 @@
     "keywordsFound": "keywords found",
     "keywordsExtracted": "Keywords extracted from video",
     "clickToSearch": "Click to search"
-  },
-  "smartInput": {
-    "detectingUrl": "Detecting URL...",
-    "validUrl": "Valid URL",
-    "invalidUrl": "Invalid URL",
-    "loadingPreview": "Loading preview...",
-    "readyToAnalyze": "Ready to analyze",
-    "searchingVideos": "Searching videos...",
-    "noVideosFound": "No videos found",
-    "selectVideo": "Select a video",
-    "enterTextOrUrl": "Enter a YouTube / TikTok URL or text to analyze",
-    "pasteUrlHere": "Paste a YouTube / TikTok URL here",
-    "searchForVideos": "Search videos by topic",
-    "analyzeRawText": "Analyze raw text"
-  },
-  "tournesol": {
-    "title": "Tournesol",
-    "score": "Tournesol Score",
-    "recommendations": "Recommendations",
-    "noScore": "No score available",
-    "highlyRecommended": "Highly recommended",
-    "whatIsTournesol": "What is Tournesol?",
-    "tournesolDescription": "Tournesol is a collaborative platform that rates videos based on quality criteria.",
-    "notRatedYet": "Not yet rated on Tournesol",
-    "contributeToEthical": "Contribute to the ethical recommendation platform",
-    "rateThisVideo": "Rate this video",
-    "ethicalRecommendation": "Tournesol - Collaborative ethical recommendation",
-    "criteria": {
-      "reliability": "Reliability",
-      "importance": "Importance",
-      "pedagogy": "Pedagogy",
-      "accessibility": "Accessibility",
-      "diversity": "Diversity"
-    }
   },
   "study": {
     "quiz": {

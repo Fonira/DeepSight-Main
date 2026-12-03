@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.database import get_session, User, Summary
 from auth.dependencies import (
+    enforce_private_mode,
     get_current_user,
     get_verified_user,
     require_plan,
@@ -55,6 +56,7 @@ except ImportError:
     SECURITY_AVAILABLE = False
     logger.warning("⚠️ [VIDEO] Security module not available")
 
+from .title_generation import generate_video_title, needs_generated_title
 from .schemas import (
     AnalyzeVideoRequest,
     AnalyzePlaylistRequest,
@@ -88,6 +90,7 @@ from voice.companion_context import invalidate_companion_context_cache
 from .service import (
     check_can_analyze,
     deduct_credit,
+    refund_credit,
     save_summary,
     get_summary_by_id,
     get_summary_by_video_id,
@@ -182,6 +185,15 @@ from transcripts.tiktok import (
     get_tiktok_video_info,
     get_tiktok_transcript,
     detect_platform,
+    resolve_tiktok_url,
+)
+
+# 📸 Instagram & Facebook (Supadata uniquement)
+from utils.social_url import SOCIAL_PLATFORMS, parse_social_url
+from transcripts.social import (
+    get_social_transcript,
+    get_social_video_info,
+    social_analysis_enabled,
 )
 
 # 🔔 Import du système de notifications (SSE)
@@ -340,14 +352,29 @@ async def quick_chat_prepare(
     start_time = time.time()
     url = request.url.strip()
     platform = detect_platform(url)
-    logger.info(f"[QUICK CHAT] Starting for {platform} URL: {url[:80]}...")
+    logger.info(f"[QUICK CHAT] Starting for {platform} video (user {current_user.id})")
 
-    # 1. Detecter plateforme et extraire video_id
+    # 1. Detecter plateforme et extraire video_id.
+    # TikTok : URL validée par hôte, lien court résolu (redirections limitées à
+    # TikTok), paramètres de suivi retirés. L'ID numérique permet de retrouver
+    # une analyse existante même si la vidéo arrive par un autre lien court.
+    resolved_url = url
+    if platform in SOCIAL_PLATFORMS:
+        # Le chat rapide lit la transcription sans analyse : pour Instagram et
+        # Facebook, elle passe par l'analyse (Supadata, coût contrôlé).
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "unsupported_platform",
+                "message": "Le chat rapide n'est pas disponible pour Instagram et Facebook : lance l'analyse de la vidéo.",
+            },
+        )
     if platform == "tiktok":
-        tiktok_id = extract_tiktok_video_id(url)
-        if not tiktok_id:
+        tiktok_ref = await resolve_tiktok_url(url)
+        if not tiktok_ref:
             raise HTTPException(status_code=400, detail="URL TikTok invalide.")
-        video_id = tiktok_id
+        resolved_url = tiktok_ref.canonical_url
+        video_id = tiktok_ref.video_id
     else:
         video_id = extract_video_id(url)
         if not video_id:
@@ -369,23 +396,6 @@ async def quick_chat_prepare(
             word_count=existing.word_count or 0,
             message="Analyse existante trouvee - chat disponible immediatement",
         )
-
-    # 2b. Résoudre les URLs courtes TikTok (vm.tiktok.com → tiktok.com/@user/video/...)
-    # Proxy Decodo : TikTok bot challenge sur IP datacenter Hetzner. Audit B6 (Wave 2).
-    resolved_url = url
-    if platform == "tiktok" and ("vm.tiktok.com" in url or "vt.tiktok.com" in url):
-        try:
-            head_resp = await smart_request(
-                "HEAD",
-                url,
-                provider="tiktok_resolve_short_quickchat",
-                direct_timeout=8.0,
-            )
-            if head_resp.status_code in (200, 301, 302) and "tiktok.com" in str(head_resp.url):
-                resolved_url = str(head_resp.url).split("?")[0]  # Drop tracking params
-                logger.info(f"[QUICK CHAT] Resolved short URL → {resolved_url[:80]}")
-        except Exception as e:
-            logger.error(f"[QUICK CHAT] Short URL resolution failed: {e}")
 
     # 3. Recuperer les metadonnees
     try:
@@ -458,12 +468,14 @@ async def quick_chat_prepare(
             )
             transcript_text = carousel_result[0] if isinstance(carousel_result, tuple) else carousel_result
         elif platform == "tiktok":
-            tiktok_result = await get_tiktok_transcript(resolved_url)
+            tiktok_result = await get_tiktok_transcript(resolved_url, duration=duration, user_plan=current_user.plan)
             # get_tiktok_transcript returns (full_text, timestamped_text, lang)
             transcript_text = tiktok_result[0] if isinstance(tiktok_result, tuple) else tiktok_result
         else:
             is_short = "/shorts/" in url or duration <= 90
-            transcript_result = await get_transcript_with_timestamps(video_id, is_short=is_short, duration=duration)
+            transcript_result = await get_transcript_with_timestamps(
+                video_id, is_short=is_short, duration=duration, user_plan=current_user.plan
+            )
             transcript_text = transcript_result[0] if isinstance(transcript_result, tuple) else transcript_result
     except Exception as e:
         logger.error(f"[QUICK CHAT] Failed to get transcript: {e}")
@@ -700,6 +712,9 @@ async def analyze_video_guest(
     - Mode accessible, résumé court
     - Aucune sauvegarde en DB
     """
+    # Mode privé : pas d'analyse anonyme (Supadata + Mistral à nos frais)
+    enforce_private_mode(None)
+
     import time
 
     # 1. Rate-limit par IP (3 analyses / 24h)
@@ -714,6 +729,12 @@ async def analyze_video_guest(
         raise HTTPException(
             status_code=429, detail="Vous avez utilisé vos 3 analyses gratuites. Créez un compte pour continuer !"
         )
+
+    # 🛡️ Plafond journalier global (attaque répartie sur beaucoup d'IP)
+    from core.anonymous_budget import CAP_REACHED_MESSAGE, GUEST_ANALYSIS, consume_anonymous_budget
+
+    if not await consume_anonymous_budget(GUEST_ANALYSIS):
+        raise HTTPException(status_code=429, detail=CAP_REACHED_MESSAGE)
 
     # 2. Détecter plateforme et valider URL
     url = request.url.strip()
@@ -848,7 +869,7 @@ async def analyze_video(
     - Crédits réservés AVANT l'opération
     - Coût variable selon le modèle
     """
-    logger.info(f"📥 [v6.0] Analyze request: {request.url} by user {current_user.id} (plan: {current_user.plan})")
+    logger.info(f"📥 [v6.0] Analyze request by user {current_user.id} (plan: {current_user.plan})")
 
     async def _invalidate_companion_cache() -> None:
         """Invalidate the companion_context Redis cache for this user (best-effort)."""
@@ -865,10 +886,34 @@ async def analyze_video(
     platform = detect_platform(request.url)
 
     if platform == "tiktok":
-        video_id = extract_tiktok_video_id(request.url)
-        if not video_id:
+        # URL validée par hôte, lien court résolu (redirections limitées à TikTok),
+        # paramètres de suivi retirés : c'est cette URL qui est stockée et envoyée
+        # à Supadata, et l'ID numérique sert de clé de cache.
+        tiktok_ref = await resolve_tiktok_url(request.url)
+        if not tiktok_ref:
             raise HTTPException(status_code=400, detail={"code": "invalid_url", "message": "Invalid TikTok URL"})
+        request.url = tiktok_ref.canonical_url
+        video_id = tiktok_ref.video_id
         logger.info(f"🎵 [TIKTOK] Detected TikTok video: {video_id}")
+    elif platform in SOCIAL_PLATFORMS:
+        # Hôte vérifié, sans paramètres de suivi ; Supadata résout les liens
+        # de partage (aucune requête de DeepSight vers Meta).
+        if not social_analysis_enabled():
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "platform_disabled",
+                    "message": "L'analyse des vidéos Instagram et Facebook est momentanément indisponible.",
+                },
+            )
+        social_ref = parse_social_url(request.url)
+        if not social_ref:
+            raise HTTPException(
+                status_code=400, detail={"code": "invalid_url", "message": "Lien Instagram ou Facebook invalide."}
+            )
+        request.url = social_ref.canonical_url
+        video_id = social_ref.video_id
+        logger.info(f"📸 [SOCIAL] Detected {platform} video: {video_id}")
     else:
         video_id = extract_video_id(request.url)
         if not video_id:
@@ -931,6 +976,44 @@ async def analyze_video(
     logger.info(f"🎬 Video ID extracted: {video_id}, cost: {credit_cost} credits")
 
     # ═══════════════════════════════════════════════════════════════════════════════
+    # 💾 SYSTÈME DE CACHE v2.0 — Économise les crédits API
+    # ═══════════════════════════════════════════════════════════════════════════════
+    # Vérifier si déjà analysée (même vidéo, même mode) - SAUF si force_refresh.
+    # Placé AVANT le cache global : sinon chaque ré-analyse d'une vidéo déjà
+    # dans l'historique créait une nouvelle ligne Summary (doublons) et un
+    # appel Mistral « extras » inutile.
+    if not request.force_refresh:
+        existing = await get_summary_by_video_id(session, video_id, current_user.id)
+
+        if existing and existing.mode == request.mode:
+            # Vérifier la fraîcheur du cache (7 jours max)
+            from datetime import timedelta
+
+            cache_age = datetime.now() - existing.created_at
+            cache_valid = cache_age < timedelta(days=7)
+
+            if cache_valid:
+                logger.info(f"💾 [CACHE HIT] Using cached analysis: summary_id={existing.id} (age: {cache_age.days}d)")
+                return TaskStatusResponse(
+                    task_id=f"cached_{existing.id}",
+                    status="completed",
+                    progress=100,
+                    message="✅ Analyse retrouvée en cache (gratuit!)",
+                    result={
+                        "summary_id": existing.id,
+                        "cached": True,
+                        "cache_age_days": cache_age.days,
+                        "video_title": existing.video_title,
+                        "category": existing.category,
+                        "cost": 0,  # Gratuit car cache
+                    },
+                )
+            else:
+                logger.info(f"⏰ [CACHE EXPIRED] Cache too old ({cache_age.days} days), re-analyzing...")
+    else:
+        logger.info("🔄 [FORCE REFRESH] Bypassing cache as requested")
+
+    # ═══════════════════════════════════════════════════════════════════════════════
     # 💾 GLOBAL VIDEO CONTENT CACHE — Cross-user L1 Redis / L2 PostgreSQL VPS
     # ═══════════════════════════════════════════════════════════════════════════════
     if not request.force_refresh:
@@ -964,6 +1047,8 @@ async def analyze_video(
                         reliability_score=_cached.get("reliability_score", 0),
                         enrichment_data=_cached.get("enrichment_data"),
                         platform=platform,
+                        title_source=_cached.get("title_source"),
+                        original_title=_cached.get("original_title"),
                     )
                     try:
                         from core.plan_limits import increment_daily_usage
@@ -999,41 +1084,6 @@ async def analyze_video(
                     )
         except Exception as _vcache_err:
             logger.error(f"⚠️ [GLOBAL CACHE] Check failed (continuing): {_vcache_err}")
-
-    # ═══════════════════════════════════════════════════════════════════════════════
-    # 💾 SYSTÈME DE CACHE v2.0 — Économise les crédits API
-    # ═══════════════════════════════════════════════════════════════════════════════
-    # Vérifier si déjà analysée (même vidéo, même mode) - SAUF si force_refresh
-    if not request.force_refresh:
-        existing = await get_summary_by_video_id(session, video_id, current_user.id)
-
-        if existing and existing.mode == request.mode:
-            # Vérifier la fraîcheur du cache (7 jours max)
-            from datetime import timedelta
-
-            cache_age = datetime.now() - existing.created_at
-            cache_valid = cache_age < timedelta(days=7)
-
-            if cache_valid:
-                logger.info(f"💾 [CACHE HIT] Using cached analysis: summary_id={existing.id} (age: {cache_age.days}d)")
-                return TaskStatusResponse(
-                    task_id=f"cached_{existing.id}",
-                    status="completed",
-                    progress=100,
-                    message="✅ Analyse retrouvée en cache (gratuit!)",
-                    result={
-                        "summary_id": existing.id,
-                        "cached": True,
-                        "cache_age_days": cache_age.days,
-                        "video_title": existing.video_title,
-                        "category": existing.category,
-                        "cost": 0,  # Gratuit car cache
-                    },
-                )
-            else:
-                logger.info(f"⏰ [CACHE EXPIRED] Cache too old ({cache_age.days} days), re-analyzing...")
-    else:
-        logger.info("🔄 [FORCE REFRESH] Bypassing cache as requested")
 
     # 🔐 Générer un ID d'opération sécurisé
     if SECURITY_AVAILABLE:
@@ -1401,12 +1451,14 @@ async def _analyze_video_background_v2(
                     lang=lang,
                 )
             elif platform == "tiktok":
-                transcript, transcript_timestamped, detected_lang = await get_tiktok_transcript(url, video_id)
+                transcript, transcript_timestamped, detected_lang = await get_tiktok_transcript(
+                    url, video_id, duration=int(video_info.get("duration", 0) or 0), user_plan=user_plan
+                )
             else:
                 _duration = int(video_info.get("duration", 0) or 0)
                 _is_short = "/shorts/" in url or _duration <= 90
                 transcript, transcript_timestamped, detected_lang = await get_transcript_with_timestamps(
-                    video_id, is_short=_is_short, duration=_duration
+                    video_id, is_short=_is_short, duration=_duration, user_plan=user_plan
                 )
             if not transcript:
                 raise Exception("No transcript available for this video")
@@ -1505,23 +1557,20 @@ async def _analyze_video_background_v2(
             # 👁️ Phase 2 visual hook (V2) — enrich full_context + capture pour persist post-save
             _visual_analysis_data: Optional[Dict[str, Any]] = None
             if options.get("include_visual_analysis", True) and platform in ("youtube", "tiktok"):
+                from core.config import is_visual_analysis_enabled
+
                 from .visual_integration import enrich_and_capture_visual
 
-                _visual_flag_on = os.getenv("VISUAL_ANALYSIS_ENABLED", "false").strip().lower() in {
-                    "1",
-                    "true",
-                    "yes",
-                    "on",
-                }
                 full_context, _visual_analysis_data = await enrich_and_capture_visual(
                     db=session,
                     user_id=user_id,
                     url=url,
                     transcript_excerpt=transcript_to_analyze or "",
                     web_context=full_context or "",
-                    flag_enabled=_visual_flag_on,
+                    flag_enabled=is_visual_analysis_enabled(),
                     log_tag=f"VISUAL_V2 user={user_id}",
                     duration_hint=float(video_duration) if video_duration else None,
+                    lang=lang,
                 )
 
             if needs_chunk:
@@ -2223,12 +2272,14 @@ async def _analyze_video_background_v2_1(
                     lang=lang,
                 )
             elif platform == "tiktok":
-                transcript, transcript_timestamped, detected_lang = await get_tiktok_transcript(url, video_id)
+                transcript, transcript_timestamped, detected_lang = await get_tiktok_transcript(
+                    url, video_id, duration=int(video_info.get("duration", 0) or 0), user_plan=user_plan
+                )
             else:
                 _duration = int(video_info.get("duration", 0) or 0)
                 _is_short = "/shorts/" in url or _duration <= 90
                 transcript, transcript_timestamped, detected_lang = await get_transcript_with_timestamps(
-                    video_id, is_short=_is_short, duration=_duration
+                    video_id, is_short=_is_short, duration=_duration, user_plan=user_plan
                 )
             if not transcript:
                 raise Exception("No transcript available for this video")
@@ -2442,23 +2493,20 @@ async def _analyze_video_background_v2_1(
             # 👁️ Phase 2 visual hook (V2.1) — enrich full_context + capture pour persist post-save
             _visual_analysis_data: Optional[Dict[str, Any]] = None
             if options.get("include_visual_analysis", True) and platform in ("youtube", "tiktok"):
+                from core.config import is_visual_analysis_enabled
+
                 from .visual_integration import enrich_and_capture_visual
 
-                _visual_flag_on = os.getenv("VISUAL_ANALYSIS_ENABLED", "false").strip().lower() in {
-                    "1",
-                    "true",
-                    "yes",
-                    "on",
-                }
                 full_context, _visual_analysis_data = await enrich_and_capture_visual(
                     db=session,
                     user_id=user_id,
                     url=url,
                     transcript_excerpt=transcript_to_analyze or "",
                     web_context=full_context or "",
-                    flag_enabled=_visual_flag_on,
+                    flag_enabled=is_visual_analysis_enabled(),
                     log_tag=f"VISUAL_V2.1 user={user_id}",
                     duration_hint=float(video_duration) if video_duration else None,
+                    lang=lang,
                 )
 
             if needs_chunk:
@@ -2936,6 +2984,8 @@ async def _analyze_video_background_v6(
             logger.info(f"📺 Fetching video info for {video_id} (platform={platform})...")
             if platform == "tiktok":
                 video_info = await get_tiktok_video_info(url)
+            elif platform in SOCIAL_PLATFORMS:
+                video_info = await get_social_video_info(url, platform, video_id)
             else:
                 video_info = await get_video_info(video_id)
             if not video_info:
@@ -2948,7 +2998,10 @@ async def _analyze_video_background_v6(
             # Imports lazy : évitent les coûts de chargement quand la feature ne tire pas.
             _channel_external_id: Optional[str] = None
             try:
-                if platform == "tiktok":
+                if platform in SOCIAL_PLATFORMS:
+                    # Contexte de chaîne : YouTube et TikTok seulement.
+                    _channel_external_id = None
+                elif platform == "tiktok":
                     from transcripts.tiktok import (
                         extract_tiktok_username_from_video_metadata as _extract_chan_id,
                     )
@@ -3022,12 +3075,20 @@ async def _analyze_video_background_v6(
                         lang=lang,
                     )
                 elif platform == "tiktok":
-                    transcript, transcript_timestamped, detected_lang = await get_tiktok_transcript(url, video_id)
+                    transcript, transcript_timestamped, detected_lang = await get_tiktok_transcript(
+                        url, video_id, duration=int(video_info.get("duration", 0) or 0), user_plan=user_plan
+                    )
+                elif platform in SOCIAL_PLATFORMS:
+                    # Supadata seul (natif puis IA, plafonné) ; lève une erreur
+                    # lisible si rien n'est disponible.
+                    transcript, transcript_timestamped, detected_lang = await get_social_transcript(
+                        url, platform, duration=int(video_info.get("duration", 0) or 0)
+                    )
                 else:
                     _duration = int(video_info.get("duration", 0) or 0)
                     _is_short = "/shorts/" in url or _duration <= 90
                     transcript, transcript_timestamped, detected_lang = await get_transcript_with_timestamps(
-                        video_id, is_short=_is_short, duration=_duration
+                        video_id, is_short=_is_short, duration=_duration, user_plan=user_plan
                     )
 
                 # 💾 Cache the freshly extracted transcript
@@ -3307,7 +3368,7 @@ async def _analyze_video_background_v6(
             _long_video_result3 = None
 
             # ═══════════════════════════════════════════════════════════════════
-            # 🆕 PHASE 2 — VISUAL ANALYSIS ENRICHMENT (frames + Mistral Vision)
+            # 🆕 PHASE 2 — VISUAL ANALYSIS ENRICHMENT (Supadata Extract, repli vignettes + OCR Mistral)
             # Best-effort : si échec, on continue sans la couche visuelle.
             # ═══════════════════════════════════════════════════════════════════
             _visual_analysis_data: Optional[Dict[str, Any]] = None
@@ -3319,15 +3380,10 @@ async def _analyze_video_background_v6(
                         maybe_enrich_with_visual,
                     )
                     from sqlalchemy import select as _sel
+                    from core.config import is_visual_analysis_enabled
                     from db.database import User as _UserModel
 
-                    _visual_flag_on = os.getenv("VISUAL_ANALYSIS_ENABLED", "false").strip().lower() in {
-                        "1",
-                        "true",
-                        "yes",
-                        "on",
-                    }
-                    if _visual_flag_on:
+                    if is_visual_analysis_enabled():
                         _task_store[task_id]["progress"] = 50
                         _task_store[task_id]["message"] = "👁️ Analyse visuelle en cours..."
                         _user_q = await session.execute(_sel(_UserModel).where(_UserModel.id == user_id))
@@ -3340,6 +3396,7 @@ async def _analyze_video_background_v6(
                                 transcript_excerpt=(transcript_to_analyze or "")[:8000],
                                 flag_enabled=True,
                                 duration_hint=float(video_duration) if video_duration else None,
+                                lang=lang,
                             )
                             if _visual.get("status") == STATUS_OK:
                                 _visual_block = format_visual_context_for_prompt(_visual)
@@ -3544,6 +3601,26 @@ async def _analyze_video_background_v6(
             # (cf orchestrator), ou None si pas généré.
             _external_pages_dict_v6 = external_pages_result if isinstance(external_pages_result, dict) else None
 
+            # 🏷️ Titre : YouTube garde le sien ; TikTok, Instagram, Facebook (une
+            # légende, pas un titre) ou titre vide → titre inventé d'après l'analyse.
+            _title_source_v6: Optional[str] = "platform"
+            _original_title_v6 = None
+            if needs_generated_title(platform, video_info.get("title")):
+                # Échec : title_source reste vide, la tâche de rattrapage réessaiera.
+                _title_source_v6 = None
+                _task_store[task_id]["message"] = "🏷️ Choix du titre..."
+                _generated_title = await generate_video_title(
+                    platform=platform,
+                    caption=video_info.get("title") or video_info.get("description"),
+                    channel=video_info.get("channel"),
+                    analysis=summary_content,
+                    lang=lang,
+                )
+                if _generated_title:
+                    _original_title_v6 = (video_info.get("title") or "")[:500] or None
+                    video_info["title"] = _generated_title
+                    _title_source_v6 = "generated"
+
             # Sauvegarder le résumé
             summary_id = await save_summary(
                 session=session,
@@ -3584,6 +3661,9 @@ async def _analyze_video_background_v6(
                 community_analysis=_community_dict_v6,
                 # 🔗 External pages (alembic 031 — PR3)
                 external_pages=_external_pages_dict_v6,
+                # 🏷️ Titre généré (alembic 038)
+                title_source=_title_source_v6,
+                original_title=_original_title_v6,
             )
 
             logger.info(f"💾 Summary saved: id={summary_id}")
@@ -3687,6 +3767,8 @@ async def _analyze_video_background_v6(
                                 "entities_extracted": entities,
                                 "reliability_score": reliability,
                                 "enrichment_data": enrichment_metadata,
+                                "title_source": _title_source_v6,
+                                "original_title": _original_title_v6,
                             },
                         )
                 except Exception as _vce:
@@ -4188,6 +4270,13 @@ async def get_summary_concepts(
         }
 
 
+# Le Hub rappelle ces deux endpoints à chaque ouverture d'une conversation :
+# sans cache, Mistral (concepts) et les métadonnées vidéo (fiabilité) étaient
+# refacturés à chaque fois.
+ENRICHED_CONCEPTS_CACHE_TTL = 7 * 24 * 3600  # 7 j (clé liée au contenu du résumé)
+RELIABILITY_CACHE_TTL = 24 * 3600  # 24 h (la fraîcheur évolue lentement)
+
+
 @router.get("/concepts/{summary_id}/enriched")
 async def get_enriched_concepts(
     summary_id: int, current_user: User = Depends(get_current_user), session: AsyncSession = Depends(get_session)
@@ -4235,6 +4324,17 @@ async def get_enriched_concepts(
 
     # Déterminer si on utilise Perplexity (Pro only)
     use_perplexity = current_user.plan in ["pro"]
+    provider = "perplexity+mistral" if use_perplexity else "mistral"
+
+    # 💾 Cache : la clé change avec le contenu du résumé, la langue et le provider
+    from core.cache import cache_service, hash_query, make_cache_key
+
+    cache_key = make_cache_key(
+        "concepts_enriched", str(summary_id), provider, summary.lang or "fr", hash_query(summary.summary_content)
+    )
+    cached = await cache_service.get(cache_key)
+    if isinstance(cached, dict):
+        return cached
 
     try:
         # Obtenir les définitions enrichies
@@ -4260,12 +4360,11 @@ async def get_enriched_concepts(
                 }
             )
 
-        provider = "perplexity+mistral" if use_perplexity else "mistral"
         logger.info(
             f"📚 [Enriched] Got {len(concepts_list)} enriched definitions for summary {summary_id} ({provider})"
         )
 
-        return {
+        response = {
             "summary_id": summary_id,
             "video_title": summary.video_title,
             "concepts": concepts_list,
@@ -4280,6 +4379,10 @@ async def get_enriched_concepts(
                 for cat_id, cat_data in CATEGORIES.items()
             },
         }
+        # Ne pas figer un résultat dégradé (LLM en échec → définitions vides)
+        if any(c["definition"] for c in concepts_list):
+            await cache_service.set(cache_key, response, ttl=ENRICHED_CONCEPTS_CACHE_TTL)
+        return response
 
     except Exception as e:
         logger.error(f"❌ [Enriched] Error: {e}")
@@ -4502,8 +4605,8 @@ async def create_study_card(
     if current_user.credits < 1:
         raise HTTPException(status_code=402, detail="Crédits insuffisants")
 
-    # Déduire 1 crédit
-    await deduct_credit(session, current_user.id, 1, "study_card")
+    # Déduire 1 crédit (rendu si la génération échoue)
+    deducted = await deduct_credit(session, current_user.id, 1, "study_card")
 
     # Générer la fiche
     try:
@@ -4520,6 +4623,8 @@ async def create_study_card(
 
     except Exception as e:
         logger.error(f"❌ [STUDY_CARD] Erreur: {e}")
+        if deducted:
+            await refund_credit(session, current_user.id, 1, "study_card")
         raise HTTPException(status_code=500, detail=f"Erreur génération: {str(e)}")
 
 
@@ -4545,8 +4650,8 @@ async def create_concept_map(
     if current_user.credits < 1:
         raise HTTPException(status_code=402, detail="Crédits insuffisants")
 
-    # Déduire 1 crédit
-    await deduct_credit(session, current_user.id, 1, "concept_map")
+    # Déduire 1 crédit (rendu si la génération échoue)
+    deducted = await deduct_credit(session, current_user.id, 1, "concept_map")
 
     # Générer le mindmap
     try:
@@ -4562,6 +4667,8 @@ async def create_concept_map(
 
     except Exception as e:
         logger.error(f"❌ [CONCEPT_MAP] Erreur: {e}")
+        if deducted:
+            await refund_credit(session, current_user.id, 1, "concept_map")
         raise HTTPException(status_code=500, detail=f"Erreur génération: {str(e)}")
 
 
@@ -4588,8 +4695,8 @@ async def create_all_study_materials(
     if current_user.credits < 2:
         raise HTTPException(status_code=402, detail="Crédits insuffisants (2 requis)")
 
-    # Déduire 2 crédits
-    await deduct_credit(session, current_user.id, 2, "study_all")
+    # Déduire 2 crédits (1 par partie : rendu pour chaque partie en échec)
+    deducted = await deduct_credit(session, current_user.id, 2, "study_all")
 
     # Générer tout
     try:
@@ -4604,10 +4711,20 @@ async def create_all_study_materials(
             include_map=True,
         )
 
+        # generate_study_materials capture l'erreur de chaque partie : rendre
+        # 1 crédit par partie absente, et répondre en erreur si tout a échoué.
+        failed_parts = sum(1 for key in ("study_card", "concept_map") if not materials.get(key))
+        if failed_parts == 2:
+            raise ValueError("Aucun outil d'étude généré")
+        if failed_parts and deducted:
+            await refund_credit(session, current_user.id, failed_parts, "study_all (partiel)")
+
         return {"success": True, "summary_id": summary_id, "materials": materials}
 
     except Exception as e:
         logger.error(f"❌ [STUDY_ALL] Erreur: {e}")
+        if deducted:
+            await refund_credit(session, current_user.id, 2, "study_all")
         raise HTTPException(status_code=500, detail=f"Erreur génération: {str(e)}")
 
 
@@ -4617,8 +4734,6 @@ async def create_all_study_materials(
 
 from .intelligent_discovery import (
     IntelligentDiscoveryService,
-    RedditSearcher,
-    TikTokSearcher,
     generate_text_video_id,
     tiktok_engagement_score,
     validate_raw_text,
@@ -4657,7 +4772,7 @@ async def discover_videos(
 
     start = time.time()
 
-    logger.info(f"🔍 [DISCOVER] User {current_user.email} searching: {request.query}")
+    logger.info(f"🔍 [DISCOVER] User {current_user.id} searching ({len(request.query or '')} chars)")
 
     try:
         result = await IntelligentDiscoveryService.discover(
@@ -4701,7 +4816,7 @@ async def discover_best_video(
     GRATUIT - Ne consomme pas de crédits.
     Retourne directement le meilleur candidat.
     """
-    logger.info(f"🏆 [DISCOVER/BEST] User {current_user.email} searching: {query}")
+    logger.info(f"🏆 [DISCOVER/BEST] User {current_user.id} searching ({len(query or '')} chars)")
 
     lang_list = [l.strip() for l in languages.split(",")]
 
@@ -4727,25 +4842,14 @@ def _build_youtube_url(video_id: str) -> str:
     return f"https://www.youtube.com/watch?v={video_id}"
 
 
-def _build_tiktok_url(video_id: str, channel_id: str) -> str:
-    if channel_id:
-        return f"https://www.tiktok.com/@{channel_id}/video/{video_id}"
-    return f"https://www.tiktok.com/video/{video_id}"
-
-
-def _build_reddit_url(video_id: str, subreddit: str) -> str:
-    if subreddit:
-        return f"https://www.reddit.com/r/{subreddit}/comments/{video_id}"
-    return f"https://redd.it/{video_id}"
-
-
 @router.post("/discover/search")
 async def discover_search_videos(
-    query: str = Query(..., description="Requête de recherche"),
-    languages: str = Query("fr,en", description="Langues séparées par virgule"),
+    query: str = Query(..., min_length=1, max_length=200, description="Requête de recherche"),
+    languages: str = Query("fr,en", max_length=40, description="Langues séparées par virgule"),
     limit: int = Query(15, ge=1, le=50, description="Nombre max de résultats"),
     sort_by: str = Query("quality", description="Tri: quality, views, date, academic"),
-    platform: str = Query("youtube", regex="^(youtube|tiktok|reddit)$", description="youtube | tiktok"),
+    # La recherche TikTok (Brave) a été retirée : l'app n'a plus de recherche (RGPD).
+    platform: str = Query("youtube", pattern="^youtube$", description="youtube"),
     current_user: User = Depends(get_current_user),
 ):
     """
@@ -4753,89 +4857,16 @@ async def discover_search_videos(
 
     GRATUIT - Ne consomme pas de crédits.
     Retourne toujours { videos: [...], total: N, query: str }, jamais de 404.
+    Si la plateforme n'est pas disponible : { unavailable: true, message: str }.
     """
+    # RGPD : ni e-mail ni texte de la requête dans les logs (une recherche peut
+    # révéler la santé, les opinions… de la personne).
     logger.info(
-        f"🔍 [DISCOVER/SEARCH] User {current_user.email} query='{query}' "
-        f"platform={platform} sort={sort_by} limit={limit}"
+        f"🔍 [DISCOVER/SEARCH] User {current_user.id} platform={platform} "
+        f"sort={sort_by} limit={limit} query_len={len(query)}"
     )
 
     try:
-        if platform == "tiktok":
-            candidates = await asyncio.wait_for(
-                TikTokSearcher.search(query, max_results=limit),
-                timeout=15.0,
-            )
-            scored = [(c, tiktok_engagement_score(c)) for c in candidates]
-            if sort_by == "date":
-                scored.sort(key=lambda x: x[0].published_at or datetime.min, reverse=True)
-            elif sort_by == "views":
-                scored.sort(key=lambda x: x[0].view_count, reverse=True)
-            else:
-                scored.sort(key=lambda x: x[1], reverse=True)
-            videos = [
-                {
-                    "video_id": c.video_id,
-                    "title": c.title,
-                    "channel": c.channel,
-                    "thumbnail_url": c.thumbnail_url,
-                    "duration": c.duration,
-                    "view_count": c.view_count,
-                    "like_count": c.like_count,
-                    "comment_count": c.comment_count,
-                    "share_count": c.share_count,
-                    "quality_score": round(score * 100),
-                    "tournesol_score": 0,
-                    "published_at": c.published_at.isoformat() if c.published_at else None,
-                    "is_tournesol_pick": False,
-                    "platform": "tiktok",
-                    "video_url": _build_tiktok_url(c.video_id, c.channel_id),
-                }
-                for c, score in scored
-            ]
-            videos = videos[:limit]
-            logger.info(f"✅ [DISCOVER/SEARCH] Returning {len(videos)} TikTok videos")
-            return {
-                "videos": videos,
-                "total": len(videos),
-                "query": query,
-                "platform": "tiktok",
-            }
-
-        if platform == "reddit":
-            candidates = await asyncio.wait_for(
-                RedditSearcher.search(query, max_results=limit),
-                timeout=15.0,
-            )
-            videos = [
-                {
-                    "video_id": c.video_id,
-                    "title": c.title,
-                    "channel": c.channel,
-                    "thumbnail_url": c.thumbnail_url,
-                    "duration": c.duration,
-                    "view_count": c.view_count,
-                    "quality_score": 0,
-                    "tournesol_score": 0,
-                    "published_at": c.published_at.isoformat() if c.published_at else None,
-                    "is_tournesol_pick": False,
-                    "platform": "reddit",
-                    "video_url": _build_reddit_url(c.video_id, c.channel_id),
-                }
-                for c in candidates
-            ]
-            if sort_by == "date":
-                videos.sort(key=lambda v: v["published_at"] or "", reverse=True)
-            else:
-                videos.sort(key=lambda v: v["view_count"], reverse=True)
-            videos = videos[:limit]
-            logger.info(f"✅ [DISCOVER/SEARCH] Returning {len(videos)} Reddit posts")
-            return {
-                "videos": videos,
-                "total": len(videos),
-                "query": query,
-                "platform": "reddit",
-            }
-
         lang_list = [l.strip() for l in languages.split(",")]
 
         result = await asyncio.wait_for(
@@ -4931,7 +4962,15 @@ async def analyze_hybrid(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    logger.info(f"🔀 [HYBRID] User {current_user.email} - Type: {input_type.value}")
+    logger.info(f"🔀 [HYBRID] User {current_user.id} - Type: {input_type.value}")
+
+    # 🔐 Même garde que POST /analyze (Depends(check_daily_limit)) : appeler
+    # analyze_video() directement contournait la limite quotidienne. Le mobile
+    # (analyse depuis le partage TikTok/YouTube) passe uniquement par ici.
+    if input_type in (InputType.URL, InputType.RAW_TEXT) or (
+        input_type == InputType.SEARCH and request.auto_select_best
+    ):
+        await check_daily_limit(current_user=current_user, session=session)
 
     # === MODE URL ===
     if input_type == InputType.URL:
@@ -5310,6 +5349,20 @@ async def get_content_reliability(
     if not summary:
         raise HTTPException(status_code=404, detail="Analyse non trouvée")
 
+    # 💾 Cache : évite un appel de métadonnées vidéo (Supadata) et une
+    # notification « fact-check terminé » à chaque ouverture du Hub.
+    from core.cache import cache_service, make_cache_key
+
+    cache_key = make_cache_key("reliability", str(summary_id))
+    cached = await cache_service.get(cache_key)
+    if isinstance(cached, dict):
+        # Copie : les champs propres à l'utilisateur ne sont pas mis en cache
+        return {
+            **cached,
+            "user_plan": current_user.plan or "free",
+            "full_factcheck_available": current_user.plan in ["pro"],
+        }
+
     # Récupérer la date de publication depuis video_url ou utiliser created_at
     video_date = None
 
@@ -5340,6 +5393,7 @@ async def get_content_reliability(
     result["summary_id"] = summary_id
     result["video_title"] = summary.video_title
     result["video_channel"] = summary.video_channel
+    await cache_service.set(cache_key, dict(result), ttl=RELIABILITY_CACHE_TTL)
     result["user_plan"] = current_user.plan or "free"
 
     # Indiquer si l'utilisateur peut avoir un fact-check complet
@@ -5537,7 +5591,7 @@ async def analyze_images(
         category=request.category,
     )
 
-    logger.info(f"📸 [IMAGES] User {current_user.email} - {len(request.images)} images - task={task_id}")
+    logger.info(f"📸 [IMAGES] User {current_user.id} - {len(request.images)} images - task={task_id}")
 
     return AnalyzeImagesResponse(
         task_id=task_id,
@@ -6023,6 +6077,12 @@ async def _extract_slideshow_frames(
     Extract frames from a slideshow video (TikTok/YouTube Short with no speech).
     Returns list of dicts {"data": base64, "mime_type": "image/jpeg"} or None.
     """
+    from core.config import is_public_data_only
+
+    if is_public_data_only():
+        # 🔒 PUBLIC_DATA_ONLY : télécharger la vidéo avec yt-dlp = scraping.
+        return None
+
     import subprocess
     import asyncio
     import tempfile

@@ -185,6 +185,12 @@ async def fetch_video_metadata(video_id: str) -> Dict[str, Any]:
 
     Utilise yt-dlp pour une extraction sans API key.
     """
+    from core.config import is_public_data_only
+
+    if is_public_data_only():
+        # 🔒 PUBLIC_DATA_ONLY : yt-dlp = scraping ; même retour qu'un échec.
+        return {"video_id": video_id}
+
     import subprocess
     import json
 

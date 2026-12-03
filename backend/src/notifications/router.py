@@ -122,13 +122,14 @@ async def notify_analysis_failed(user_id: int, video_title: str, error: str):
     )
     # Push notification (mobile)
     try:
-        from core.push_notifications import send_push
+        from core.push_notifications import ANALYSIS_CHANNEL_ID, send_push
 
         await send_push(
             user_id=user_id,
             title="❌ Analyse échouée",
             body=f'Impossible d\'analyser "{video_title[:50]}..."',
             data={"type": "analysis_failed", "screen": "Dashboard"},
+            channel_id=ANALYSIS_CHANNEL_ID,
         )
     except Exception as e:
         print(f"⚠️ [PUSH] Failed to send failure push: {e}", flush=True)

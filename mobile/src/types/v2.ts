@@ -7,6 +7,20 @@ import { PlanType } from "../constants/config";
 export interface AnalysisOptionsV2 {
   mode: "accessible" | "standard" | "expert";
   language: string;
+  /** Recherche approfondie au lancement (dernier choix). */
+  deepResearch?: boolean;
+  /** Options supplémentaires au lancement (dernier choix). */
+  extras?: AnalysisExtras;
+}
+
+/** Options exécutées une fois l'analyse terminée (voir utils/launchOptions). */
+export interface AnalysisExtras {
+  /** Sources scientifiques : OpenAlex, Semantic Scholar, arXiv. */
+  academic: boolean;
+  /** Vérification des faits. */
+  factCheck: boolean;
+  /** Définitions enrichies par le web. */
+  webEnrich: boolean;
 }
 
 export const DEFAULT_ANALYSIS_OPTIONS: AnalysisOptionsV2 = {

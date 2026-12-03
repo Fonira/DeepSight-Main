@@ -6,6 +6,6 @@ Nouveautés de la version 1.0.0 :
 • Flashcards, quiz et glossaire des concepts
 • Chat contextuel avec l'IA sur chaque vidéo
 • Export en PDF, Markdown et DOCX
-• Synthèse vocale (TTS) des résumés
+• Dictée vocale des questions (transcrite par Mistral AI)
 • Mode sombre et mode clair
 • Support français et anglais

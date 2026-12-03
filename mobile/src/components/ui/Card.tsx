@@ -29,6 +29,12 @@ interface CardProps extends Omit<PressableProps, "style"> {
   pressable?: boolean;
 }
 
+/**
+ * Délai avant l'effet d'appui : un doigt posé pour faire défiler une liste
+ * ne fait plus « s'enfoncer » la carte.
+ */
+const PRESS_DELAY_MS = 90;
+
 export const Card: React.FC<CardProps> = ({
   children,
   variant = "default",
@@ -122,6 +128,7 @@ export const Card: React.FC<CardProps> = ({
           onPress={onPress}
           onPressIn={handlePressIn}
           onPressOut={handlePressOut}
+          unstable_pressDelay={PRESS_DELAY_MS}
           {...props}
         >
           {inner}
@@ -138,6 +145,7 @@ export const Card: React.FC<CardProps> = ({
         onPress={onPress}
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
+        unstable_pressDelay={PRESS_DELAY_MS}
         {...props}
       >
         {children}

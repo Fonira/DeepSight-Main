@@ -21,7 +21,6 @@ import { useTheme } from "@/contexts/ThemeContext";
 import { useTabBarStore } from "@/stores/tabBarStore";
 import { palette } from "@/theme/colors";
 import { fontFamily, fontSize } from "@/theme/typography";
-import { useSemanticSearchEnabled } from "@/hooks/useSemanticSearchEnabled";
 
 // ---------------------------------------------------------------------------
 // Config
@@ -46,28 +45,26 @@ const TAB_META: Record<
   }
 > = {
   index: { icon: "home-outline", iconFocused: "home", label: "Accueil" },
-  library: { icon: "time-outline", iconFocused: "time", label: "Historique" },
-  search: {
-    icon: "search-outline",
-    iconFocused: "search",
-    label: "Rechercher",
+  library: {
+    icon: "library-outline",
+    iconFocused: "library",
+    label: "Bibliothèque",
   },
-  hub: {
-    icon: "chatbubbles-outline",
-    iconFocused: "chatbubbles",
-    label: "Hub",
-  },
-  study: { icon: "book-outline", iconFocused: "book", label: "Étude" },
-  subscription: {
-    icon: "sparkles-outline",
-    iconFocused: "sparkles",
-    label: "Abo",
-  },
+  tutor: { icon: "school-outline", iconFocused: "school", label: "Tuteur" },
   profile: {
-    icon: "settings-outline",
-    iconFocused: "settings",
+    icon: "person-circle-outline",
+    iconFocused: "person-circle",
     label: "Profil",
   },
+};
+
+/**
+ * Routes cachées de la barre rattachées à un onglet : l'onglet reste
+ * surligné quand on y est (révision → Tuteur, abonnement → Profil).
+ */
+const PARENT_TAB: Record<string, string> = {
+  "revise/[id]": "tutor",
+  subscription: "profile",
 };
 
 // ---------------------------------------------------------------------------
@@ -216,26 +213,27 @@ export function CustomTabBar({ state, navigation }: TabBarProps) {
   const { isDark } = useTheme();
   const hidden = useTabBarStore((s) => s.hidden);
 
-  // Feature flag — cache le tab "search" si Semantic Search V1 est OFF.
-  const searchEnabled = useSemanticSearchEnabled();
-
   // Only show routes that have a TAB_META entry
   const visibleRoutes = useMemo(
     () =>
       (state.routes as Array<{ key: string; name: string }>).filter(
-        (route) =>
-          route.name in TAB_META && (route.name !== "search" || searchEnabled),
+        (route) => route.name in TAB_META,
       ),
-    [state.routes, searchEnabled],
+    [state.routes],
   );
 
   const tabWidth = width / visibleRoutes.length;
 
-  // Find active index among visible routes
+  // Find active index among visible routes (a hidden route highlights its
+  // parent tab, see PARENT_TAB)
   const activeVisibleIndex = useMemo(() => {
-    const activeRoute = state.routes[state.index];
-    return visibleRoutes.findIndex(
-      (r: { key: string }) => r.key === activeRoute?.key,
+    const activeRoute = state.routes[state.index] as
+      | { key: string; name: string }
+      | undefined;
+    if (!activeRoute) return -1;
+    const parentName = PARENT_TAB[activeRoute.name];
+    return visibleRoutes.findIndex((r: { key: string; name: string }) =>
+      parentName ? r.name === parentName : r.key === activeRoute.key,
     );
   }, [state.index, state.routes, visibleRoutes]);
 
@@ -271,10 +269,12 @@ export function CustomTabBar({ state, navigation }: TabBarProps) {
   // Early return APRÈS tous les hooks pour respecter les Rules of Hooks.
   if (hidden) return null;
 
-  // Bottom padding: safe area on iOS (notch), small fixed on Android
+  // Bottom padding: safe area. Android is edge-to-edge (SDK 54): the system
+  // navigation bar (gesture pill or 3 buttons) is drawn over the app, so the
+  // bar must leave its inset free — a fixed 4 px put the tabs under it.
   const bottomPadding = Platform.select({
     ios: Math.max(insets.bottom, 0),
-    android: 4,
+    android: Math.max(insets.bottom, 4),
     default: 0,
   });
 

@@ -127,7 +127,7 @@ async def start_finetuning(
             detail=result.get("error", "Unknown error"),
         )
 
-    logger.info(f"Fine-tuning job created by admin {admin.email}: {result.get('job_id')}")
+    logger.info(f"Fine-tuning job created by admin {admin.id}: {result.get('job_id')}")
 
     return result
 
@@ -150,7 +150,7 @@ async def start_finetune_job(
     except RuntimeError as e:
         raise HTTPException(status_code=502, detail=str(e))
 
-    logger.info(f"Fine-tuning job {job_id} started by admin {admin.email}")
+    logger.info(f"Fine-tuning job {job_id} started by admin {admin.id}")
     return {"job_id": status.job_id, "status": status.status}
 
 
@@ -233,5 +233,5 @@ async def cancel_finetune_job(
     if not success:
         raise HTTPException(status_code=400, detail="Failed to cancel job")
 
-    logger.info(f"Fine-tuning job {job_id} cancelled by admin {admin.email}")
+    logger.info(f"Fine-tuning job {job_id} cancelled by admin {admin.id}")
     return {"job_id": job_id, "cancelled": True}

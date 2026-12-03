@@ -1,14 +1,13 @@
-import React, { useState } from "react";
+import React from "react";
 import { View, Text, ScrollView, StyleSheet, Alert } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTabBarFootprint } from "@/hooks/useTabBarFootprint";
 import { useRouter } from "expo-router";
 import Constants from "expo-constants";
-import * as WebBrowser from "expo-web-browser";
 import * as Haptics from "expo-haptics";
+import { AppHeader } from "@/components/navigation/AppHeader";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useAuth } from "@/contexts/AuthContext";
-import { billingApi, ApiError } from "@/services/api";
+import { useLanguage } from "@/contexts/LanguageContext";
 import { Avatar } from "@/components/ui/Avatar";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -18,54 +17,36 @@ import { AccountSection } from "@/components/profile/AccountSection";
 import { sp } from "@/theme/spacing";
 import { fontFamily, fontSize, textStyles } from "@/theme/typography";
 import { DoodleBackground } from "@/components/ui/DoodleBackground";
-import type { PlanType } from "@/constants/config";
+import {
+  getPlanInfo,
+  normalizePlanId,
+  type PlanId,
+} from "@/config/planPrivileges";
 
-const PLAN_LABELS: Record<string, string> = {
-  free: "Gratuit",
-  student: "Student",
-  starter: "Starter",
-  pro: "Pro",
-  team: "Team",
-};
-
+// Plans v2 (free/pro/expert) : "unlimited"/"admin" et les plans legacy sont
+// normalisés (avant : l'admin "unlimited" apparaissait « Gratuit »).
 const PLAN_BADGE_VARIANT: Record<
-  string,
+  PlanId,
   "default" | "primary" | "success" | "warning" | "error" | "info"
 > = {
   free: "default",
-  student: "info",
-  starter: "success",
   pro: "primary",
-  team: "warning",
+  expert: "warning",
 };
 
-const isPaidPlan = (plan: PlanType): boolean => plan !== "free";
-
 export default function ProfileScreen() {
-  const insets = useSafeAreaInsets();
   const tabBarFootprint = useTabBarFootprint();
   const { colors } = useTheme();
   const { user, logout } = useAuth();
+  const { tr, language } = useLanguage();
   const router = useRouter();
-  const [manageLoading, setManageLoading] = useState(false);
 
-  const plan = user?.plan ?? "free";
+  const planId = normalizePlanId(user?.plan);
+  const planLabel = getPlanInfo(planId).name[language];
 
-  const handleManageSubscription = async () => {
-    setManageLoading(true);
-    try {
-      const { url } = await billingApi.getPortalUrl();
-      await WebBrowser.openBrowserAsync(url);
-    } catch (err) {
-      const message =
-        err instanceof ApiError
-          ? err.message
-          : "Impossible d'ouvrir le portail";
-      Alert.alert("Erreur", message);
-    } finally {
-      setManageLoading(false);
-    }
-  };
+  // L'écran Abonnement (route cachée) regroupe offres, essai, portail de
+  // gestion, packs de crédits et option voix.
+  const openSubscription = () => router.push("/(tabs)/subscription");
 
   const handleLogout = () => {
     Alert.alert("Se déconnecter", "Es-tu sûr de vouloir te déconnecter ?", [
@@ -87,22 +68,18 @@ export default function ProfileScreen() {
   return (
     <View style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
       <DoodleBackground variant="default" density="low" />
+      <AppHeader title={tr("Profil et paramètres", "Profile and settings")} />
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={[
           styles.scrollContent,
           {
-            paddingTop: insets.top + sp.lg,
+            paddingTop: sp.sm,
             paddingBottom: tabBarFootprint,
           },
         ]}
         showsVerticalScrollIndicator={false}
       >
-        {/* Header */}
-        <Text style={[styles.title, { color: colors.textPrimary }]}>
-          Profil
-        </Text>
-
         {/* Section Profil */}
         <View style={styles.profileSection}>
           <Avatar uri={user?.avatar_url} name={user?.username} size="xl" />
@@ -114,18 +91,18 @@ export default function ProfileScreen() {
               {user?.email ?? ""}
             </Text>
             <Badge
-              label={PLAN_LABELS[plan] ?? "Gratuit"}
-              variant={PLAN_BADGE_VARIANT[plan] ?? "default"}
+              label={planLabel}
+              variant={PLAN_BADGE_VARIANT[planId]}
               size="sm"
               style={
-                plan === "pro"
+                planId === "pro"
                   ? {
                       backgroundColor: "#8b5cf620",
                     }
                   : undefined
               }
               textStyle={
-                plan === "pro"
+                planId === "pro"
                   ? {
                       color: "#8b5cf6",
                     }
@@ -135,21 +112,20 @@ export default function ProfileScreen() {
           </View>
         </View>
 
-        {/* Action abonnement */}
-        {isPaidPlan(plan) ? (
+        {/* Abonnement */}
+        {planId !== "free" ? (
           <Button
-            title="Gérer l'abonnement"
+            title={tr("Mon abonnement", "My subscription")}
             variant="secondary"
-            onPress={handleManageSubscription}
-            loading={manageLoading}
+            onPress={openSubscription}
             fullWidth
             style={styles.subscriptionButton}
           />
         ) : (
           <Button
-            title="Passer à Premium"
+            title={tr("Passer à Pro", "Upgrade to Pro")}
             variant="primary"
-            onPress={() => router.push("/upgrade")}
+            onPress={openSubscription}
             fullWidth
             style={styles.subscriptionButton}
           />

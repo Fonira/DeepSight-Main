@@ -1,15 +1,27 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import type { MessageResponse } from "../../types";
 import Browser from "../../utils/browser-polyfill";
 import { GoogleIcon } from "../shared/Icons";
 import { DoodleIcon } from "../shared/doodles/DoodleIcon";
 import { DeepSightSpinner } from "../shared/DeepSightSpinner";
 import { useTranslation } from "../../i18n/useTranslation";
+import {
+  FORGOT_PASSWORD_URL,
+  HOME_URL,
+  PRIVACY_URL,
+  REGISTER_URL,
+  TERMS_URL,
+} from "../../utils/webappLinks";
 
 interface LoginViewProps {
   onLogin: (email: string, password: string) => Promise<void>;
   onGoogleLogin: () => Promise<void>;
   onGuestMode: () => void;
   error: string | null;
+  /** Double authentification : la 1re étape a réussi, le code est attendu. */
+  twoFactorPending?: boolean;
+  onVerifyTwoFactor?: (code: string) => Promise<void>;
+  onCancelTwoFactor?: () => void;
 }
 
 export const LoginView: React.FC<LoginViewProps> = ({
@@ -17,6 +29,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
   onGoogleLogin,
   onGuestMode,
   error,
+  twoFactorPending = false,
+  onVerifyTwoFactor,
+  onCancelTwoFactor,
 }) => {
   const { t, language, setLanguage } = useTranslation();
   const [email, setEmail] = useState("");
@@ -24,6 +39,29 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [twoFactorCode, setTwoFactorCode] = useState("");
+  const [useRecoveryCode, setUseRecoveryCode] = useState(false);
+  // null = inconnu → bouton affiché ; false = non configuré côté serveur.
+  const [googleAvailable, setGoogleAvailable] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    Browser.runtime
+      .sendMessage<unknown, MessageResponse>({ action: "GET_AUTH_PROVIDERS" })
+      .then((response) => {
+        const google = (response?.result as { google?: boolean | null })
+          ?.google;
+        if (!cancelled && typeof google === "boolean") {
+          setGoogleAvailable(google);
+        }
+      })
+      .catch(() => {
+        /* SW indisponible : on garde le bouton, le clic gère l'erreur */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const displayError = localError || error;
 
@@ -52,6 +90,91 @@ export const LoginView: React.FC<LoginViewProps> = ({
     } finally {
       setGoogleLoading(false);
     }
+  }
+
+  const twoFactorReady = useRecoveryCode
+    ? twoFactorCode.replace(/[^a-z0-9]/gi, "").length === 10
+    : twoFactorCode.length === 6;
+
+  async function handleVerifyTwoFactor(e: React.FormEvent): Promise<void> {
+    e.preventDefault();
+    if (!onVerifyTwoFactor || !twoFactorReady) return;
+    setLoading(true);
+    setLocalError(null);
+    try {
+      await onVerifyTwoFactor(twoFactorCode);
+    } catch (err) {
+      setLocalError((err as Error).message);
+      setTwoFactorCode("");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // Étape 2 de la connexion (compte avec double authentification)
+  if (twoFactorPending) {
+    return (
+      <div className="login-view">
+        <div className="login-logo">
+          <h1>DeepSight</h1>
+        </div>
+        <p className="login-tagline">{t.login.twoFactorTitle}</p>
+
+        <form className="login-form" onSubmit={handleVerifyTwoFactor}>
+          <p className="login-tagline">
+            {useRecoveryCode
+              ? t.login.twoFactorRecoveryHint
+              : t.login.twoFactorHint}
+          </p>
+          <input
+            type="text"
+            inputMode={useRecoveryCode ? "text" : "numeric"}
+            autoComplete="one-time-code"
+            aria-label={t.login.twoFactorCodeLabel}
+            placeholder={useRecoveryCode ? "xxxxx-xxxxx" : "000000"}
+            value={twoFactorCode}
+            onChange={(e) =>
+              setTwoFactorCode(
+                useRecoveryCode
+                  ? e.target.value.slice(0, 11)
+                  : e.target.value.replace(/\D/g, "").slice(0, 6),
+              )
+            }
+            disabled={loading}
+            autoFocus
+          />
+          {displayError && <div className="login-error">{displayError}</div>}
+          <button
+            type="submit"
+            className="btn-login"
+            disabled={loading || !twoFactorReady}
+          >
+            {loading ? t.login.twoFactorVerifying : t.login.twoFactorVerify}
+          </button>
+        </form>
+
+        <button
+          className="btn-guest"
+          onClick={() => {
+            setUseRecoveryCode((value) => !value);
+            setTwoFactorCode("");
+            setLocalError(null);
+          }}
+        >
+          {useRecoveryCode ? t.login.twoFactorUseApp : t.login.twoFactorUseRecovery}
+        </button>
+        <button
+          className="btn-guest"
+          onClick={() => {
+            setTwoFactorCode("");
+            setLocalError(null);
+            onCancelTwoFactor?.();
+          }}
+        >
+          {t.login.twoFactorBack}
+        </button>
+      </div>
+    );
   }
 
   return (
@@ -152,23 +275,27 @@ export const LoginView: React.FC<LoginViewProps> = ({
         </span>
       </div>
 
-      {/* Google Login */}
-      <button
-        className="btn-google"
-        onClick={handleGoogle}
-        disabled={googleLoading || loading}
-      >
-        {googleLoading ? (
-          t.login.googleLoading
-        ) : (
-          <>
-            <GoogleIcon /> {t.login.googleButton}
-          </>
-        )}
-      </button>
+      {/* Google Login — masqué si le serveur n'a pas Google OAuth */}
+      {googleAvailable !== false && (
+        <>
+          <button
+            className="btn-google"
+            onClick={handleGoogle}
+            disabled={googleLoading || loading}
+          >
+            {googleLoading ? (
+              t.login.googleLoading
+            ) : (
+              <>
+                <GoogleIcon /> {t.login.googleButton}
+              </>
+            )}
+          </button>
 
-      {/* Divider */}
-      <div className="login-divider">{t.login.divider}</div>
+          {/* Divider */}
+          <div className="login-divider">{t.login.divider}</div>
+        </>
+      )}
 
       {/* Email/Password */}
       <form className="login-form" onSubmit={handleSubmit}>
@@ -206,7 +333,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       {/* Footer */}
       <div className="login-footer">
         <a
-          href="https://www.deepsightsynthesis.com/register"
+          href={REGISTER_URL}
           target="_blank"
           rel="noreferrer"
         >
@@ -214,7 +341,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
         </a>
         <span>&middot;</span>
         <a
-          href="https://www.deepsightsynthesis.com/forgot-password"
+          href={FORGOT_PASSWORD_URL}
           target="_blank"
           rel="noreferrer"
         >
@@ -222,7 +349,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
         </a>
         <span>&middot;</span>
         <a
-          href="https://www.deepsightsynthesis.com"
+          href={HOME_URL}
           target="_blank"
           rel="noreferrer"
         >
@@ -233,7 +360,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       {/* Legal */}
       <div className="login-legal">
         <a
-          href="https://www.deepsightsynthesis.com/legal/privacy"
+          href={PRIVACY_URL}
           target="_blank"
           rel="noreferrer"
         >
@@ -241,7 +368,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
         </a>
         <span>&middot;</span>
         <a
-          href="https://www.deepsightsynthesis.com/legal/cgu"
+          href={TERMS_URL}
           target="_blank"
           rel="noreferrer"
         >

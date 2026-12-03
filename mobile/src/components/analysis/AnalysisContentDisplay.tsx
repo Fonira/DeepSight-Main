@@ -12,17 +12,17 @@
  * - Professional typography (DM Sans + JetBrains Mono)
  */
 
-import React, { useCallback, useMemo } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { View, Text, ScrollView, Pressable, StyleSheet } from "react-native";
-import Markdown from "react-native-markdown-display";
+import Markdown, {
+  MarkdownIt,
+  type MarkdownProps,
+} from "react-native-markdown-display";
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
   withRepeat,
   withTiming,
-  FadeIn,
-  FadeInDown,
-  SlideInUp,
   withSpring,
 } from "react-native-reanimated";
 import * as Clipboard from "expo-clipboard";
@@ -34,6 +34,7 @@ import { fontFamily, fontSize, lineHeight } from "../../theme/typography";
 import { palette } from "../../theme/colors";
 import { AnalysisSkeleton } from "../ui/SkeletonLoader";
 import { HighlightedText } from "../highlight/HighlightedText";
+import { splitMarkdownBlocks } from "../../utils/markdownBlocks";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -198,9 +199,54 @@ const BlinkingCursor: React.FC = () => {
   );
 };
 
+// ── Markdown : instances stables ──────────────────────────────────────────
+// Sans ces props, react-native-markdown-display recrée à chaque rendu un
+// parseur markdown-it et ses tableaux par défaut, ce qui invalide son
+// renderer mémorisé : tout le document était reconstruit.
+const MARKDOWN_IT = MarkdownIt({ typographer: true });
+const ALLOWED_IMAGE_HANDLERS = [
+  "data:image/png;base64",
+  "data:image/gif;base64",
+  "data:image/jpeg;base64",
+  "https://",
+  "http://",
+];
+const TOP_LEVEL_MAX_EXCEEDED_ITEM = <Text key="dotdotdot">...</Text>;
+// allowedImageHandlers / topLevelMaxExceededItem sont lus par la librairie
+// (src/index.js) mais absents de ses types : objet typé puis étalé.
+const STABLE_MARKDOWN_PROPS = {
+  markdownit: MARKDOWN_IT,
+  allowedImageHandlers: ALLOWED_IMAGE_HANDLERS,
+  topLevelMaxExceededItem: TOP_LEVEL_MAX_EXCEEDED_ITEM,
+} as MarkdownProps;
+
+// Affichage progressif : quelques morceaux au premier rendu (l'écran
+// s'affiche tout de suite), puis quelques-uns par image jusqu'à la fin.
+const INITIAL_BLOCKS = 3;
+const BLOCKS_PER_FRAME = 3;
+
+/** Un morceau du document. Mémorisé : seul un nouveau texte le redessine. */
+const MarkdownBlock = React.memo(function MarkdownBlock({
+  source,
+  style,
+  rules,
+}: {
+  source: string;
+  style: MarkdownProps["style"];
+  rules: MarkdownProps["rules"];
+}) {
+  return (
+    <Markdown {...STABLE_MARKDOWN_PROPS} style={style} rules={rules}>
+      {source}
+    </Markdown>
+  );
+});
+
 // ── Component ──────────────────────────────────────────────────────────────
 
-export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
+const AnalysisContentDisplayComponent: React.FC<
+  AnalysisContentDisplayProps
+> = ({
   content,
   onTimecodePress,
   isStreaming = false,
@@ -296,8 +342,7 @@ export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
     const config = EPISTEMIC_MARKERS[marker.toUpperCase()];
     if (!config) return null;
     return (
-      <Animated.View
-        entering={FadeIn.duration(300)}
+      <View
         style={[
           localStyles.epistemicCallout,
           {
@@ -312,7 +357,7 @@ export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
         <Text style={[localStyles.epistemicLabel, { color: config.color }]}>
           {config.label}
         </Text>
-      </Animated.View>
+      </View>
     );
   };
 
@@ -561,6 +606,38 @@ export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
     [textColor, onTimecodePress],
   );
 
+  // ── Document découpé, monté progressivement ──────────────────────────
+  const blocks = useMemo(
+    () => splitMarkdownBlocks(processedContent, MARKDOWN_IT),
+    [processedContent],
+  );
+  const [mounted, setMounted] = useState({ blocks, count: INITIAL_BLOCKS });
+  const visibleCount =
+    mounted.blocks === blocks ? mounted.count : INITIAL_BLOCKS;
+  useEffect(() => {
+    if (visibleCount >= blocks.length) return undefined;
+    const frame = requestAnimationFrame(() => {
+      setMounted({ blocks, count: visibleCount + BLOCKS_PER_FRAME });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [blocks, visibleCount]);
+
+  // ── Copy button animation ────────────────────────────────────────────
+  // Déclarés avant les retours anticipés : un hook appelé après un `return`
+  // conditionnel fait planter l'écran quand l'état change (erreur ↔ contenu).
+  const copyScale = useSharedValue(1);
+  const copyAnimStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: copyScale.value }],
+  }));
+  const handleCopyAnimated = useCallback(async () => {
+    if (!displayText) return;
+    copyScale.value = withSpring(0.9, { damping: 15, stiffness: 400 }, () => {
+      copyScale.value = withSpring(1, { damping: 15, stiffness: 400 });
+    });
+    await Clipboard.setStringAsync(displayText);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  }, [displayText, copyScale]);
+
   // ── Loading state ──────────────────────────────────────────────────────
   if (isLoading) {
     return <AnalysisSkeleton />;
@@ -569,10 +646,7 @@ export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
   // ── Error state ────────────────────────────────────────────────────────
   if (error) {
     return (
-      <Animated.View
-        style={localStyles.stateContainer}
-        entering={FadeInDown.duration(400).springify()}
-      >
+      <View style={localStyles.stateContainer}>
         <Ionicons
           name="alert-circle-outline"
           size={48}
@@ -594,17 +668,14 @@ export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
             <Text style={localStyles.retryBtnText}>Réessayer</Text>
           </Pressable>
         )}
-      </Animated.View>
+      </View>
     );
   }
 
   // ── Empty state ────────────────────────────────────────────────────────
   if (showEmptyState || !displayText) {
     return (
-      <Animated.View
-        style={localStyles.stateContainer}
-        entering={FadeIn.duration(400)}
-      >
+      <View style={localStyles.stateContainer}>
         <Ionicons
           name="document-text-outline"
           size={48}
@@ -613,32 +684,26 @@ export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
         <Text style={[localStyles.stateText, { color: colors.textTertiary }]}>
           {emptyStateMessage || "Aucun contenu disponible"}
         </Text>
-      </Animated.View>
+      </View>
     );
   }
 
-  // ── Copy button animation ────────────────────────────────────────────
-  const copyScale = useSharedValue(1);
-  const copyAnimStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: copyScale.value }],
-  }));
-  const handleCopyAnimated = useCallback(async () => {
-    if (!displayText) return;
-    copyScale.value = withSpring(0.9, { damping: 15, stiffness: 400 }, () => {
-      copyScale.value = withSpring(1, { damping: 15, stiffness: 400 });
-    });
-    await Clipboard.setStringAsync(displayText);
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-  }, [displayText, copyScale]);
-
   // ── Main render ────────────────────────────────────────────────────────
+  const documentBlocks = blocks
+    .slice(0, visibleCount)
+    .map((block, index) => (
+      <MarkdownBlock
+        key={index}
+        source={block}
+        style={markdownStyles}
+        rules={rules}
+      />
+    ));
+
   return (
-    <Animated.View style={localStyles.wrapper} entering={FadeIn.duration(400)}>
+    <View style={localStyles.wrapper}>
       {/* Copy button */}
-      <Animated.View
-        style={[copyAnimStyle]}
-        entering={FadeInDown.delay(200).duration(300)}
-      >
+      <Animated.View style={[copyAnimStyle]}>
         <Pressable
           onPress={handleCopyAnimated}
           style={[
@@ -668,22 +733,15 @@ export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
             { paddingBottom: bottomPadding },
           ]}
         >
-          <Animated.View
-            entering={FadeInDown.delay(100)
-              .duration(500)
-              .springify()
-              .damping(18)}
-          >
-            <Markdown style={markdownStyles} rules={rules}>
-              {processedContent}
-            </Markdown>
+          <View>
+            {documentBlocks}
 
             {isStreaming && (
               <View style={localStyles.cursorRow}>
                 <BlinkingCursor />
               </View>
             )}
-          </Animated.View>
+          </View>
           {footer}
         </View>
       ) : (
@@ -695,28 +753,27 @@ export const AnalysisContentDisplay: React.FC<AnalysisContentDisplayProps> = ({
           ]}
           showsVerticalScrollIndicator={false}
         >
-          <Animated.View
-            entering={FadeInDown.delay(100)
-              .duration(500)
-              .springify()
-              .damping(18)}
-          >
-            <Markdown style={markdownStyles} rules={rules}>
-              {processedContent}
-            </Markdown>
+          <View>
+            {documentBlocks}
 
             {isStreaming && (
               <View style={localStyles.cursorRow}>
                 <BlinkingCursor />
               </View>
             )}
-          </Animated.View>
+          </View>
           {footer}
         </ScrollView>
       )}
-    </Animated.View>
+    </View>
   );
 };
+
+/**
+ * Mémorisé : l'écran d'analyse se redessine (onglets, réseau, favoris…) sans
+ * que le document change.
+ */
+export const AnalysisContentDisplay = React.memo(AnalysisContentDisplayComponent);
 
 // ── Styles ─────────────────────────────────────────────────────────────────
 

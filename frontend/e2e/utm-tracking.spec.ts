@@ -157,7 +157,7 @@ test.describe("UTM tracking — PR #413 + #414 launch J0", () => {
 
     // 1. Visite avec UTM
     await page.goto(
-      "/?utm_source=reddit&utm_medium=launch_e2e&utm_campaign=verify_chain",
+      "/?utm_source=linkedin&utm_medium=launch_e2e&utm_campaign=verify_chain",
     );
 
     // Attendre que utmCapture ait écrit localStorage
@@ -197,8 +197,8 @@ test.describe("UTM tracking — PR #413 + #414 launch J0", () => {
     expect(postData.email).toBeTruthy();
     expect(postData.password).toBeTruthy();
     // Contract PR #414 : signup_source + utm_* dans le body
-    expect(postData.signup_source).toBe("reddit");
-    expect(postData.utm_source).toBe("reddit");
+    expect(postData.signup_source).toBe("linkedin");
+    expect(postData.utm_source).toBe("linkedin");
     expect(postData.utm_medium).toBe("launch_e2e");
     expect(postData.utm_campaign).toBe("verify_chain");
   });

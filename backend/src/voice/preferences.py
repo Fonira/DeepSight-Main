@@ -44,11 +44,11 @@ class VoicePreferences:
     use_speaker_boost: bool = True  # High-quality speaker boost
 
     # ── Model selection ───────────────────────────────────────────────────
-    # eleven_multilingual_v2 (default, highest quality)
-    # eleven_turbo_v2_5 (fastest, ~300ms latency) ← best for voice chat
-    # eleven_flash_v2_5 (balanced)
+    # eleven_multilingual_v2 (default for TTS, highest quality)
+    # eleven_flash_v2_5 (lowest latency, ~75 ms) ← voice calls
+    # eleven_turbo_v2_5 (superseded by Flash v2.5)
     tts_model: str = "eleven_multilingual_v2"
-    voice_chat_model: str = "eleven_turbo_v2_5"
+    voice_chat_model: str = "eleven_flash_v2_5"
 
     # ── Language / Gender defaults ────────────────────────────────────────
     language: str = "fr"

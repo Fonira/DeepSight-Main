@@ -36,6 +36,12 @@ export interface User {
   total_playlists: number;
   created_at: string;
   analyses_this_month?: number;
+  // Appels vocaux branchés sur le serveur : clé ElevenLabs présente et
+  // VOICE_CALL_DISABLED coupé (toujours vrai pour l'admin si la clé existe)
+  voice_available?: boolean;
+  // Connexions sociales reliées au compte ("google", "apple", "facebook") :
+  // la suppression du compte demande alors le mot SUPPRIMER, pas un mot de passe.
+  auth_providers?: string[];
 }
 
 export interface AuthTokens {
@@ -93,7 +99,12 @@ export interface VideoInfo {
   likeCount?: number;
 }
 
-export type VideoPlatform = "youtube" | "tiktok" | "text";
+export type VideoPlatform =
+  | "youtube"
+  | "tiktok"
+  | "instagram"
+  | "facebook"
+  | "text";
 
 export interface AnalysisSummary {
   id: string;
@@ -240,8 +251,9 @@ export interface AnalysisRequest {
   url?: string;
   text?: string;
   mode: string;
+  /** "auto" = détection par le backend (non envoyé). */
   category: string;
-  model: string;
+  /** Langue de la synthèse, envoyée au backend sous le nom `lang`. */
   language: string;
   deep_research?: boolean;
 }

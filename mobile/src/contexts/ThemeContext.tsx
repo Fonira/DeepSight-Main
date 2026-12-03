@@ -4,6 +4,7 @@ import React, {
   useState,
   useEffect,
   useCallback,
+  useMemo,
   ReactNode,
 } from "react";
 import { useColorScheme } from "react-native";
@@ -68,13 +69,12 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
     setTheme(newTheme);
   }, [isDark, setTheme]);
 
-  const value: ThemeContextType = {
-    theme,
-    isDark,
-    colors,
-    setTheme,
-    toggleTheme,
-  };
+  // Mémorisée : une nouvelle valeur à chaque rendu du provider redessinait
+  // tous les composants qui lisent le thème.
+  const value = useMemo<ThemeContextType>(
+    () => ({ theme, isDark, colors, setTheme, toggleTheme }),
+    [theme, isDark, colors, setTheme, toggleTheme],
+  );
 
   return (
     <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>

@@ -140,6 +140,10 @@ class VideoCandidate:
     # Flags spéciaux
     is_tournesol_pick: bool = False  # 🌻 Vidéo recommandée par Tournesol
 
+    # URL canonique de la vidéo quand elle ne se déduit pas de video_id
+    # (TikTok : /@pseudo/video/<id> ou /@pseudo/photo/<id>).
+    source_url: str = ""
+
     def to_dict(self) -> Dict:
         # Convertir le score normalisé en score brut pour l'affichage (-100 à +100)
         raw_tournesol = round((self.tournesol_score * 200) - 100) if self.tournesol_score != 0.5 else 0
@@ -426,6 +430,15 @@ class YouTubeSearcher:
             Liste de résultats bruts (dictionnaires)
         """
         results = []
+
+        # 🔒 PUBLIC_DATA_ONLY : la recherche yt-dlp est du scraping. La découverte
+        # repose alors sur Tournesol (API publique).
+        from core.config import is_public_data_only
+
+        if is_public_data_only():
+            logger.info("[PUBLIC_DATA_ONLY] yt-dlp YouTube search disabled")
+            return results
+
         max_results = min(max_results, 30)  # yt-dlp limite augmentée
 
         try:
@@ -541,84 +554,6 @@ class YouTubeSearcher:
             return None
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# 🎵 TIKTOK SEARCH VIA TIKWM
-# ═══════════════════════════════════════════════════════════════════════════════
-
-
-class TikTokSearcher:
-    """Recherche TikTok via l'API publique tikwm.com (no API key, no auth).
-
-    Empiriquement (2026-05-21) : depuis l'IP Hetzner sans proxy, le call
-    /api/feed/search retourne ~20 vidéos en 1.6s. Le proxy résidentiel
-    Decodo bloque cet endpoint — on appelle direct.
-    """
-
-    SEARCH_URL = "https://www.tikwm.com/api/feed/search"
-    SEARCH_TIMEOUT = 10.0
-
-    @classmethod
-    async def search(cls, query: str, max_results: int = 20):
-        if not query or not query.strip():
-            return []
-        try:
-            async with shared_http_client() as client:
-                response = await client.get(
-                    cls.SEARCH_URL,
-                    params={
-                        "keywords": query,
-                        "count": min(max_results, 30),
-                        "cursor": 0,
-                        "HD": 0,
-                    },
-                    timeout=cls.SEARCH_TIMEOUT,
-                )
-            if response.status_code != 200:
-                logger.warning(f"tikwm search HTTP {response.status_code}")
-                return []
-            payload = response.json()
-            if payload.get("code") != 0:
-                logger.warning(f"tikwm search error: {payload.get('msg')}")
-                return []
-            raw_videos = payload.get("data", {}).get("videos", []) or []
-            logger.info(f"🎵 tikwm found {len(raw_videos)} TikTok videos for '{query}'")
-            return [c for c in (cls._parse_video(v) for v in raw_videos) if c is not None]
-        except Exception as e:
-            logger.error(f"TikTok search error: {e}")
-            return []
-
-    @staticmethod
-    def _parse_video(raw):
-        try:
-            video_id = raw.get("video_id") or raw.get("aweme_id") or raw.get("id")
-            if not video_id:
-                return None
-            author = raw.get("author") or {}
-            create_time = raw.get("create_time", 0) or 0
-            try:
-                published_at = datetime.fromtimestamp(int(create_time)) if create_time else datetime.now()
-            except (ValueError, OSError, OverflowError):
-                published_at = datetime.now()
-            title_text = (raw.get("title") or "").strip()
-            return VideoCandidate(
-                video_id=str(video_id),
-                title=title_text[:200] or "TikTok video",
-                channel=(author.get("nickname") or author.get("unique_id") or "TikTok").strip(),
-                channel_id=str(author.get("unique_id") or ""),
-                description=title_text[:500],
-                thumbnail_url=raw.get("cover") or raw.get("origin_cover") or "",
-                duration=int(raw.get("duration") or 0),
-                view_count=int(raw.get("play_count") or 0),
-                like_count=int(raw.get("digg_count") or 0),
-                comment_count=int(raw.get("comment_count") or 0),
-                share_count=int(raw.get("share_count") or 0),
-                published_at=published_at,
-            )
-        except Exception as e:
-            logger.error(f"Error parsing tikwm result: {e}")
-            return None
-
-
 def tiktok_engagement_score(c: VideoCandidate, now: Optional[datetime] = None) -> float:
     """Score [0..1] mimicking TikTok's relevance ranking.
 
@@ -649,147 +584,6 @@ def tiktok_engagement_score(c: VideoCandidate, now: Optional[datetime] = None) -
         freshness = 1.0 - (age_days - 7) / 83.0
 
     return view_score * 0.30 + like_ratio * 0.25 + comment_ratio * 0.20 + share_ratio * 0.15 + freshness * 0.10
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# 👽 REDDIT SEARCH VIA OAUTH
-# ═══════════════════════════════════════════════════════════════════════════════
-
-
-REDDIT_CLIENT_ID = os.getenv("REDDIT_CLIENT_ID", "")
-REDDIT_CLIENT_SECRET = os.getenv("REDDIT_CLIENT_SECRET", "")
-REDDIT_USER_AGENT = "DeepSight/1.0 (by /u/deepsight)"
-
-
-class RedditSearcher:
-    """Recherche Reddit via OAuth client_credentials (app-only).
-
-    Reddit a fermé l'accès public en 2023. Toute requête doit passer par OAuth.
-    Le grant `client_credentials` (alias "installed app") nous donne 60 req/min.
-
-    Setup : créer une app `script` sur reddit.com/prefs/apps, puis exposer
-    REDDIT_CLIENT_ID + REDDIT_CLIENT_SECRET côté backend.
-    """
-
-    OAUTH_URL = "https://www.reddit.com/api/v1/access_token"
-    SEARCH_URL = "https://oauth.reddit.com/search"
-    SEARCH_TIMEOUT = 10.0
-
-    _token: Optional[str] = None
-    _token_expires_at: float = 0.0
-
-    @classmethod
-    async def _get_token(cls) -> Optional[str]:
-        """Récupère / refresh le bearer token (cache en mémoire, TTL ~50min)."""
-        import time as _time
-
-        if cls._token and _time.time() < cls._token_expires_at:
-            return cls._token
-        if not REDDIT_CLIENT_ID or not REDDIT_CLIENT_SECRET:
-            logger.warning("Reddit: REDDIT_CLIENT_ID / REDDIT_CLIENT_SECRET not set")
-            return None
-        try:
-            async with shared_http_client() as client:
-                resp = await client.post(
-                    cls.OAUTH_URL,
-                    auth=(REDDIT_CLIENT_ID, REDDIT_CLIENT_SECRET),
-                    data={"grant_type": "client_credentials"},
-                    headers={"User-Agent": REDDIT_USER_AGENT},
-                    timeout=cls.SEARCH_TIMEOUT,
-                )
-            if resp.status_code != 200:
-                logger.error(f"Reddit token HTTP {resp.status_code}: {resp.text[:200]}")
-                return None
-            data = resp.json()
-            cls._token = data.get("access_token")
-            # TTL 3600s, on cache 3000s pour safety
-            cls._token_expires_at = _time.time() + min(int(data.get("expires_in", 3600)) - 600, 3000)
-            return cls._token
-        except Exception as e:
-            logger.error(f"Reddit token error: {e}")
-            return None
-
-    @classmethod
-    async def search(cls, query: str, max_results: int = 20) -> List[VideoCandidate]:
-        if not query or not query.strip():
-            return []
-        token = await cls._get_token()
-        if not token:
-            return []
-        try:
-            async with shared_http_client() as client:
-                resp = await client.get(
-                    cls.SEARCH_URL,
-                    params={
-                        "q": query,
-                        "type": "link",
-                        "limit": min(max_results, 25),
-                        "sort": "relevance",
-                        "restrict_sr": "false",
-                    },
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "User-Agent": REDDIT_USER_AGENT,
-                    },
-                    timeout=cls.SEARCH_TIMEOUT,
-                )
-            if resp.status_code != 200:
-                logger.warning(f"Reddit search HTTP {resp.status_code}")
-                return []
-            payload = resp.json()
-            children = payload.get("data", {}).get("children", []) or []
-            logger.info(f"👽 Reddit found {len(children)} posts for '{query}'")
-            candidates = [c for c in (cls._parse_post(ch.get("data") or {}) for ch in children) if c is not None]
-            return candidates
-        except Exception as e:
-            logger.error(f"Reddit search error: {e}")
-            return []
-
-    @staticmethod
-    def _parse_post(raw):
-        """Parse un post Reddit en VideoCandidate. Skip si ni image ni vidéo."""
-        try:
-            post_id = raw.get("id")
-            if not post_id:
-                return None
-            # Skip self-posts (text-only)
-            if raw.get("is_self"):
-                return None
-            thumbnail = raw.get("thumbnail") or ""
-            if not thumbnail or thumbnail in ("self", "default", "nsfw", "spoiler", ""):
-                # Try preview image
-                preview = (raw.get("preview") or {}).get("images") or []
-                if preview:
-                    src = (preview[0].get("source") or {}).get("url") or ""
-                    thumbnail = src.replace("&amp;", "&")
-            if not thumbnail:
-                return None  # No visual content → skip
-            created_utc = raw.get("created_utc", 0) or 0
-            try:
-                published_at = datetime.fromtimestamp(int(created_utc)) if created_utc else datetime.now()
-            except (ValueError, OSError, OverflowError):
-                published_at = datetime.now()
-            # Duration for Reddit videos
-            duration = 0
-            media = raw.get("secure_media") or raw.get("media") or {}
-            if media:
-                reddit_video = media.get("reddit_video") or {}
-                duration = int(reddit_video.get("duration") or 0)
-            return VideoCandidate(
-                video_id=str(post_id),
-                title=(raw.get("title") or "")[:200] or "Reddit post",
-                channel=f"r/{raw.get('subreddit') or 'reddit'}",
-                channel_id=str(raw.get("subreddit") or ""),
-                description=(raw.get("selftext") or "")[:500],
-                thumbnail_url=thumbnail,
-                duration=duration,
-                view_count=int(raw.get("score") or 0),  # Reddit n'a pas de view_count → score
-                like_count=int(raw.get("ups") or 0),
-                published_at=published_at,
-            )
-        except Exception as e:
-            logger.error(f"Error parsing Reddit post: {e}")
-            return None
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

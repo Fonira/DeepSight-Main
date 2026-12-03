@@ -14,6 +14,10 @@ from typing import Dict, Any, Optional
 from pydantic_settings import BaseSettings
 from pydantic import Field, model_validator
 from core.logging import logger
+from core.subprocessors import (
+    enforce_on_environ as _enforce_subprocessors_on_environ,
+    enforce_on_settings as _enforce_subprocessors_on_settings,
+)
 
 
 # =============================================================================
@@ -55,15 +59,35 @@ class _DeepSightSettings(BaseSettings):
     GROQ_API_KEY: str = ""
     DEEPGRAM_API_KEY: str = ""
     ASSEMBLYAI_API_KEY: str = ""
-    DEEPSEEK_API_KEY: str = ""
     SEMANTIC_SCHOLAR_API_KEY: str = ""
+    # OpenAlex : clé gratuite (openalex.org/settings/api), obligatoire depuis le
+    # 13/02/2026. Le compte gratuit donne 1 $ d'usage par jour (~1000 recherches).
+    OPENALEX_API_KEY: str = ""
     FAL_API_KEY: str = ""
     TOGETHER_API_KEY: str = ""
     MISTRAL_IMAGE_AGENT_ID: str = ""  # Mistral Agents API — DeepSight Art Director
+    MISTRAL_ANALYST_AGENT_ID: str = ""  # Mistral Agents API — DeepSight Analyst (web search)
     GEMINI_API_KEY: str = ""  # Google AI Studio — Gemini 3 Pro Image (Nano Banana Pro) pour doodles Tuteur
     TUTOR_DOODLE_DAILY_CAP: int = (
         300  # Cap global quotidien images doodle Tuteur (Redis counter, anti-abuse + plafond coût)
     )
+
+    # -- Recherche web : ordre des fournisseurs --
+    # True : Brave + synthèse Mistral d'abord (5 $ / 1000 requêtes), puis
+    # Perplexity et l'agent web Mistral (30 $ / 1000) si Brave échoue.
+    # False : ordre historique, Brave en dernier recours.
+    # Sans BRAVE_SEARCH_API_KEY, Brave est simplement sauté.
+    WEB_SEARCH_BRAVE_FIRST: bool = True
+
+    # -- Données publiques uniquement (zéro scraping) --
+    # Règle produit : DeepSight ne scrape pas. Actif, ce mode coupe tout ce qui
+    # extrait des données hors API officielle ou contourne un blocage : replis
+    # YouTube/TikTok (Invidious, Piped, Innertube, yt-dlp, téléchargement audio ou
+    # vidéo), recherches yt-dlp et tikwm, commentaires, storyboards, pages externes,
+    # Google Scholar via Decodo, et le repli par proxy de smart_request. Restent :
+    # Supadata et les API officielles (Mistral, Brave, OpenAlex, Crossref, arXiv,
+    # Tournesol, oEmbed). Toujours actif en production (voir is_public_data_only).
+    PUBLIC_DATA_ONLY: bool = False
 
     # -- Miro (Débat IA v2 — boards générés sur compte org DeepSight) --
     # Cf. docs/superpowers/specs/2026-05-04-debate-ia-v2.md §7.4.
@@ -171,13 +195,16 @@ class _DeepSightSettings(BaseSettings):
     # Active la verification des id_token Apple cote serveur. Le flow client (web
     # via AppleID.auth.js + mobile via expo-apple-authentication) envoie un
     # id_token JWT signe RS256, verifie ici contre les JWKs publics Apple.
-    APPLE_OAUTH_ENABLED: str = "false"
+    # Actif par défaut depuis le 2026-12-01 : l'app iPhone propose Google et
+    # Facebook, et l'App Store (règle 4.8) exige alors Sign in with Apple. Le flux
+    # natif iOS n'a besoin d'aucun secret, seulement du bundle ID ci-dessous.
+    APPLE_OAUTH_ENABLED: str = "true"
     # Service ID (web) — ex: "com.deepsightsynthesis.signin". C'est l'audience
     # attendue par le SDK JS Apple. Apple Developer Console > Certificates > Identifiers > Services IDs.
     APPLE_CLIENT_ID: str = ""
-    # Bundle Identifier iOS — ex: "com.deepsightsynthesis.mobile". Audience de
-    # l'id_token retourne par expo-apple-authentication sur iPhone/iPad.
-    APPLE_BUNDLE_ID: str = ""
+    # Bundle Identifier de l'app iOS : audience de l'id_token retourne par
+    # expo-apple-authentication sur iPhone/iPad (mobile/app.json → ios.bundleIdentifier).
+    APPLE_BUNDLE_ID: str = "com.deepsight.app"
     # Team ID Apple Developer (10 chars) — visible dans le coin haut droit du compte.
     APPLE_TEAM_ID: str = ""
     # Key ID du Sign in with Apple key (10 chars). Apple Developer Console > Keys.
@@ -185,6 +212,15 @@ class _DeepSightSettings(BaseSettings):
     # Cle privee ES256 au format PEM (le `.p8` telecharge une seule fois).
     # Stocke en multi-ligne dans .env via guillemets ou en BASE64 (decode automatique).
     APPLE_PRIVATE_KEY: str = ""
+
+    # -- Facebook Login --
+    # Flow serveur (code OAuth) : /api/auth/facebook/login → Facebook →
+    # /api/auth/facebook/callback. App Meta : developers.facebook.com → app DeepSight.
+    FACEBOOK_OAUTH_ENABLED: str = "false"
+    FACEBOOK_APP_ID: str = ""
+    FACEBOOK_APP_SECRET: str = ""
+    FACEBOOK_REDIRECT_URI: str = ""  # défaut : {APP_URL}/api/auth/facebook/callback
+    FACEBOOK_GRAPH_VERSION: str = "v27.0"
 
     # -- CRON --
     CRON_SECRET: str = ""
@@ -259,6 +295,9 @@ class _DeepSightSettings(BaseSettings):
     BACKUP_CRON_HOUR: int = 3
     BACKUP_CRON_MINUTE: int = 0
     BACKUP_RETENTION_DAYS: int = 30
+    # Sauvegarde intégrée à l'app (pg_dump en RAM par worker). À désactiver
+    # quand l'hôte fait déjà ses propres sauvegardes (VPS : backup.sh à 03:17).
+    APP_BACKUP_ENABLED: bool = True
 
     # -- R2 Thumbnail Storage --
     R2_ACCOUNT_ID: str = ""
@@ -332,7 +371,11 @@ class _DeepSightSettings(BaseSettings):
 
 
 # Instantiate settings (reads .env + env vars)
+# RGPD : les sous-traitants non déclarés sont neutralisés avant ET après la
+# lecture (os.environ, puis valeurs venues du fichier .env). Voir core/subprocessors.py.
+_enforce_subprocessors_on_environ()
 _settings = _DeepSightSettings()
+_enforce_subprocessors_on_settings(_settings)
 
 # =============================================================================
 # BACKWARD-COMPATIBLE MODULE EXPORTS
@@ -398,6 +441,18 @@ def is_private_mode() -> bool:
     return PRIVATE_MODE_LOCKDOWN and _settings.is_production
 
 
+def is_public_data_only() -> bool:
+    """True si DeepSight doit se limiter à Supadata et aux API officielles (zéro scraping).
+
+    Résolution : variable d'env `PUBLIC_DATA_ONLY` (true/1/yes/on) si elle est
+    définie, sinon le réglage `PUBLIC_DATA_ONLY`, et toujours vrai en production.
+    """
+    raw = os.getenv("PUBLIC_DATA_ONLY")
+    if raw is not None and raw.strip():
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    return bool(getattr(_settings, "PUBLIC_DATA_ONLY", False)) or bool(getattr(_settings, "is_production", False))
+
+
 def private_mode_allowed_emails() -> set:
     """Emails autorisés à accéder pendant le mode privé.
 
@@ -423,11 +478,13 @@ MISTRAL_API_KEY = _settings.MISTRAL_API_KEY
 SUPADATA_API_KEY = _settings.SUPADATA_API_KEY
 PERPLEXITY_API_KEY = _settings.PERPLEXITY_API_KEY
 BRAVE_SEARCH_API_KEY = _settings.BRAVE_SEARCH_API_KEY
+WEB_SEARCH_BRAVE_FIRST: bool = _settings.WEB_SEARCH_BRAVE_FIRST
+OPENALEX_API_KEY = _settings.OPENALEX_API_KEY
 OPENAI_API_KEY = _settings.OPENAI_API_KEY
-DEEPSEEK_API_KEY = _settings.DEEPSEEK_API_KEY
 FAL_API_KEY = _settings.FAL_API_KEY
 TOGETHER_API_KEY = _settings.TOGETHER_API_KEY
 MISTRAL_IMAGE_AGENT_ID = _settings.MISTRAL_IMAGE_AGENT_ID
+MISTRAL_ANALYST_AGENT_ID = _settings.MISTRAL_ANALYST_AGENT_ID
 GEMINI_API_KEY = _settings.GEMINI_API_KEY
 TUTOR_DOODLE_DAILY_CAP = _settings.TUTOR_DOODLE_DAILY_CAP
 YOUTUBE_PROXY = _settings.YOUTUBE_PROXY
@@ -462,6 +519,14 @@ def get_together_key() -> Optional[str]:
 def get_mistral_image_agent_id() -> Optional[str]:
     """Get the Mistral Agent ID for DeepSight Art Director (image generation)."""
     return MISTRAL_IMAGE_AGENT_ID or None
+
+
+def get_mistral_analyst_agent_id() -> str | None:
+    """ID de l'agent Mistral « DeepSight Analyst » (web search), s'il est fixé.
+
+    Renseigné → réutilisé tel quel, sans appel à l'API Agents au démarrage.
+    """
+    return MISTRAL_ANALYST_AGENT_ID or None
 
 
 # =============================================================================
@@ -593,6 +658,22 @@ APPLE_OAUTH_CONFIG = {
 }
 
 # =============================================================================
+# FACEBOOK LOGIN
+# =============================================================================
+# Flow serveur uniquement (code OAuth + secret d'app). Actif seulement si les
+# trois valeurs sont renseignées : un ENABLED=true sans clés ne casse rien.
+
+FACEBOOK_OAUTH_CONFIG = {
+    "ENABLED": _settings.FACEBOOK_OAUTH_ENABLED.lower() == "true"
+    and bool(_settings.FACEBOOK_APP_ID)
+    and bool(_settings.FACEBOOK_APP_SECRET),
+    "APP_ID": _settings.FACEBOOK_APP_ID,
+    "APP_SECRET": _settings.FACEBOOK_APP_SECRET,
+    "REDIRECT_URI": _settings.FACEBOOK_REDIRECT_URI or f"{APP_URL}/api/auth/facebook/callback",
+    "GRAPH_VERSION": _settings.FACEBOOK_GRAPH_VERSION or "v27.0",
+}
+
+# =============================================================================
 # JWT
 # =============================================================================
 
@@ -655,6 +736,7 @@ BACKUP_CONFIG = {
     "CRON_HOUR": _settings.BACKUP_CRON_HOUR,
     "CRON_MINUTE": _settings.BACKUP_CRON_MINUTE,
     "RETENTION_DAYS": _settings.BACKUP_RETENTION_DAYS,
+    "ENABLED": _settings.APP_BACKUP_ENABLED,
 }
 
 # =============================================================================
@@ -799,7 +881,7 @@ MISTRAL_MODERATION_MODEL = "mistral-moderation-latest"
 #
 # Stratégie: override Expert-only via duration_router.get_optimal_model(),
 # hors MISTRAL_FALLBACK_ORDER. Si Magistral fail (429/5xx), la chaîne de
-# fallback existante (mistral-large-2512 → medium → small → DeepSeek) prend
+# fallback existante (mistral-large-2512 → medium → small, 100 % Mistral) prend
 # le relais via llm_complete().
 #
 # ROLLOUT: flag par défaut OFF. Activation après validation qualité manuelle
@@ -961,16 +1043,12 @@ def get_brave_key() -> str:
     return BRAVE_SEARCH_API_KEY
 
 
+def get_openalex_key() -> str:
+    return OPENALEX_API_KEY
+
+
 def get_openai_key() -> Optional[str]:
     return OPENAI_API_KEY or None
-
-
-def get_deepseek_key() -> Optional[str]:
-    return DEEPSEEK_API_KEY or None
-
-
-def is_deepseek_available() -> bool:
-    return bool(DEEPSEEK_API_KEY)
 
 
 def is_openai_available() -> bool:
@@ -1009,6 +1087,20 @@ def is_mistral_agent_available() -> bool:
     return bool(MISTRAL_AGENT_ENABLED and MISTRAL_API_KEY)
 
 
+def is_visual_analysis_enabled() -> bool:
+    """Couche visuelle (Supadata Extract, repli vignettes + OCR Mistral) activée sur ce serveur.
+
+    Résolution, lue à chaque appel : variable d'env VISUAL_ANALYSIS_ENABLED si
+    elle est définie (kill switch : `false`), sinon activée en production
+    seulement. Depuis 2026-12-01 la couche ne scrape plus, donc elle peut
+    tourner par défaut sous PUBLIC_DATA_ONLY.
+    """
+    raw = os.getenv("VISUAL_ANALYSIS_ENABLED")
+    if raw is not None and raw.strip():
+        return raw.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(getattr(_settings, "is_production", False))
+
+
 def is_semantic_search_v1_enabled() -> bool:
     """Check if extended semantic search V1 is enabled (gates UI rollout).
 
@@ -1032,6 +1124,22 @@ def get_assemblyai_key() -> Optional[str]:
 
 def get_elevenlabs_key() -> Optional[str]:
     return _settings.ELEVENLABS_API_KEY or None
+
+
+def is_voice_call_available(is_admin: bool = False, email: str | None = None) -> bool:
+    """Appels vocaux ElevenLabs utilisables sur ce serveur.
+
+    Faux sans ELEVENLABS_API_KEY (/voice/session répondrait 503), ou quand le
+    kill switch VOICE_CALL_DISABLED est actif — sauf pour un admin, que
+    /voice/session laisse appeler. Admin au même sens que /voice/session :
+    flag is_admin ou email == ADMIN_EMAIL. Le plan n'entre pas en compte : les
+    quotas restent vérifiés à l'ouverture de chaque session.
+    """
+    if not get_elevenlabs_key():
+        return False
+    admin_email = (ADMIN_CONFIG.get("ADMIN_EMAIL") or "").lower()
+    effective_admin = is_admin or (bool(email) and email.lower() == admin_email)
+    return effective_admin or not VOICE_CALL_DISABLED
 
 
 # =============================================================================
@@ -1147,9 +1255,15 @@ if __name__ != "__main__":
     logger.info(f"  Railway: {IS_RAILWAY}")
     logger.info(f"  Stripe: {STRIPE_CONFIG['ENABLED']} (test_mode={STRIPE_CONFIG['TEST_MODE']})")
     logger.info(f"  Google OAuth: {GOOGLE_OAUTH_CONFIG['ENABLED']}")
+    logger.info(f"  Facebook Login: {FACEBOOK_OAUTH_CONFIG['ENABLED']}")
     logger.info(f"  Email: {EMAIL_CONFIG['ENABLED']}")
     logger.info(f"  Mistral: {'yes' if MISTRAL_API_KEY else 'no'}")
-    logger.info(f"  Web Search (Brave+Mistral): {'yes' if is_web_search_available() else 'no'}")
+    logger.info(
+        f"  Web Search (Brave+Mistral): {'yes' if is_web_search_available() else 'no'}"
+        f" (Brave first: {'yes' if WEB_SEARCH_BRAVE_FIRST else 'no'})"
+    )
+    logger.info(f"  OpenAlex key: {'yes' if OPENALEX_API_KEY else 'no'}")
+    logger.info(f"  Public data only (no scraping): {'yes' if is_public_data_only() else 'no'}")
     logger.info(f"  Supadata: {'yes' if SUPADATA_API_KEY else 'no'}")
     logger.info(f"  YouTube Proxy: {'yes' if YOUTUBE_PROXY else 'no (direct)'}")
     logger.info(

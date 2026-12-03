@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useRef } from "react";
+import React, { useState, useCallback, useRef, useEffect } from "react";
 import {
   View,
   Text,
@@ -9,6 +9,7 @@ import {
   Platform,
   Pressable,
   Alert,
+  Linking,
   TextInput,
 } from "react-native";
 import { useRouter } from "expo-router";
@@ -16,12 +17,15 @@ import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { SocialAuthButtons } from "@/components/auth/SocialAuthButtons";
 import { useTheme } from "@/contexts/ThemeContext";
+import { useAuth } from "@/contexts/AuthContext";
 import { authApi, ApiError } from "@/services/api";
 import { sp, borderRadius } from "@/theme/spacing";
 import { fontFamily, fontSize, textStyles } from "@/theme/typography";
 import { palette } from "@/theme/colors";
 import { DoodleBackground } from "@/components/ui/DoodleBackground";
+import { LEGAL_LINKS } from "@/constants/legal";
 
 interface FormErrors {
   username?: string;
@@ -34,6 +38,13 @@ interface FormErrors {
 export default function RegisterScreen() {
   const router = useRouter();
   const { colors } = useTheme();
+  const { pendingMfaToken } = useAuth();
+
+  // Connexion Google/Facebook/Apple d'un compte avec double authentification :
+  // la saisie du code se fait sur l'écran de connexion.
+  useEffect(() => {
+    if (pendingMfaToken) router.replace("/(auth)/login");
+  }, [pendingMfaToken, router]);
 
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
@@ -223,8 +234,22 @@ export default function RegisterScreen() {
               </View>
               <Text style={[styles.cguText, { color: colors.textSecondary }]}>
                 J'accepte les{" "}
-                <Text style={{ color: palette.indigo }}>
+                <Text
+                  style={{ color: palette.indigo }}
+                  onPress={() => void Linking.openURL(LEGAL_LINKS.terms)}
+                  accessibilityRole="link"
+                  testID="register-terms-link"
+                >
                   conditions générales d'utilisation
+                </Text>{" "}
+                et j'ai lu la{" "}
+                <Text
+                  style={{ color: palette.indigo }}
+                  onPress={() => void Linking.openURL(LEGAL_LINKS.privacy)}
+                  accessibilityRole="link"
+                  testID="register-privacy-link"
+                >
+                  politique de confidentialité
                 </Text>
               </Text>
             </Pressable>
@@ -245,6 +270,9 @@ export default function RegisterScreen() {
               onPress={handleRegister}
               style={styles.registerButton}
             />
+
+            {/* Inscription en un geste avec Apple / Google / Facebook */}
+            <SocialAuthButtons disabled={loading} showTermsNotice />
           </View>
 
           {/* Login link */}

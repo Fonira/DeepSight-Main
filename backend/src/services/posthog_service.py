@@ -24,7 +24,7 @@
 ║  • analysis_started   (frontend uniquement, mais loggable server-side aussi)       ║
 ║                                                                                    ║
 ║  VOCABULAIRE SSOT (`acquisition_channel` / `signup_source`)                        ║
-║  • product_hunt | twitter | reddit | linkedin | indiehackers |                     ║
+║  • product_hunt | twitter | linkedin | indiehackers |                              ║
 ║    hackernews | karim_inmail | mobile_deeplink | direct                            ║
 ║                                                                                    ║
 ║  BENEFITS                                                                          ║

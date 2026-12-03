@@ -1,6 +1,6 @@
 /**
  * Tests for ConversationHeader.
- * Verifies callbacks + haptics on settings/close + title rendering.
+ * Verifies callbacks + haptics on close + title rendering (no voice controls).
  */
 import React from "react";
 import { render, fireEvent } from "@testing-library/react-native";
@@ -15,18 +15,6 @@ jest.mock("../../../src/contexts/ThemeContext", () => {
       setTheme: jest.fn(),
       toggleTheme: jest.fn(),
     }),
-  };
-});
-
-jest.mock("../../../src/components/voice/VoiceQuotaBadge", () => {
-  const React = require("react");
-  const { View } = require("react-native");
-  return {
-    VoiceQuotaBadge: ({ minutesRemaining }: { minutesRemaining: number }) =>
-      React.createElement(View, {
-        testID: "voice-quota-badge",
-        accessibilityLabel: `${minutesRemaining} minutes`,
-      }),
   };
 });
 
@@ -49,9 +37,6 @@ const baseProps = {
   videoTitle: "Comment programmer en TypeScript",
   channelName: "Tech Channel",
   platform: "youtube" as const,
-  remainingMinutes: 12,
-  onOpenSettings: jest.fn(),
-  onOpenAddon: jest.fn(),
   onClose: jest.fn(),
 };
 
@@ -78,21 +63,12 @@ describe("ConversationHeader", () => {
     expect(getByText("TikTok")).toBeTruthy();
   });
 
-  it("renders Live badge for live platform", () => {
-    const { getByText } = render(
-      <ConversationHeader {...baseProps} platform="live" />,
+  it("has no voice minutes nor voice settings any more", () => {
+    const { queryByTestId, queryByLabelText } = render(
+      <ConversationHeader {...baseProps} />,
     );
-    expect(getByText("Live")).toBeTruthy();
-  });
-
-  it("fires haptics.light + onOpenSettings on settings tap", () => {
-    const onOpenSettings = jest.fn();
-    const { getByTestId } = render(
-      <ConversationHeader {...baseProps} onOpenSettings={onOpenSettings} />,
-    );
-    fireEvent.press(getByTestId("header-settings"));
-    expect(haptics.light).toHaveBeenCalled();
-    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(queryByTestId("header-settings")).toBeNull();
+    expect(queryByLabelText("Paramètres vocaux")).toBeNull();
   });
 
   it("fires haptics.light + onClose on close tap", () => {
@@ -103,12 +79,5 @@ describe("ConversationHeader", () => {
     fireEvent.press(getByTestId("header-close"));
     expect(haptics.light).toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("renders VoiceQuotaBadge with remainingMinutes", () => {
-    const { getByLabelText } = render(
-      <ConversationHeader {...baseProps} remainingMinutes={42} />,
-    );
-    expect(getByLabelText("42 minutes")).toBeTruthy();
   });
 });

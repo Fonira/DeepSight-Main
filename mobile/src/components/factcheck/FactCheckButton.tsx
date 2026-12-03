@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -24,6 +24,8 @@ interface FactCheckResult {
 interface FactCheckButtonProps {
   summaryId: string;
   disabled?: boolean;
+  /** Option choisie au lancement : résultats préparés sans ouvrir la fenêtre. */
+  prefetch?: boolean;
 }
 
 const mapRiskToStatus = (riskLevel: string): FactCheckResult["status"] => {
@@ -42,19 +44,38 @@ const mapRiskToStatus = (riskLevel: string): FactCheckResult["status"] => {
 export const FactCheckButton: React.FC<FactCheckButtonProps> = ({
   summaryId,
   disabled = false,
+  prefetch = false,
 }) => {
   const { colors } = useTheme();
   const [isLoading, setIsLoading] = useState(false);
   const [showModal, setShowModal] = useState(false);
   const [results, setResults] = useState<FactCheckResult[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // Résultats préparés (option du lancement) : le bouton les ouvre aussitôt.
+  const [ready, setReady] = useState(false);
+  const openWhenDone = useRef(true);
+  const openIfAsked = () => {
+    if (openWhenDone.current) setShowModal(true);
+  };
 
   const handleFactCheck = async () => {
-    if (isLoading || disabled) return;
+    if (disabled) return;
+    if (ready) {
+      setShowModal(true);
+      return;
+    }
+    if (isLoading) {
+      openWhenDone.current = true;
+      return;
+    }
+    void runFactCheck(true);
+  };
 
+  const runFactCheck = async (open: boolean) => {
+    openWhenDone.current = open;
     setIsLoading(true);
     setError(null);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    if (open) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
     try {
       const response = await videoApi.factCheck(summaryId);
@@ -68,7 +89,8 @@ export const FactCheckButton: React.FC<FactCheckButtonProps> = ({
               response.freshness?.description || "Données non disponibles",
           },
         ]);
-        setShowModal(true);
+        setReady(true);
+        openIfAsked();
         return;
       }
       const claims: FactCheckResult[] = [
@@ -92,14 +114,23 @@ export const FactCheckButton: React.FC<FactCheckButtonProps> = ({
         });
       }
       setResults(claims);
-      setShowModal(true);
+      setReady(true);
+      openIfAsked();
     } catch (err: any) {
       setError(err.message || "Impossible de vérifier les faits");
-      setShowModal(true);
+      openIfAsked();
     } finally {
       setIsLoading(false);
     }
   };
+
+  const prefetched = useRef(false);
+  useEffect(() => {
+    if (!prefetch || disabled || prefetched.current) return;
+    prefetched.current = true;
+    void runFactCheck(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefetch, disabled]);
 
   const getStatusIcon = (status: FactCheckResult["status"]) => {
     switch (status) {
@@ -139,7 +170,7 @@ export const FactCheckButton: React.FC<FactCheckButtonProps> = ({
           disabled && styles.buttonDisabled,
         ]}
         onPress={handleFactCheck}
-        disabled={disabled || isLoading}
+        disabled={disabled}
       >
         <View
           style={[
@@ -162,7 +193,9 @@ export const FactCheckButton: React.FC<FactCheckButtonProps> = ({
             Vérifier les faits
           </Text>
           <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-            Analyse de fiabilité des informations
+            {ready
+              ? "Résultats prêts — touche pour les voir"
+              : "Analyse de fiabilité des informations"}
           </Text>
         </View>
         <Ionicons

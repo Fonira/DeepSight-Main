@@ -7,7 +7,7 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 import jwt  # PyJWT (Wave 1 Step 5 migration from python-jose, CVE-2024-33664/33663)
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional
@@ -30,6 +30,7 @@ from .schemas import (
     GoogleCallbackRequest,
     GoogleMobileTokenRequest,
     AppleMobileTokenRequest,
+    OAuthExchangeRequest,
     DeleteAccountRequest,
     UserResponse,
     TokenResponse,
@@ -70,8 +71,96 @@ from .service import (
 from services.audit_log import log_audit
 from .dependencies import get_current_user, get_current_token_payload, enforce_private_mode, is_private_mode_allowed
 from .email import send_verification_email, send_password_reset_email, send_welcome_email
+from .facebook import (
+    exchange_facebook_code,
+    facebook_auth_url,
+    get_facebook_user,
+    is_facebook_login_enabled,
+    login_or_register_facebook_user,
+)
+from .oauth_state import attach_state_cookie, clear_state_cookie, new_state, state_matches
+from .mobile_oauth import (
+    attach_mobile_cookie,
+    clear_mobile_cookie,
+    consume_login_code,
+    create_login_code,
+    is_valid_code_challenge,
+    mobile_code_challenge,
+    mobile_redirect_url,
+)
+from . import two_factor
 
 router = APIRouter()
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 🔐 ÉMISSION DES JETONS — mode privé + double authentification
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+def _session_tokens(user, session_token: str) -> TokenResponse:
+    """Jetons de session après un premier facteur réussi.
+
+    Mode privé appliqué ici aussi (défense en profondeur) ; si le compte a la
+    2FA, lève la 403 `mfa_required` au lieu de rendre des jetons.
+    """
+    enforce_private_mode(user)
+    if two_factor.is_enabled(user):
+        raise two_factor.challenge(user.id)
+    return TokenResponse(
+        access_token=create_access_token(user.id, user.is_admin, session_token),
+        refresh_token=create_refresh_token(user.id, session_token),
+        user=UserResponse.model_validate(user),
+    )
+
+
+async def _private_mode_refuses_sign_in(
+    session: AsyncSession,
+    *,
+    email: Optional[str],
+    provider_column=None,
+    provider_value: Optional[str] = None,
+) -> bool:
+    """Mode privé : True si cette connexion sociale doit être refusée AVANT toute écriture.
+
+    Compte existant → seulement s'il est autorisé (admin / allowlist).
+    Compte inexistant → création permise seulement pour une adresse de
+    l'allowlist, vérifiée par le fournisseur.
+    """
+    if not _core_config.is_private_mode():
+        return False
+
+    from sqlalchemy import or_, select
+
+    from db.database import User
+
+    normalized = (email or "").strip().lower() or None
+    conditions = []
+    if normalized:
+        conditions.append(User.email == normalized)
+    if provider_column is not None and provider_value:
+        conditions.append(provider_column == provider_value)
+
+    existing = None
+    if conditions:
+        result = await session.execute(select(User).where(or_(*conditions)).order_by(User.id))
+        existing = result.scalars().first()
+    if existing is not None:
+        return not is_private_mode_allowed(existing)
+    return not (normalized and normalized in _core_config.private_mode_allowed_emails())
+
+
+def _google_id_column():
+    from db.database import User
+
+    return User.google_id
+
+
+@router.get("/access")
+async def access_mode() -> dict:
+    """État d'accès public (sans donnée) : les applis affichent « accès privé »."""
+    private = _core_config.is_private_mode()
+    return {"private_mode": private, "registration_open": not private}
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -135,7 +224,18 @@ async def login(data: UserLogin, session: AsyncSession = Depends(get_session)):
     Connexion d'un utilisateur.
     Retourne les tokens JWT si succès.
     🆕 Crée une session unique (déconnecte les autres appareils).
+    🛡️ Après 10 échecs en 15 min sur un même compte (toutes IP), 429.
     """
+    from auth import login_throttle
+
+    locked_for = await login_throttle.seconds_locked(data.email)
+    if locked_for:
+        raise HTTPException(
+            status_code=429,
+            detail=login_throttle.LOCKED_MESSAGE,
+            headers={"Retry-After": str(locked_for)},
+        )
+
     success, user, message, session_token = await authenticate_user(session, email=data.email, password=data.password)
 
     if not success:
@@ -143,16 +243,13 @@ async def login(data: UserLogin, session: AsyncSession = Depends(get_session)):
             raise HTTPException(
                 status_code=403, detail="EMAIL_NOT_VERIFIED", headers={"X-Email": user.email if user else ""}
             )
+        await login_throttle.record_failure(data.email)
         raise HTTPException(status_code=401, detail=message)
 
-    # 🔒 Mode privé — seul l'admin peut obtenir des tokens.
-    enforce_private_mode(user)
+    await login_throttle.reset(data.email)
 
-    # Générer les tokens avec session_token intégré
-    access_token = create_access_token(user.id, user.is_admin, session_token)
-    refresh_token = create_refresh_token(user.id, session_token)
-
-    return TokenResponse(access_token=access_token, refresh_token=refresh_token, user=UserResponse.model_validate(user))
+    # 🔒 Mode privé (seul l'admin obtient des jetons) + 2FA si activée.
+    return _session_tokens(user, session_token)
 
 
 @router.post("/refresh", response_model=TokenResponse)
@@ -180,17 +277,16 @@ async def refresh_token(data: RefreshTokenRequest, session: AsyncSession = Depen
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
 
-    # Multi-device : on ne rotate plus le session_token à chaque refresh.
-    # On réutilise celui du JWT (ou récupère/crée idempotent côté DB s'il
-    # manque). Une révocation explicite (logout → DB NULL) reste détectée
-    # via validate_session_token (qui rejette uniquement si DB NULL).
-    if old_session_token:
-        is_valid = await validate_session_token(session, user_id, old_session_token)
-        if not is_valid:
-            raise HTTPException(status_code=401, detail="SESSION_EXPIRED", headers={"X-Session-Invalid": "true"})
-        kept_session_token = old_session_token
-    else:
-        kept_session_token = await create_user_session(session, user_id)
+    # Multi-device : tous les appareils partagent le session_token du compte
+    # (create_user_session le réutilise). Un refresh token doit porter la
+    # session en cours : après une déconnexion, une réinitialisation du mot de
+    # passe ou l'activation de la 2FA, les anciens jetons ne valent plus rien.
+    if not old_session_token or not await validate_session_token(session, user_id, old_session_token):
+        raise HTTPException(status_code=401, detail="SESSION_EXPIRED", headers={"X-Session-Invalid": "true"})
+    kept_session_token = old_session_token
+
+    # 🔒 Mode privé — pas de nouveaux jetons pour un compte non autorisé.
+    enforce_private_mode(user)
 
     access_token = create_access_token(user.id, user.is_admin, kept_session_token)
     new_refresh_token = create_refresh_token(user.id, kept_session_token)
@@ -212,6 +308,18 @@ async def logout(current_user=Depends(get_current_user), session: AsyncSession =
     return MessageResponse(success=True, message="✅ Déconnecté")
 
 
+_DELETE_CONFIRMATION_WORDS = frozenset({"SUPPRIMER", "DELETE"})
+
+
+def _linked_auth_providers(user) -> list[str]:
+    """Fournisseurs de connexion reliés au compte (google, apple, facebook)."""
+    return [
+        name
+        for name, attribute in (("google", "google_id"), ("apple", "apple_sub"), ("facebook", "facebook_id"))
+        if isinstance(getattr(user, attribute, None), str) and getattr(user, attribute)
+    ]
+
+
 # TODO Wave 1 Step 3 : add Depends(require_recent_reauth("delete")) when frontend wires the X-Reauth-Token header
 @router.delete("/account", response_model=MessageResponse)
 async def delete_account(
@@ -220,71 +328,41 @@ async def delete_account(
     """
     Supprime le compte de l'utilisateur connecté.
     Requiert le mot de passe pour les comptes email.
-    Les comptes Google peuvent être supprimés sans mot de passe.
+    Les comptes reliés à Google, Apple ou Facebook n'ont pas de mot de passe
+    choisi (un aléatoire est posé à la création) : ils confirment en tapant
+    SUPPRIMER (ou DELETE), ou avec leur mot de passe s'ils en ont défini un.
 
-    RGPD Article 17 — suppression sans délai indu :
-    1. Purge des fichiers user-specific R2 (audio summaries TTS) avant cascade
-    2. Cascade DELETE PG (summaries, chat_messages, quotas, sessions, etc.)
-    3. Les backups S3 expirent à J+30 (BACKUP_RETENTION_DAYS).
+    RGPD Article 17 — suppression sans délai indu : voir auth/account_deletion.py
+    (fichiers R2, session, journal d'audit, statistiques, cascade en base ;
+    les sauvegardes expirent à J+30).
     """
-    import logging
-    from sqlalchemy import select
-    from db.database import verify_password, Summary
+    from db.database import verify_password
+    from .account_deletion import delete_user_account
 
-    _logger = logging.getLogger(__name__)
+    linked_providers = _linked_auth_providers(current_user)
+    confirmed_by_word = (data.confirmation or "").strip().upper() in _DELETE_CONFIRMATION_WORDS
 
     # Vérifier le mot de passe pour les comptes avec mot de passe
-    if current_user.password_hash:
-        if not data.password:
-            raise HTTPException(status_code=400, detail="Mot de passe requis")
+    if data.password and current_user.password_hash:
         if not verify_password(data.password, current_user.password_hash):
             raise HTTPException(status_code=401, detail="Mot de passe incorrect")
+    elif current_user.password_hash and not (linked_providers and confirmed_by_word):
+        if linked_providers:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "confirmation_required",
+                    "message": "Tapez SUPPRIMER pour confirmer la suppression du compte.",
+                },
+            )
+        raise HTTPException(status_code=400, detail="Mot de passe requis")
 
-    user_id = current_user.id
-
-    # Purge des fichiers user-specific R2 AVANT cascade DELETE PG.
-    # Best-effort: si R2 est indisponible on continue (Article 17 prioritaire).
-    try:
-        from storage.r2 import delete_objects_by_prefix
-        from tts.audio_summary import R2_AUDIO_PREFIX
-
-        summary_ids_result = await session.scalars(select(Summary.id).where(Summary.user_id == user_id))
-        summary_ids = list(summary_ids_result.all())
-
-        objects_deleted = 0
-        for sid in summary_ids:
-            objects_deleted += await delete_objects_by_prefix(f"{R2_AUDIO_PREFIX}/{sid}/")
-
-        _logger.info(
-            "R2 purge during account deletion: user_id=%s summaries=%d objects_deleted=%d",
-            user_id,
-            len(summary_ids),
-            objects_deleted,
-        )
-    except Exception as exc:
-        _logger.error(
-            "R2 purge failed during account deletion (proceeding with PG cascade): user_id=%s error=%s",
-            user_id,
-            exc,
-        )
-
-    # Invalider la session avant suppression
-    await invalidate_user_session(session, current_user.id)
-
-    # Audit log RGPD AVANT delete — capture user_id avant cascade SET NULL.
-    await log_audit(
+    await delete_user_account(
         session,
-        action="account.deleted",
-        user_id=current_user.id,
-        details={
-            "plan": current_user.plan,
-            "auth_method": "google" if current_user.google_id else "email",
-        },
+        current_user,
+        reason="user_request",
+        auth_method="+".join(linked_providers) or "email",
     )
-
-    # Supprimer l'utilisateur (cascade delete automatique)
-    await session.delete(current_user)
-    await session.commit()
 
     return MessageResponse(success=True, message="✅ Compte supprimé définitivement")
 
@@ -313,6 +391,9 @@ async def verify_email_endpoint(data: VerifyEmailRequest, session: AsyncSession 
     if not user:
         raise HTTPException(status_code=404, detail="Utilisateur non trouvé")
 
+    # 🔒 Mode privé : aucun jeton (ni e-mail de bienvenue) pour un compte non autorisé.
+    enforce_private_mode(user)
+
     # 📧 Send welcome email after successful verification
     if EMAIL_CONFIG.get("ENABLED"):
         try:
@@ -322,8 +403,8 @@ async def verify_email_endpoint(data: VerifyEmailRequest, session: AsyncSession 
 
     # 🚀 Launch J0 — fire `signup_completed` server-side (fiable même si user
     # ferme l'onglet entre register et verify). PostHog cohort "Launch J0
-    # signups" filtre sur `signup_source` ∈ {product_hunt, twitter, reddit,
-    # linkedin, indiehackers, hackernews, karim_inmail, mobile_deeplink}.
+    # signups" filtre sur `signup_source` ∈ {product_hunt, twitter, linkedin,
+    # indiehackers, hackernews, karim_inmail, mobile_deeplink}.
     try:
         prefs = user.preferences or {}
         time_to_verify_seconds: Optional[float] = None
@@ -354,10 +435,7 @@ async def verify_email_endpoint(data: VerifyEmailRequest, session: AsyncSession 
     # 🆕 Créer une session unique
     session_token = await create_user_session(session, user.id)
 
-    access_token = create_access_token(user.id, user.is_admin, session_token)
-    refresh_token = create_refresh_token(user.id, session_token)
-
-    return TokenResponse(access_token=access_token, refresh_token=refresh_token, user=UserResponse.model_validate(user))
+    return _session_tokens(user, session_token)
 
 
 @router.post("/resend-verification", response_model=MessageResponse)
@@ -384,9 +462,22 @@ async def resend_verification_endpoint(data: ResendVerificationRequest, session:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+async def _password_reset_allowed(session: AsyncSession, email: str) -> bool:
+    from .service import get_user_by_email
+
+    target = await get_user_by_email(session, (email or "").strip().lower())
+    return target is not None and is_private_mode_allowed(target)
+
+
 @router.post("/forgot-password", response_model=MessageResponse)
 async def forgot_password_endpoint(data: ForgotPasswordRequest, session: AsyncSession = Depends(get_session)):
     """Initie la réinitialisation du mot de passe"""
+    generic = MessageResponse(success=True, message="✅ Si cet email existe, un lien de réinitialisation a été envoyé")
+
+    # 🔒 Mode privé : seuls les comptes autorisés reçoivent un code (même réponse sinon).
+    if _core_config.is_private_mode() and not await _password_reset_allowed(session, data.email):
+        return generic
+
     success, message, code = await initiate_password_reset(session, data.email)
 
     # Envoyer l'email si on a un code
@@ -399,7 +490,11 @@ async def forgot_password_endpoint(data: ForgotPasswordRequest, session: AsyncSe
 
 @router.post("/reset-password", response_model=MessageResponse)
 async def reset_password_endpoint(data: ResetPasswordRequest, session: AsyncSession = Depends(get_session)):
-    """Réinitialise le mot de passe avec le code"""
+    """Réinitialise le mot de passe avec le code (ferme toutes les sessions du compte)."""
+    # 🔒 Mode privé : un compte non autorisé ne peut pas changer son mot de passe.
+    if _core_config.is_private_mode() and not await _password_reset_allowed(session, data.email):
+        raise HTTPException(status_code=400, detail="❌ Code invalide")
+
     success, message = await reset_password(session, data.email, data.code, data.new_password)
 
     if not success:
@@ -570,29 +665,104 @@ async def update_preferences(
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-@router.get("/google/login")
-async def google_login(redirect: bool = Query(default=False)):
-    """Retourne l'URL d'authentification Google ou redirige directement"""
-    if not GOOGLE_OAUTH_CONFIG.get("ENABLED"):
-        if redirect:
-            return RedirectResponse(url=f"{FRONTEND_URL}/login?error=oauth_disabled")
-        raise HTTPException(status_code=400, detail="Google OAuth non activé")
+def _oauth_redirect(url: str, provider: str) -> RedirectResponse:
+    """Redirection de fin de flux OAuth : les cookies du flux ne servent qu'une fois."""
+    response = RedirectResponse(url=url, status_code=302)
+    clear_state_cookie(response, provider)
+    clear_mobile_cookie(response, provider)
+    return response
 
-    auth_url = get_google_auth_url()
+
+def _oauth_error(code: str, provider: str, mobile_challenge: Optional[str] = None) -> RedirectResponse:
+    # `code` vient toujours d'une liste fixe : jamais d'un paramètre reçu.
+    if mobile_challenge:
+        return _oauth_redirect(mobile_redirect_url(error=code), provider)
+    return _oauth_redirect(f"{FRONTEND_URL}/login?error={code}", provider)
+
+
+def _oauth_success(user, session_token: Optional[str], provider: str, mobile_challenge: Optional[str]):
+    """Fin de flux réussie : jetons pour le site, code à usage unique pour l'app.
+
+    Compte avec 2FA : l'app reçoit quand même son code (POST /oauth/exchange
+    rend alors le défi mfa_required) ; le site est renvoyé sur
+    /login?mfa_token=… pour saisir le code.
+    """
+    if mobile_challenge:
+        login_code = create_login_code(
+            user_id=user.id,
+            session_token=session_token,
+            code_challenge=mobile_challenge,
+            provider=provider,
+        )
+        return _oauth_redirect(mobile_redirect_url(login_code=login_code), provider)
+
+    if two_factor.is_enabled(user):
+        mfa_token = two_factor.create_mfa_token(user.id)
+        return _oauth_redirect(f"{FRONTEND_URL}/login?mfa_token={mfa_token}", provider)
+
+    access_token = create_access_token(user.id, user.is_admin, session_token)
+    refresh_token = create_refresh_token(user.id, session_token)
+    # Jetons masqués dans les logs Caddy (voir deploy/vps/caddy/Caddyfile)
+    return _oauth_redirect(
+        f"{FRONTEND_URL}/auth/callback?access_token={access_token}&refresh_token={refresh_token}", provider
+    )
+
+
+def _oauth_start_error(code: str, mobile: bool, redirect: bool, status: int, detail: str):
+    """Échec au départ du flux : retour vers l'app, vers le site, ou erreur JSON."""
+    if redirect:
+        url = mobile_redirect_url(error=code) if mobile else f"{FRONTEND_URL}/login?error={code}"
+        return RedirectResponse(url=url)
+    raise HTTPException(status_code=status, detail=detail)
+
+
+def _oauth_start(provider: str, auth_url: str, state: str, redirect: bool, mobile_challenge: Optional[str]):
+    """Redirige vers le fournisseur et dépose les cookies propres à ce navigateur."""
+    if redirect:
+        response = RedirectResponse(url=auth_url, status_code=302)
+    else:
+        response = JSONResponse(AuthUrlResponse(auth_url=auth_url).model_dump())
+    attach_state_cookie(response, provider, state)
+    if mobile_challenge:
+        attach_mobile_cookie(response, provider, mobile_challenge)
+    else:
+        # Une connexion web lancée après une connexion mobile abandonnée dans le
+        # même navigateur (Safari partage ses cookies avec l'app) reste web.
+        clear_mobile_cookie(response, provider)
+    return response
+
+
+@router.get("/google/login")
+async def google_login(
+    redirect: bool = Query(default=False),
+    client: Optional[str] = Query(default=None, pattern="^(web|mobile)$"),
+    code_challenge: Optional[str] = Query(default=None, max_length=128),
+):
+    """Retourne l'URL d'authentification Google ou redirige directement.
+
+    Le state envoyé à Google est aussi déposé dans un cookie (voir
+    auth/oauth_state.py) : le web passe par ?redirect=true. L'app mobile
+    ajoute client=mobile et son challenge PKCE (voir auth/mobile_oauth.py).
+    """
+    mobile = client == "mobile"
+    if mobile and not is_valid_code_challenge(code_challenge):
+        return _oauth_start_error("invalid_request", True, redirect, 400, "code_challenge PKCE (S256) requis")
+
+    if not GOOGLE_OAUTH_CONFIG.get("ENABLED"):
+        return _oauth_start_error("oauth_disabled", mobile, redirect, 400, "Google OAuth non activé")
+
+    state = new_state()
+    auth_url = get_google_auth_url(state)
 
     if not auth_url:
-        if redirect:
-            return RedirectResponse(url=f"{FRONTEND_URL}/login?error=oauth_config")
-        raise HTTPException(status_code=500, detail="Erreur configuration OAuth")
+        return _oauth_start_error("oauth_config", mobile, redirect, 500, "Erreur configuration OAuth")
 
-    if redirect:
-        return RedirectResponse(url=auth_url, status_code=302)
-
-    return AuthUrlResponse(auth_url=auth_url)
+    return _oauth_start("google", auth_url, state, redirect, code_challenge if mobile else None)
 
 
 @router.get("/google/callback")
 async def google_callback(
+    request: Request,
     code: Optional[str] = None,
     state: Optional[str] = None,
     error: Optional[str] = None,
@@ -600,27 +770,46 @@ async def google_callback(
 ):
     """
     Callback Google OAuth.
-    Redirige vers le frontend avec les tokens.
+    Redirige vers le frontend avec les tokens, ou vers l'app avec un code à usage unique.
     🆕 Crée une session unique.
     """
-    # Gestion des erreurs Google
+    mobile = mobile_code_challenge(request, "google")
+
+    # Gestion des erreurs Google (annulation par l'utilisateur, etc.)
     if error:
-        return RedirectResponse(url=f"{FRONTEND_URL}/login?error={error}", status_code=302)
+        return _oauth_error("access_denied" if error == "access_denied" else "auth_failed", "google", mobile)
+
+    # 🔒 Le retour doit venir du navigateur qui a lancé la connexion (anti login CSRF)
+    if not state_matches(request, "google", state):
+        return _oauth_error("invalid_state", "google", mobile)
 
     if not code:
-        return RedirectResponse(url=f"{FRONTEND_URL}/login?error=no_code", status_code=302)
+        return _oauth_error("no_code", "google", mobile)
 
     # Échanger le code contre un token
     token_data = await exchange_google_code(code)
 
     if not token_data or "access_token" not in token_data:
-        return RedirectResponse(url=f"{FRONTEND_URL}/login?error=token_exchange_failed", status_code=302)
+        return _oauth_error("token_exchange_failed", "google", mobile)
 
     # Récupérer les infos utilisateur
     google_user = await get_google_user_info(token_data["access_token"])
 
     if not google_user:
-        return RedirectResponse(url=f"{FRONTEND_URL}/login?error=userinfo_failed", status_code=302)
+        return _oauth_error("userinfo_failed", "google", mobile)
+
+    # Une adresse Google non vérifiée ne doit jamais se rattacher à un compte existant.
+    if google_user.get("verified_email") is False:
+        return _oauth_error("auth_failed", "google", mobile)
+
+    # 🔒 Mode privé — refus AVANT toute écriture (ni création, ni rattachement).
+    if await _private_mode_refuses_sign_in(
+        session,
+        email=google_user.get("email"),
+        provider_column=_google_id_column(),
+        provider_value=google_user.get("id"),
+    ):
+        return _oauth_error("private_mode", "google", mobile)
 
     # Créer ou connecter l'utilisateur (avec session unique)
     try:
@@ -629,32 +818,32 @@ async def google_callback(
         import logging
 
         logging.getLogger(__name__).error(f"Google OAuth DB error: {e}")
-        return RedirectResponse(url=f"{FRONTEND_URL}/login?error=database_error", status_code=302)
+        return _oauth_error("database_error", "google", mobile)
 
     if not success or not user:
-        return RedirectResponse(url=f"{FRONTEND_URL}/login?error=auth_failed", status_code=302)
+        return _oauth_error("auth_failed", "google", mobile)
 
     # 🔒 Mode privé — seul l'admin/allowlist peut se connecter (redirection, pas de token).
     if _core_config.is_private_mode() and not is_private_mode_allowed(user):
-        return RedirectResponse(url=f"{FRONTEND_URL}/login?error=private_mode", status_code=302)
+        return _oauth_error("private_mode", "google", mobile)
 
-    # Générer les tokens JWT avec session_token
-    access_token = create_access_token(user.id, user.is_admin, session_token)
-    refresh_token = create_refresh_token(user.id, session_token)
-
-    # Rediriger vers le frontend avec les tokens
-    return RedirectResponse(
-        url=f"{FRONTEND_URL}/auth/callback?access_token={access_token}&refresh_token={refresh_token}", status_code=302
-    )
+    # Jetons (site), code à usage unique (app), ou étape 2FA
+    return _oauth_success(user, session_token, "google", mobile)
 
 
 @router.post("/google/callback", response_model=TokenResponse)
-async def google_callback_post(data: GoogleCallbackRequest, session: AsyncSession = Depends(get_session)):
+async def google_callback_post(
+    request: Request, data: GoogleCallbackRequest, session: AsyncSession = Depends(get_session)
+):
     """
     Callback Google OAuth (POST alternative).
     Pour les SPAs qui préfèrent gérer le callback côté client.
     🆕 Crée une session unique.
     """
+    # 🔒 Même contrôle que le callback GET : le state doit être celui de ce navigateur.
+    if not state_matches(request, "google", data.state):
+        raise HTTPException(status_code=400, detail="Invalid OAuth state")
+
     # Échanger le code
     token_data = await exchange_google_code(data.code)
 
@@ -666,6 +855,18 @@ async def google_callback_post(data: GoogleCallbackRequest, session: AsyncSessio
 
     if not google_user:
         raise HTTPException(status_code=400, detail="Could not get user info")
+
+    if google_user.get("verified_email") is False:
+        raise HTTPException(status_code=401, detail="Google email not verified")
+
+    # 🔒 Mode privé — refus AVANT toute écriture (ni création, ni rattachement).
+    if await _private_mode_refuses_sign_in(
+        session,
+        email=google_user.get("email"),
+        provider_column=_google_id_column(),
+        provider_value=google_user.get("id"),
+    ):
+        enforce_private_mode(None)
 
     # Créer ou connecter (avec session unique)
     try:
@@ -679,14 +880,8 @@ async def google_callback_post(data: GoogleCallbackRequest, session: AsyncSessio
     if not success or not user:
         raise HTTPException(status_code=400, detail=message)
 
-    # 🔒 Mode privé — seul l'admin peut obtenir des tokens.
-    enforce_private_mode(user)
-
-    # Tokens JWT avec session_token
-    access_token = create_access_token(user.id, user.is_admin, session_token)
-    refresh_token = create_refresh_token(user.id, session_token)
-
-    return TokenResponse(access_token=access_token, refresh_token=refresh_token, user=UserResponse.model_validate(user))
+    # 🔒 Mode privé (seul l'admin obtient des jetons) + 2FA si activée.
+    return _session_tokens(user, session_token)
 
 
 @router.post("/google/token", response_model=TokenResponse)
@@ -738,6 +933,12 @@ async def google_token_login(data: GoogleMobileTokenRequest, session: AsyncSessi
         "verified_email": email_verified,
     }
 
+    # 🔒 Mode privé — refus AVANT toute écriture (ni création, ni rattachement).
+    if await _private_mode_refuses_sign_in(
+        session, email=email, provider_column=_google_id_column(), provider_value=google_sub
+    ):
+        enforce_private_mode(None)
+
     # 4. Login ou création avec merge par email (comportement existant)
     try:
         success, user, message, session_token = await login_or_register_google_user(
@@ -767,12 +968,8 @@ async def google_token_login(data: GoogleMobileTokenRequest, session: AsyncSessi
         log.warning(f"Google mobile login failed for {email}: {message}")
         raise HTTPException(status_code=400, detail=message)
 
-    # 🔒 Mode privé — seul l'admin peut obtenir des tokens.
-    enforce_private_mode(user)
-
-    # 5. Générer nos JWT (device_name transmis pour traçabilité future)
-    access_token = create_access_token(user.id, user.is_admin, session_token)
-    refresh_token = create_refresh_token(user.id, session_token)
+    # 5. Nos JWT — mode privé (seul l'admin) + 2FA si activée
+    tokens = _session_tokens(user, session_token)
 
     log.info(
         f"Google mobile login success: user_id={user.id} email={email} "
@@ -780,7 +977,128 @@ async def google_token_login(data: GoogleMobileTokenRequest, session: AsyncSessi
         f"device={data.device_name or 'unknown'}"
     )
 
-    return TokenResponse(access_token=access_token, refresh_token=refresh_token, user=UserResponse.model_validate(user))
+    return tokens
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 📘 FACEBOOK LOGIN — flow serveur (voir auth/facebook.py)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+@router.get("/facebook/login")
+async def facebook_login(
+    redirect: bool = Query(default=False),
+    client: Optional[str] = Query(default=None, pattern="^(web|mobile)$"),
+    code_challenge: Optional[str] = Query(default=None, max_length=128),
+):
+    """Démarre Facebook Login : redirection (web, app) ou URL en JSON (test de disponibilité)."""
+    mobile = client == "mobile"
+    if mobile and not is_valid_code_challenge(code_challenge):
+        return _oauth_start_error("invalid_request", True, redirect, 400, "code_challenge PKCE (S256) requis")
+
+    if not is_facebook_login_enabled():
+        return _oauth_start_error("oauth_disabled", mobile, redirect, 400, "Facebook Login non activé")
+
+    state = new_state()
+    return _oauth_start("facebook", facebook_auth_url(state), state, redirect, code_challenge if mobile else None)
+
+
+@router.get("/facebook/callback")
+async def facebook_callback(
+    request: Request,
+    code: Optional[str] = None,
+    state: Optional[str] = None,
+    error: Optional[str] = None,
+    session: AsyncSession = Depends(get_session),
+):
+    """Retour de Facebook : vérifie le state, échange le code, connecte ou crée le compte."""
+    mobile = mobile_code_challenge(request, "facebook")
+
+    if not is_facebook_login_enabled():
+        return _oauth_error("oauth_disabled", "facebook", mobile)
+
+    # Annulation sur la boîte de dialogue Facebook (error=access_denied)
+    if error:
+        return _oauth_error("access_denied" if error == "access_denied" else "auth_failed", "facebook", mobile)
+
+    # 🔒 Le retour doit venir du navigateur qui a lancé la connexion (anti login CSRF)
+    if not state_matches(request, "facebook", state):
+        return _oauth_error("invalid_state", "facebook", mobile)
+
+    if not code:
+        return _oauth_error("no_code", "facebook", mobile)
+
+    facebook_token = await exchange_facebook_code(code)
+    if not facebook_token:
+        return _oauth_error("token_exchange_failed", "facebook", mobile)
+
+    facebook_user = await get_facebook_user(facebook_token)
+    if not facebook_user:
+        return _oauth_error("userinfo_failed", "facebook", mobile)
+
+    try:
+        user, issue, session_token = await login_or_register_facebook_user(session, facebook_user)
+    except Exception as e:
+        import logging
+
+        logging.getLogger(__name__).error(f"Facebook Login DB error: {type(e).__name__}: {e}")
+        return _oauth_error("database_error", "facebook", mobile)
+
+    if user is None or not session_token:
+        return _oauth_error(issue if user is None else "auth_failed", "facebook", mobile)
+
+    # Jetons (site), code à usage unique (app), ou étape 2FA
+    return _oauth_success(user, session_token, "facebook", mobile)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 📱 APP MOBILE — échange du code de connexion, fournisseurs disponibles
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+@router.post("/oauth/exchange", response_model=TokenResponse)
+async def oauth_exchange(data: OAuthExchangeRequest, session: AsyncSession = Depends(get_session)):
+    """Échange le code reçu par l'app (deepsight://oauth-callback) contre ses jetons.
+
+    Le code n'est valable que 2 minutes, une seule fois, et seulement avec le
+    `code_verifier` PKCE de l'app qui a lancé la connexion (auth/mobile_oauth.py).
+    """
+    invalid = HTTPException(
+        status_code=400,
+        detail={"code": "invalid_login_code", "message": "Connexion expirée ou déjà utilisée. Réessayez."},
+    )
+    payload = await consume_login_code(data.login_code, data.code_verifier)
+    if not payload:
+        raise invalid
+    try:
+        user_id = int(payload["sub"])
+    except (TypeError, ValueError):
+        raise invalid
+    user = await get_user_by_id(session, user_id)
+    if not user:
+        raise invalid
+
+    # 🔒 Mode privé revérifié au moment de délivrer les jetons, et 2FA : un
+    # compte qui l'a activée reçoit le défi mfa_required à la place des jetons.
+    return _session_tokens(user, payload.get("ses"))
+
+
+@router.get("/providers")
+async def auth_providers():
+    """Connexions sociales que l'API sait traiter : l'app n'affiche que celles-ci.
+
+    `apple` = Sign in with Apple natif sur iPhone (id_token dont l'audience est
+    le bundle iOS).
+    """
+    return {
+        "google": bool(
+            GOOGLE_OAUTH_CONFIG.get("ENABLED")
+            and GOOGLE_OAUTH_CONFIG.get("CLIENT_ID")
+            and GOOGLE_OAUTH_CONFIG.get("CLIENT_SECRET")
+        ),
+        "facebook": is_facebook_login_enabled(),
+        "apple": bool(APPLE_OAUTH_CONFIG.get("ENABLED") and APPLE_OAUTH_CONFIG.get("BUNDLE_ID")),
+    }
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -799,9 +1117,9 @@ async def apple_token_login(data: AppleMobileTokenRequest, session: AsyncSession
       - iOS : expo-apple-authentication.signInAsync() → recoit `identityToken` + `fullName/email` (first login only)
       - Extension : ouvre tab web Sign in with Apple, recupere id_token via redirect handler
 
-    Apple ne renvoie email/full_name QU'AU PREMIER LOGIN. Le client DOIT nous
-    passer ces champs sur first sign-in (`data.email`, `data.full_name`) sinon
-    le compte sera cree avec un email Apple Private Relay generique.
+    Apple ne renvoie full_name QU'AU PREMIER LOGIN : le client le transmet alors
+    (`data.full_name`). L'adresse e-mail, elle, ne vient que de l'id_token signé
+    par Apple (sinon le compte est créé avec une adresse Private Relay générique).
 
     Reponse identique a POST /login pour reutiliser le flow standard.
     """
@@ -821,15 +1139,26 @@ async def apple_token_login(data: AppleMobileTokenRequest, session: AsyncSession
 
     # 2. Extraire les claims essentiels
     apple_sub = claims.get("sub")
-    # Apple peut inclure email dans le token (premier sign-in via SDK web) ou
-    # passer email separement (mobile native). On priorise le token > input client.
+    # 🔒 Seule l'adresse signée par Apple sert à retrouver, lier ou créer un compte.
+    # `data.email` vient de l'app sans preuve : s'en servir permettrait de se
+    # connecter au compte d'un autre (et même au compte admin) avec son propre
+    # identifiant Apple. Il est ignoré.
     token_email = (claims.get("email") or "").lower().strip()
-    client_email = (data.email or "").lower().strip()
-    email = token_email or client_email or None
+    email = token_email or None
 
     if not apple_sub:
         log.warning("Apple login: id_token missing 'sub' claim")
         raise HTTPException(status_code=401, detail="Invalid Apple ID token payload")
+
+    # 🔒 Mode privé : aucun compte créé ; un compte existant doit être autorisé,
+    # et le refus tombe AVANT toute écriture (pas de rattachement d'apple_sub).
+    private_mode = _core_config.is_private_mode()
+    from db.database import User as _User
+
+    if await _private_mode_refuses_sign_in(
+        session, email=email, provider_column=_User.apple_sub, provider_value=apple_sub
+    ):
+        enforce_private_mode(None)
 
     # 3. Login ou creation
     try:
@@ -838,7 +1167,7 @@ async def apple_token_login(data: AppleMobileTokenRequest, session: AsyncSession
             apple_sub=apple_sub,
             email=email,
             full_name=data.full_name,
-            auto_create=data.auto_create,
+            auto_create=data.auto_create and not private_mode,
         )
     except Exception as e:
         log.error(f"Apple login DB error for sub={apple_sub[:8]}***: {e}")
@@ -846,6 +1175,8 @@ async def apple_token_login(data: AppleMobileTokenRequest, session: AsyncSession
 
     # Cas silent flow : user inexistant et auto_create=False
     if not success and message == "NOT_REGISTERED":
+        if private_mode:
+            enforce_private_mode(None)
         log.info(f"Apple login: no DeepSight account for sub={apple_sub[:8]}*** → redirect signup")
         raise HTTPException(
             status_code=404,
@@ -860,16 +1191,15 @@ async def apple_token_login(data: AppleMobileTokenRequest, session: AsyncSession
         log.warning(f"Apple login failed: {message}")
         raise HTTPException(status_code=400, detail=message)
 
-    # 4. Generer nos JWT
-    access_token = create_access_token(user.id, user.is_admin, session_token)
-    refresh_token = create_refresh_token(user.id, session_token)
+    # 4. Nos JWT — mode privé (seul l'admin) + 2FA si activée
+    tokens = _session_tokens(user, session_token)
 
     log.info(
         f"Apple login success: user_id={user.id} apple_sub={apple_sub[:8]}*** "
         f"platform={data.client_platform} device={data.device_name or 'unknown'}"
     )
 
-    return TokenResponse(access_token=access_token, refresh_token=refresh_token, user=UserResponse.model_validate(user))
+    return tokens
 
 
 # Alias POST /apple/callback → meme handler. Le SDK web AppleID.auth.js peut
